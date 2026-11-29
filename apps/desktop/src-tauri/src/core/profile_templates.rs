@@ -687,7 +687,9 @@ pub(crate) fn apply_settings(
         if let Some(value) = settings.media_video_in {
             media.insert("video_input_count".into(), json!(value));
         }
-        if let Some(labels) = settings.media_video_labels.as_ref() {
+        if let Some(labels) =
+            normalize_camera_labels(settings.media_video_labels.clone(), settings.media_video_in)?
+        {
             media.insert("video_input_labels".into(), json!(labels));
         } else if settings.media_video_in == Some(0) {
             media.remove("video_input_labels");

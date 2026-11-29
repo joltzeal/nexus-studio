@@ -1113,7 +1113,15 @@ fn launch_and_stop_use_the_child_state_and_preserve_the_record() {
             serde_json::from_slice(&fs::read(root.path().join("launch.json")).unwrap()).unwrap();
         let mut expected = saved.clone();
         expected["proxy"] = Value::String(proxy.connection_url.clone().unwrap());
-        expected.as_object_mut().unwrap().remove("proxy_id");
+        let expected_object = expected.as_object_mut().unwrap();
+        for workbench_only in ["protected", "temporary", "pinned", "proxy_id"] {
+            expected_object.remove(workbench_only);
+        }
+        expected_object
+            .get_mut("settings")
+            .and_then(Value::as_object_mut)
+            .unwrap()
+            .remove("extraLaunchArgs");
         assert_eq!(capture["record"], expected);
         assert!(capture["record"].get("proxy_id").is_none());
         assert_eq!(capture["hasKey"], true);

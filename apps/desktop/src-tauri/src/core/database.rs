@@ -16,7 +16,14 @@ struct DatabaseStamp {
     created: Option<SystemTime>,
 }
 
-static INITIALIZED_DATABASES: OnceLock<Mutex<HashMap<PathBuf, DatabaseStamp>>> = OnceLock::new();
+#[derive(Clone, PartialEq, Eq)]
+struct InitializedDatabase {
+    stamp: DatabaseStamp,
+    schema_version: i64,
+}
+
+static INITIALIZED_DATABASES: OnceLock<Mutex<HashMap<PathBuf, InitializedDatabase>>> =
+    OnceLock::new();
 
 fn database_stamp(path: &Path) -> Option<(PathBuf, DatabaseStamp)> {
     let metadata = std::fs::metadata(path).ok()?;
@@ -43,6 +50,25 @@ fn database_stamp(path: &Path) -> Option<(PathBuf, DatabaseStamp)> {
     Some((key, stamp))
 }
 
+fn current_schema_version(db: &Connection) -> Option<i64> {
+    db.query_row("PRAGMA schema_version", [], |row| row.get(0))
+        .ok()
+}
+
+fn validate_sort_sequence(db: &Connection) -> Result<(), String> {
+    let sequence: i64 = db
+        .query_row(
+            "SELECT value FROM browser_sequences WHERE name=?1",
+            [WINDOW_SORT_SEQUENCE],
+            |row| row.get(0),
+        )
+        .map_err(|_| "窗口排序数据缺失或损坏，数据库无法打开")?;
+    if sequence < 0 {
+        return Err("窗口排序数据缺失或损坏，数据库无法打开".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn invalidate_database_cache(path: &Path) {
     let Some(lock) = INITIALIZED_DATABASES.get() else {
         return;
@@ -67,11 +93,18 @@ pub fn open_database(path: &Path) -> Result<Connection, String> {
     .map_err(|_| "无法初始化数据库")?;
 
     if let Some((ref key, ref stamp)) = pre_open_stamp
+        && let Some(schema_version) = current_schema_version(&db)
         && let Ok(cache) = INITIALIZED_DATABASES
             .get_or_init(|| Mutex::new(HashMap::new()))
             .lock()
-        && cache.get(key) == Some(stamp)
+        && cache.get(key)
+            == Some(&InitializedDatabase {
+                stamp: stamp.clone(),
+                schema_version,
+            })
     {
+        drop(cache);
+        validate_sort_sequence(&db)?;
         return Ok(db);
     }
 
@@ -130,16 +163,7 @@ pub fn open_database(path: &Path) -> Result<Connection, String> {
     db.execute_batch("PRAGMA synchronous=NORMAL;")
         .map_err(|_| "无法配置数据库同步策略")?;
     ensure_folder_appearance(&mut db)?;
-    let sequence: i64 = db
-        .query_row(
-            "SELECT value FROM browser_sequences WHERE name=?1",
-            [WINDOW_SORT_SEQUENCE],
-            |row| row.get(0),
-        )
-        .map_err(|_| "窗口排序数据缺失或损坏，数据库无法打开")?;
-    if sequence < 0 {
-        return Err("窗口排序数据缺失或损坏，数据库无法打开".into());
-    }
+    validate_sort_sequence(&db)?;
     ensure_profile_protection(&mut db)?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS browser_proxy_library(id TEXT PRIMARY KEY,record_json TEXT NOT NULL);
@@ -202,12 +226,19 @@ pub fn open_database(path: &Path) -> Result<Connection, String> {
             }
         }
     }
-    if let Some((key, stamp)) = database_stamp(path)
+    if let (Some((key, stamp)), Some(schema_version)) =
+        (database_stamp(path), current_schema_version(&db))
         && let Ok(mut cache) = INITIALIZED_DATABASES
             .get_or_init(|| Mutex::new(HashMap::new()))
             .lock()
     {
-        cache.insert(key, stamp);
+        cache.insert(
+            key,
+            InitializedDatabase {
+                stamp,
+                schema_version,
+            },
+        );
     }
     Ok(db)
 }
