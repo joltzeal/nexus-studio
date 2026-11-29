@@ -50,10 +50,10 @@ pub fn run() {
     builder
         .setup(|app| {
             #[cfg(not(target_os = "macos"))]
-            if app.config().identifier == "com.raccoon.desktop" {
-                if let Some(window) = app.get_webview_window("main") {
-                    window.set_decorations(false)?;
-                }
+            if app.config().identifier == "com.raccoon.desktop"
+                && let Some(window) = app.get_webview_window("main")
+            {
+                window.set_decorations(false)?;
             }
             core::plugin_service::initialize(app)?;
             core::workbench_settings::initialize(app.handle()).map_err(std::io::Error::other)?;

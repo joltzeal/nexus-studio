@@ -906,7 +906,7 @@ async fn list_profiles(
 #[serde(untagged)]
 enum CreateProfileRequest {
     Native(Box<CreateWindowInput>),
-    Official(OfficialCreateProfileRequest),
+    Official(Box<OfficialCreateProfileRequest>),
 }
 
 #[derive(Deserialize)]
@@ -1142,7 +1142,7 @@ async fn create_profile(
             let input = official_create_input(
                 &windows,
                 &connection_id,
-                request,
+                *request,
                 idempotency_key.as_deref(),
             )?;
             windows.create(input)

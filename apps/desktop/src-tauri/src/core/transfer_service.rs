@@ -1341,7 +1341,7 @@ fn finalize_receipts(host: &PluginHost, journal: &ImportJournal) -> Result<(), S
 }
 
 fn rollback_import(
-    db_path: &PathBuf,
+    db_path: &Path,
     profiles: &Path,
     operation: &Path,
     journal: &mut ImportJournal,
