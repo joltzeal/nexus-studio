@@ -12,11 +12,20 @@ const ciWorkflow = readFileSync(
 )
 
 describe('desktop release workflow', () => {
-  it('builds the v2 macOS targets with their runtime', () => {
+  it('builds the v2 macOS and Windows targets with their runtime', () => {
     expect(workflow).toContain('target: aarch64-apple-darwin')
     expect(workflow).toContain('target: x86_64-apple-darwin')
+    expect(workflow).toContain('os: windows-latest')
+    expect(workflow).toContain('target: x86_64-pc-windows-msvc')
     expect(workflow).toContain('pnpm build:v2')
     expect(workflow).toContain('--config src-tauri/tauri.v2.conf.json')
+    expect(workflow).toContain('--config src-tauri/tauri.release.v2.conf.json')
+    expect(workflow).toContain(
+      "${{ runner.os == 'macOS' && '--config src-tauri/tauri.release.macos.conf.json' || '' }}",
+    )
+    expect(workflow).toContain(
+      'test -f "apps/desktop/src-tauri/binaries/node-${{ matrix.target }}.exe"',
+    )
     expect(workflow).toContain('pnpm install --frozen-lockfile')
     expect(workflow).toContain('pnpm runtime:stage')
     expect(workflow).toContain('pnpm rust:test')
@@ -39,8 +48,12 @@ describe('desktop release workflow', () => {
   it('publishes only after all desktop artifacts are packaged', () => {
     const publish = workflow.split('  publish:\n')[1]
     expect(publish).toContain('needs: [package]')
-    expect(publish).toContain('gh release edit "$RELEASE_TAG" --draft=false --latest')
-    expect(publish).toContain('has("darwin-aarch64") and has("darwin-x86_64")')
+    expect(publish).toMatch(
+      /gh release edit "\$RELEASE_TAG" --draft=false --latest(?:\s|$)/,
+    )
+    expect(publish).toContain(
+      'has("darwin-aarch64") and has("darwin-x86_64") and has("windows-x86_64")',
+    )
     expect(workflow).toContain('includeUpdaterJson: true')
     expect(workflow).toContain('TAURI_SIGNING_PRIVATE_KEY')
   })
@@ -59,7 +72,9 @@ describe('desktop release workflow', () => {
   it('also serves the new manifest to previously installed 0.2 versions', () => {
     const publish = workflow.split('  publish:\n')[1]
     expect(publish).toContain('gh release download "$RELEASE_TAG" --pattern latest.json')
-    expect(publish).toContain('gh release upload raccoon-v2 "$RUNNER_TEMP/v2-update-channel/latest.json" --clobber')
+    expect(publish).toContain(
+      'gh release upload raccoon-v2 "$RUNNER_TEMP/v2-update-channel/latest.json" --clobber',
+    )
   })
 
   it('keeps private plugin builds and packages out of GitHub Actions', () => {

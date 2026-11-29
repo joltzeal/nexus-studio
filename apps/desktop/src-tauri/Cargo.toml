@@ -79,4 +79,4 @@ tauri = { version = "2", features = ["tray-icon"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWindow"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Registry"] }

@@ -431,6 +431,17 @@ impl AutomationService {
         }
         self.project_status(connection, project).await
     }
+    pub fn has_active_work(&self) -> BrowserResult<bool> {
+        if !self.store.active_runs()?.is_empty() {
+            return Ok(true);
+        }
+        Ok(self
+            .editor_sessions
+            .lock()
+            .map(|sessions| !sessions.is_empty())
+            .unwrap_or(true))
+    }
+
     pub fn shutdown(&self) {
         if let Ok(runs) = self.store.active_runs() {
             for (connection, run) in runs {
@@ -727,6 +738,7 @@ impl AutomationService {
         connection: String,
         project_id: String,
         operation_id: String,
+        confirm_direct: bool,
     ) -> BrowserResult<Value> {
         let _modules = self.module_gate.lock().await;
         let service = self.clone();
@@ -761,8 +773,13 @@ impl AutomationService {
             {
                 identities.extend(service.store.freeze_modules(dependency)?);
             }
-            let snapshot =
-                json!({"version":1,"project":project,"projects":projects,"modules":identities});
+            let snapshot = json!({
+                "version":1,
+                "project":project,
+                "projects":projects,
+                "modules":identities,
+                "confirmDirect":confirm_direct,
+            });
             match service
                 .store
                 .begin_run(&connection, &project_id, &operation_id, snapshot)?
@@ -775,15 +792,16 @@ impl AutomationService {
         if !created {
             return Ok(record.state);
         }
+        let scope = EngineScope {
+            connection_id: record.connection_id.clone(),
+            run_id: record.id.clone(),
+            project_id: record.project_id.clone(),
+        };
         let host: Arc<dyn EngineHost> = Arc::new(RaccoonHost {
             service: self.clone(),
-            scope: EngineScope {
-                connection_id: record.connection_id.clone(),
-                run_id: record.id.clone(),
-                project_id: record.project_id.clone(),
-            },
+            scope: scope.clone(),
         });
-        if let Err(error) = self.prepare_module_grants(&record.connection_id) {
+        if let Err(error) = self.prepare_module_grants(&scope) {
             self.store.update_run(&record.id, "failed", record.state)?;
             return Err(error);
         }
@@ -801,6 +819,7 @@ impl AutomationService {
                 serde_json::to_value(state).map_err(storage_error)
             }
             Err(error) => {
+                wasm::remove_snapshot_for_key(&scope.resource_key("modules"));
                 let mut state = record.state;
                 state["log"] = json!(["Run could not start"]);
                 self.store.update_run(&record.id, "failed", state)?;
@@ -809,9 +828,11 @@ impl AutomationService {
         }
     }
 
-    fn prepare_module_grants(&self, connection: &str) -> BrowserResult<()> {
-        // Every run freezes all installed modules, so materialize grants from
-        // the requested connection while holding the service mutation gate.
+    fn prepare_module_grants(&self, scope: &EngineScope) -> BrowserResult<()> {
+        // Materialize connection-scoped grants directly into this run's isolated
+        // module snapshot directory so concurrent runs across workspaces never
+        // overwrite a shared `.grant.json` file in `modules_dir`.
+        let mut grants = std::collections::BTreeMap::new();
         for entry in std::fs::read_dir(&self.store.modules_dir).map_err(storage_error)? {
             let entry = entry.map_err(storage_error)?;
             let path = entry.path();
@@ -825,25 +846,12 @@ impl AutomationService {
             let digest = wasm::digest(&path);
             let grant = self
                 .store
-                .grant(connection, id, &digest)?
+                .grant(&scope.connection_id, id, &digest)?
                 .unwrap_or_else(|| json!({"decided_for":digest,"call_modules":[],"call_flows":[]}));
-            let grant_path = self.store.modules_dir.join(format!("{id}.grant.json"));
-            let staging = grant_path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-            let mut file = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&staging)
-                .map_err(storage_error)?;
-            file.write_all(&serde_json::to_vec(&grant).map_err(storage_error)?)
-                .map_err(storage_error)?;
-            file.sync_all().map_err(storage_error)?;
-            // Windows rename cannot replace existing files. These materialized
-            // grant files are derived from SQLite and are never read by live runs.
-            if grant_path.exists() {
-                std::fs::remove_file(&grant_path).map_err(storage_error)?;
-            }
-            std::fs::rename(staging, grant_path).map_err(storage_error)?;
+            grants.insert(id.to_owned(), grant);
         }
+        wasm::freeze_with_grants(&scope.resource_key("modules"), Some(&grants))
+            .map_err(engine_error)?;
         Ok(())
     }
 
@@ -1204,6 +1212,20 @@ impl AutomationService {
         json!([connection, profile]).to_string()
     }
 
+    /// A report is the same offer while it asks for the same field kinds.
+    /// Positions move when the page scrolls, so they must not keep an offer
+    /// alive after the operator dismissed the panel.
+    fn helper_offer_key(report: &Value) -> String {
+        let mut kinds = report["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|field| field["kind"].as_str())
+            .collect::<Vec<_>>();
+        kinds.sort_unstable();
+        kinds.join(",")
+    }
+
     /// The native kernel bus submits its generated offer here. Reports are
     /// instance-scoped and must be invalidated when that bus connection closes.
     pub fn helper_report(
@@ -1270,7 +1292,7 @@ impl AutomationService {
                 && offer["fields"]
                     .as_array()
                     .is_some_and(|fields| !fields.is_empty())
-                && dismissed.get(key) != Some(&offer.to_string())
+                && dismissed.get(key) != Some(&Self::helper_offer_key(offer))
                 && let Some(profile) = binding.get(1)
             {
                 profiles.push(profile.clone());
@@ -1314,11 +1336,17 @@ impl AutomationService {
     ) -> BrowserResult<()> {
         self.require_profile(connection, profile)?;
         let key = Self::helper_key(connection, profile);
-        if let Some(report) = self.helper_offers.lock().map_err(storage_error)?.get(&key) {
+        let report = self
+            .helper_offers
+            .lock()
+            .map_err(storage_error)?
+            .get(&key)
+            .cloned();
+        if let Some(report) = report {
             self.helper_dismissed
                 .lock()
                 .map_err(storage_error)?
-                .insert(key, report.to_string());
+                .insert(key, Self::helper_offer_key(&report));
         }
         Ok(())
     }
@@ -1328,6 +1356,7 @@ impl AutomationService {
         connection: String,
         id: String,
         restart: bool,
+        confirm_direct: bool,
     ) -> BrowserResult<u32> {
         let _gate = self.editor_gate.lock().await;
         let service = self.clone();
@@ -1341,7 +1370,9 @@ impl AutomationService {
                         .windows
                         .stop_automation_window(&connection, &id, &owner)?;
                 }
-                service.windows.start_agent_window(&id, &owner)?;
+                service
+                    .windows
+                    .start_agent_window(&id, &owner, confirm_direct)?;
                 let endpoint = service.endpoint(&connection, &id, &owner)?;
                 let port = url::Url::parse(&endpoint.web_socket_debugger_url)
                     .map_err(|_| invalid("Invalid debugger endpoint"))?
@@ -1838,9 +1869,14 @@ impl RaccoonHost {
             .store
             .group_id(id)
             .map_err(storage_error)?;
+        let color = record.effective_color();
+        let pinned = record.effective_pinned();
         Ok(UpdateWindowInput {
             id: record.id,
             name: record.name,
+            color,
+            pinned: Some(pinned),
+            tag_ids: None,
             proxy_mode: record.proxy_mode,
             proxy: record.proxy,
             proxy_id: record.proxy_id,
@@ -2420,11 +2456,15 @@ impl EngineHost for RaccoonHost {
                         let window = host.service.windows.create(CreateWindowInput {
                             operation_id: operation_id.into(),
                             connection_id: host.scope.connection_id.clone(),
+                            temporary: false,
                             name: if input.name.is_empty() {
                                 "Automation Profile".into()
                             } else {
                                 input.name
                             },
+                            color: None,
+                            pinned: None,
+                            tag_ids: None,
                             proxy_mode,
                             proxy: None,
                             proxy_id,
@@ -2562,11 +2602,19 @@ impl EngineHost for RaccoonHost {
                     let intent = &step;
                     host.resource(id, intent.key.worker)?;
                     host.mutate(intent, "start", id, json!({"id":id}), |_| {
+                        let run = host
+                            .service
+                            .store
+                            .run_by_id(&host.scope.connection_id, &host.scope.run_id)?;
+                        let confirm_direct =
+                            run.snapshot["confirmDirect"].as_bool().unwrap_or(false);
                         let state = host.service.windows.agent_window_snapshot(id)?;
                         let was_running = state["state"] == "running";
-                        host.service
-                            .windows
-                            .start_agent_window(id, &host.owner(intent.key.worker))?;
+                        host.service.windows.start_agent_window(
+                            id,
+                            &host.owner(intent.key.worker),
+                            confirm_direct,
+                        )?;
                         if !was_running {
                             host.service
                                 .store
@@ -2791,7 +2839,8 @@ impl EngineHost for RaccoonHost {
 
 /// Convenience initializer for the application's existing setup hook.
 pub fn initialize(app: &mut tauri::App) -> Result<()> {
-    let root = crate::core::workspace_paths::workspace_root(&app.path().app_data_dir()?);
+    let root = crate::core::workspace_paths::workspace_root(&app.path().app_data_dir()?)
+        .map_err(anyhow::Error::msg)?;
     let database = crate::core::workspace_paths::database_path(&root);
     let windows = app.state::<Arc<WindowService>>().inner().clone();
     let service = AutomationService::new(database, root, windows)?;

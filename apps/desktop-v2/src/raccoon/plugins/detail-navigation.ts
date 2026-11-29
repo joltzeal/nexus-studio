@@ -99,7 +99,7 @@ export function parseAgentDeepLink(raw: string): DetailNavigation | null {
     if (raw.length > 200 || /[\s\\]/u.test(raw)) return null
     const url = new URL(raw)
     if (
-      url.protocol !== 'nexus:' ||
+      !['raccoon:', 'raccoon-preview:', 'nexus:'].includes(url.protocol) ||
       url.hostname !== 'agent' ||
       url.port ||
       url.username ||

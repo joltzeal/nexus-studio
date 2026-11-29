@@ -123,6 +123,10 @@ export function ProfileTable({ loading }: { loading: boolean }) {
     items: (id) => (PROFILE_SORTS[id] ?? []).map((o): MenuItem => ({
       type: "radio", label: o.label(t), checked: o.sort === sort, onSelect: () => setSort(o.sort),
     })),
+    set: (id, dir) => {
+      const option = PROFILE_SORTS[id]?.find((o) => o.dir === dir);
+      if (option) setSort(option.sort);
+    },
   };
   // One tick a minute for the whole list, so every row's "12 min ago" stays
   // true without a timer of its own: the minute clock the list's order and

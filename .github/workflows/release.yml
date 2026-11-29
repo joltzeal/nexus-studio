@@ -16,8 +16,8 @@ env:
     - 插件操作常驻显示，实验室按接入分标签，侧边栏显示更新进度和下载速度。
     - 插件包独立发布至 R2，应用安装包不内置插件。
 
-    当前工作流只构建 macOS，安装包未公证；更新包继续使用固定签名公钥校验。
-    0.2 使用独立数据目录，0.1 数据迁移尚待后续工具。共存安装时请将两个 Raccoon.app 放在不同目录。
+    安装包包含 macOS（Apple Silicon / Intel）与 Windows x64，尚未公证或代码签名；更新包继续使用固定签名公钥校验。
+    0.2 使用独立数据目录。
 
 jobs:
   prepare:
@@ -56,6 +56,8 @@ jobs:
             target: aarch64-apple-darwin
           - os: macos-15-intel
             target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -84,7 +86,11 @@ jobs:
         run: |
           test -f apps/desktop/src-tauri/runtime/browser-runtime/dist/profile-runner.js
           test -f apps/desktop/src-tauri/runtime/browser-runtime/dist/network-preload.js
-          test -f "apps/desktop/src-tauri/binaries/node-${{ matrix.target }}"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            test -f "apps/desktop/src-tauri/binaries/node-${{ matrix.target }}.exe"
+          else
+            test -f "apps/desktop/src-tauri/binaries/node-${{ matrix.target }}"
+          fi
       - name: Run native regression tests
         run: pnpm rust:test
       - name: Check native formatting and lint
@@ -106,7 +112,7 @@ jobs:
           args: >-
             --config src-tauri/tauri.v2.conf.json
             --config src-tauri/tauri.release.v2.conf.json
-            --config src-tauri/tauri.release.macos.conf.json
+            ${{ runner.os == 'macOS' && '--config src-tauri/tauri.release.macos.conf.json' || '' }}
       - name: Verify signed macOS runtime
         if: runner.os == 'macOS'
         run: pnpm run runtime:verify-packaged apps/desktop/src-tauri/target/release/bundle/macos/Raccoon.app
@@ -125,7 +131,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/v2-update-channel"
           gh release download "$RELEASE_TAG" --pattern latest.json --dir "$RUNNER_TEMP/v2-update-channel"
           jq -e --arg version "${RELEASE_TAG#v}" '
-            .version == $version and (.platforms | has("darwin-aarch64") and has("darwin-x86_64"))
+            .version == $version and (.platforms | has("darwin-aarch64") and has("darwin-x86_64") and has("windows-x86_64"))
           ' "$RUNNER_TEMP/v2-update-channel/latest.json" >/dev/null
           gh release edit "$RELEASE_TAG" --draft=false --latest
           if ! gh release view raccoon-v2 >/dev/null 2>&1; then

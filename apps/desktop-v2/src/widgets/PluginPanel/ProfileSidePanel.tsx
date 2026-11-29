@@ -16,6 +16,7 @@ import { confirmLeave } from '../../shared/model/unsaved'
 import { focusProfileRow } from '../../shared/lib/focusRow'
 import { pluginUiIdentity } from '../../raccoon/plugins/ui-session'
 import { PeekIcon } from '../../shared/icons'
+import { useT } from '../../shared/i18n'
 import { PluginViewRenderer } from './PluginViewRenderer'
 
 export function ProfileSidePanel() {
@@ -52,6 +53,7 @@ export function ProfileSidePanel() {
 }
 
 function PluginPanel({ presence }: { presence: Presence<unknown> }) {
+  const t = useT()
   const panel = usePluginUi()
   const shown = useLatched(panel.target ? panel : null)
   const profiles = useProfile((state) => state.profiles)
@@ -85,30 +87,34 @@ function PluginPanel({ presence }: { presence: Presence<unknown> }) {
               })
             }}
           >
-            重新打开
+            {t('raccoon.pluginPanel.reopen')}
           </Button>
         </div>
       )}
       {!shown.view && shown.busy && (
         <p role="status" className="p-inset text-secondary text-text-sub-600">
-          正在读取插件内容
+          {t('raccoon.pluginPanel.loadingView')}
         </p>
       )}
     </>
   )
   return (
-    <PeekPanel kind="plugin" label={shown.view?.title ?? '插件'} presence={presence}>
+    <PeekPanel
+      kind="plugin"
+      label={shown.view?.title ?? t('raccoon.plugins.fallbackTitle')}
+      presence={presence}
+    >
       <PeekHeader
         subject={`${target.pluginId}:${target.profileId}`}
         title={
           <h2 className="m-0 min-w-0 truncate text-panel-title text-text-strong-950">
-            {shown.view?.title ?? '插件'} / {profile?.name}
+            {shown.view?.title ?? t('raccoon.plugins.fallbackTitle')} / {profile?.name}
           </h2>
         }
         extra={
           <IconButton
             size="3xsmall"
-            label="返回 Profile 详情"
+            label={t('raccoon.pluginPanel.backToProfile')}
             icon={<PeekIcon className="size-3.5" />}
             onClick={() => {
               void confirmLeave().then((ok) => {
@@ -117,8 +123,8 @@ function PluginPanel({ presence }: { presence: Presence<unknown> }) {
             }}
           />
         }
-        menuLabel="插件操作"
-        closeLabel="关闭插件面板"
+        menuLabel={t('raccoon.pluginPanel.menuLabel')}
+        closeLabel={t('raccoon.pluginPanel.closeLabel')}
         closeShortcut="Esc"
         onClose={close}
       />

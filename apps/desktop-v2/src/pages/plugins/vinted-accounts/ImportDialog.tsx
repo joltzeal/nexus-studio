@@ -201,7 +201,7 @@ export function ImportDialog({
               ) : mailboxTargets.length === 0 ? (
                 <p className="m-0 text-secondary text-text-sub-600">没有可导入的邮箱。</p>
               ) : (
-                <div className="flex max-h-48 flex-col gap-2 overflow-y-auto rounded-control bg-bg-weak-50 p-2">
+                <div className="flex max-h-[192px] flex-col gap-2 overflow-y-auto rounded-control bg-bg-weak-50 p-2">
                   {mailboxTargets.map((item) => (
                     <Checkbox
                       key={item.id}
@@ -338,10 +338,10 @@ export function ImportDialog({
               }{' '}
               个账号，实际更新范围由文件内容决定。
             </span>
-            <span className="flex max-h-48 flex-col gap-1 overflow-y-auto rounded-control bg-bg-weak-50 p-2 text-left">
+            <span className="flex max-h-[192px] flex-col gap-1 overflow-y-auto rounded-control bg-bg-weak-50 p-2 text-left">
               {existingAccounts.map((account) => (
                 <span key={account.id} className="break-all">
-                  {account.account} · {LOGIN_LABELS[account.loginMethod]}
+                  {account.account} / {LOGIN_LABELS[account.loginMethod]}
                 </span>
               ))}
             </span>

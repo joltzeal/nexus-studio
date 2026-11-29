@@ -242,4 +242,81 @@ export const productApi = {
       throw new Error('发布历史的分页资料不一致，请刷新重试。')
     return result
   },
+
+  async listAll(query: Omit<Partial<ProductQuery>, 'page' | 'pageSize'> = {}) {
+    return listAllProducts(query, productApi)
+  },
+
+  async listAllPublications(productId: string) {
+    return listAllProductPublications(productId, productApi)
+  },
+}
+
+export async function listAllProducts(
+  query: Omit<Partial<ProductQuery>, 'page' | 'pageSize'> = {},
+  api: Pick<typeof productApi, 'list'> = productApi,
+) {
+  const pageSize = 50 as const
+  const first = await api.list({ ...query, page: 1, pageSize })
+  const items = [...first.items]
+  const seen = new Set(items.map((item) => item.id))
+  const pages = Math.max(1, Math.ceil(first.total / first.pageSize))
+  for (let page = 2; page <= pages; page += 1) {
+    const next = await api.list({ ...query, page, pageSize: first.pageSize })
+    if (
+      next.total !== first.total ||
+      next.storageDurable !== first.storageDurable
+    ) {
+      throw new Error('商品列表在读取期间发生变化，请刷新后重试。')
+    }
+    for (const item of next.items) {
+      if (seen.has(item.id)) {
+        throw new Error('商品列表包含重复记录，请刷新后重试。')
+      }
+      seen.add(item.id)
+      items.push(item)
+    }
+  }
+  return {
+    items,
+    total: first.total,
+    storageDurable: first.storageDurable,
+  }
+}
+
+export async function listAllProductPublications(
+  productId: string,
+  api: Pick<typeof productApi, 'listPublications'> = productApi,
+) {
+  const pageSize = 50 as const
+  const first = await api.listPublications({ productId, page: 1, pageSize })
+  const items = [...first.items]
+  const seen = new Set(items.map((item) => item.id))
+  const pages = Math.max(1, Math.ceil(first.total / first.pageSize))
+  for (let page = 2; page <= pages; page += 1) {
+    const next = await api.listPublications({
+      productId,
+      page,
+      pageSize: first.pageSize,
+    })
+    if (
+      next.total !== first.total ||
+      next.productRevision !== first.productRevision
+    ) {
+      throw new Error('发布历史在读取期间发生变化，请刷新后重试。')
+    }
+    for (const item of next.items) {
+      if (seen.has(item.id)) {
+        throw new Error('发布历史包含重复记录，请刷新后重试。')
+      }
+      seen.add(item.id)
+      items.push(item)
+    }
+  }
+  return {
+    productId: first.productId,
+    productRevision: first.productRevision,
+    total: first.total,
+    items,
+  }
 }

@@ -38,6 +38,7 @@ const MAX_BYTES: usize = 20 * 1024 * 1024;
 const WIN_EPOCH_DELTA_SECS: f64 = 11_644_473_600.0;
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Cookie {
     pub domain: String,
     pub name: String,
@@ -48,9 +49,9 @@ pub struct Cookie {
     pub expires: Option<f64>,
     #[serde(default)]
     pub secure: bool,
-    #[serde(default, alias = "httpOnly")]
+    #[serde(default, alias = "http_only")]
     pub http_only: bool,
-    #[serde(default, alias = "sameSite")]
+    #[serde(default, alias = "same_site")]
     pub same_site: Option<String>,
 }
 
@@ -67,7 +68,7 @@ fn crypt_error() -> BrowserError {
     BrowserError::new("cookie_crypto_failed", "无法解密或加密 Profile Cookie")
 }
 
-fn validate(cookies: &[Cookie]) -> BrowserResult<()> {
+pub(crate) fn validate(cookies: &[Cookie]) -> BrowserResult<()> {
     if cookies.len() > MAX_COOKIES {
         return Err(invalid());
     }
@@ -169,6 +170,31 @@ fn os_key(_: &Path, _: bool) -> BrowserResult<Vec<u8>> {
     Ok(key)
 }
 
+/// Core 158 b1 on macOS wrote `"v11"` cookies with salt `"pepper"` (`1003` rounds);
+/// Linux basic store uses the same key for `"v10"` and `"v11"`. Read-only: writes stay `"v10"`.
+#[cfg(target_os = "macos")]
+fn v11_key(_v10_key: &[u8]) -> BrowserResult<Option<Vec<u8>>> {
+    let mut key = vec![0u8; 16];
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA1,
+        std::num::NonZeroU32::new(1003).ok_or_else(crypt_error)?,
+        b"pepper",
+        b"mock_password",
+        &mut key,
+    );
+    Ok(Some(key))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn v11_key(v10_key: &[u8]) -> BrowserResult<Option<Vec<u8>>> {
+    Ok(Some(v10_key.to_vec()))
+}
+
+#[cfg(windows)]
+fn v11_key(_v10_key: &[u8]) -> BrowserResult<Option<Vec<u8>>> {
+    Ok(None)
+}
+
 #[cfg(not(windows))]
 fn encrypt(key: &[u8], host: &str, value: &str) -> BrowserResult<Vec<u8>> {
     use cbc::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
@@ -196,6 +222,7 @@ fn checked_plain(host: &str, plain: Vec<u8>, version: i64) -> BrowserResult<Stri
 #[cfg(not(windows))]
 fn decrypt(
     key: &[u8],
+    v11: Option<&[u8]>,
     host: &str,
     value: &[u8],
     plain: String,
@@ -205,14 +232,17 @@ fn decrypt(
     if value.is_empty() {
         return Ok(plain);
     }
-    // Linux's basic store uses v10, with the same CBC payload for v11.
-    if !value.starts_with(b"v10") && !value.starts_with(b"v11") {
+    let (chosen_key, body) = if let Some(body) = value.strip_prefix(b"v10") {
+        (key, body)
+    } else if let Some(body) = value.strip_prefix(b"v11") {
+        (v11.ok_or_else(crypt_error)?, body)
+    } else {
         return Err(crypt_error());
-    }
-    let cipher = cbc::Decryptor::<aes::Aes128>::new_from_slices(key, &[0x20; 16])
+    };
+    let cipher = cbc::Decryptor::<aes::Aes128>::new_from_slices(chosen_key, &[0x20; 16])
         .map_err(|_| crypt_error())?;
     let decrypted = cipher
-        .decrypt_padded_vec_mut::<Pkcs7>(&value[3..])
+        .decrypt_padded_vec_mut::<Pkcs7>(body)
         .map_err(|_| crypt_error())?;
     checked_plain(host, decrypted, version)
 }
@@ -343,6 +373,7 @@ fn encrypt(key: &[u8], host: &str, value: &str) -> BrowserResult<Vec<u8>> {
 #[cfg(windows)]
 fn decrypt(
     key: &[u8],
+    _v11: Option<&[u8]>,
     host: &str,
     value: &[u8],
     plain: String,
@@ -376,6 +407,7 @@ pub(crate) fn export(root: &Path) -> BrowserResult<Vec<Cookie>> {
         return Ok(Vec::new());
     }
     let key = os_key(root, false)?;
+    let v11 = v11_key(&key)?;
     let conn =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|_| storage())?;
@@ -403,7 +435,7 @@ pub(crate) fn export(root: &Path) -> BrowserResult<Vec<Cookie>> {
         let persistent: bool = row.get(8).map_err(|_| storage())?;
         let same_site: i64 = row.get(9).map_err(|_| storage())?;
         cookies.push(Cookie {
-            value: decrypt(&key, &host, &encrypted, plain, version)?,
+            value: decrypt(&key, v11.as_deref(), &host, &encrypted, plain, version)?,
             domain: host,
             name: row.get(1).map_err(|_| storage())?,
             path: row.get(4).map_err(|_| storage())?,
@@ -550,19 +582,9 @@ pub async fn browser_window_set_pin(
     pinned: bool,
 ) -> BrowserResult<bool> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || {
-        state.with_profile_access(&id, || {
-            let connection = connection(&state, &connection_id)?;
-            let record = record(&state, &connection_id, &id)?;
-            let fallback = state.shard.editable_profile(&connection, &record)?.config;
-            state
-                .store
-                .set_shardbrowser_pin(&id, &connection_id, pinned, fallback)
-                .map_err(|_| storage())
-        })
-    })
-    .await
-    .map_err(|_| BrowserError::new("task_interrupted", "Profile 置顶任务中断"))?
+    tauri::async_runtime::spawn_blocking(move || state.set_pin(&connection_id, &id, pinned))
+        .await
+        .map_err(|_| BrowserError::new("task_interrupted", "Profile 置顶任务中断"))?
 }
 
 async fn focus(info: CdpInfo) -> BrowserResult<()> {
@@ -747,4 +769,69 @@ pub async fn shardbrowser_cookies_export_to_file(
     })
     .await
     .map_err(|_| BrowserError::new("task_interrupted", "Cookie 导出任务中断"))?
+}
+
+#[cfg(all(test, not(windows)))]
+mod cookie_crypt_tests {
+    use super::*;
+
+    #[test]
+    fn v10_round_trips_and_v11_uses_the_platform_v11_key() {
+        let dummy = Path::new(".");
+        let key = os_key(dummy, false).unwrap();
+        let v11 = v11_key(&key).unwrap();
+        let encrypted_v10 = encrypt(&key, ".example.com", "session=abc").unwrap();
+        assert!(encrypted_v10.starts_with(b"v10"));
+        assert_eq!(
+            decrypt(
+                &key,
+                v11.as_deref(),
+                ".example.com",
+                &encrypted_v10,
+                String::new(),
+                24
+            )
+            .unwrap(),
+            "session=abc"
+        );
+        assert!(
+            decrypt(
+                &key,
+                v11.as_deref(),
+                ".other.example",
+                &encrypted_v10,
+                String::new(),
+                24
+            )
+            .is_err()
+        );
+
+        let v11_raw_key = v11.as_deref().unwrap();
+        let mut encrypted_v11 = encrypt(v11_raw_key, ".example.com", "core158-b1").unwrap();
+        encrypted_v11[..3].copy_from_slice(b"v11");
+        assert_eq!(
+            decrypt(
+                &key,
+                v11.as_deref(),
+                ".example.com",
+                &encrypted_v11,
+                String::new(),
+                24
+            )
+            .unwrap(),
+            "core158-b1"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(
+            decrypt(
+                &key,
+                Some(&key),
+                ".example.com",
+                &encrypted_v11,
+                String::new(),
+                24
+            )
+            .is_err()
+        );
+    }
 }

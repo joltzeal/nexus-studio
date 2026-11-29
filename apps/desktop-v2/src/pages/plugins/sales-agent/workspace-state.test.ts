@@ -119,4 +119,33 @@ describe('durable draft relationships and lost replies', () => {
     )
     expect(workspaceSaveOutcome(input, { ...entry, revision: 4 })).toBe('conflict')
   })
+
+  it('binds saved plans to the active connectionId and rejects cross-Workspace receipts', () => {
+    const plan = planFromDraft(draft, 'conn-shard-1')
+    expect(plan.connectionId).toBe('conn-shard-1')
+    const input = {
+      id: ids.operation,
+      kind: 'draft' as const,
+      name: 'Scoped mug',
+      expectedRevision: 0,
+      data: plan,
+    }
+    const entry = {
+      ...input,
+      connectionId: 'conn-shard-1',
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+    }
+    expect(workspaceSaveOutcome(input, entry)).toBe('saved')
+    expect(
+      workspaceSaveOutcome(input, { ...entry, connectionId: 'conn-bit-2' }),
+    ).toBe('conflict')
+    expect(
+      workspaceSaveOutcome(input, {
+        ...entry,
+        data: { ...plan, connectionId: 'conn-bit-2' },
+      }),
+    ).toBe('conflict')
+  })
 })

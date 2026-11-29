@@ -1142,7 +1142,10 @@ impl BrowserProvider for CloakBrowserProvider {
         validate_proxy_source(updated, true)?;
         if previous.id != updated.id
             || previous.binding != updated.binding
-            || previous.binary_path != updated.binary_path
+            || !crate::core::window_store::same_managed_binary_binding(
+                &previous.binary_path,
+                &updated.binary_path,
+            )
             || previous.kernel_version != updated.kernel_version
             || previous.settings.fingerprint_seed != updated.settings.fingerprint_seed
         {
@@ -1522,12 +1525,84 @@ fn browser_launch_record(
 }
 
 pub(crate) fn encode_runtime_window(record: &WindowRecord) -> serde_json::Result<Vec<u8>> {
-    let mut payload = serde_json::to_value(record)?;
-    // The runner consumes the resolved connection URL. The library ID belongs
-    // to the persisted record and is outside the runner's strict schema.
-    if let Some(fields) = payload.as_object_mut() {
-        fields.remove("proxy_id");
+    let mut settings = serde_json::Map::new();
+    settings.insert(
+        "platform".into(),
+        serde_json::Value::String(record.settings.platform.clone()),
+    );
+    settings.insert(
+        "note".into(),
+        serde_json::Value::String(record.settings.note.clone()),
+    );
+    settings.insert(
+        "geoip".into(),
+        serde_json::Value::Bool(record.settings.geoip),
+    );
+    settings.insert(
+        "timezone".into(),
+        serde_json::Value::String(record.settings.timezone.clone()),
+    );
+    settings.insert(
+        "locale".into(),
+        serde_json::Value::String(record.settings.locale.clone()),
+    );
+    settings.insert(
+        "viewport".into(),
+        serde_json::Value::String(record.settings.viewport.clone()),
+    );
+    settings.insert(
+        "fingerprintSeed".into(),
+        serde_json::json!(record.settings.fingerprint_seed),
+    );
+    settings.insert(
+        "aliasEngine".into(),
+        serde_json::to_value(&record.settings.alias_engine)?,
+    );
+    settings.insert(
+        "operatingSystem".into(),
+        serde_json::Value::String(record.settings.operating_system.clone()),
+    );
+    settings.insert(
+        "cpuCores".into(),
+        serde_json::to_value(record.settings.cpu_cores)?,
+    );
+    settings.insert(
+        "startUrl".into(),
+        serde_json::Value::String(record.settings.start_url.clone()),
+    );
+    if !record.settings.extra_launch_args.trim().is_empty() {
+        settings.insert(
+            "extraLaunchArgs".into(),
+            serde_json::Value::String(record.settings.extra_launch_args.clone()),
+        );
     }
+    if let Some(ref shardbrowser) = record.settings.shardbrowser {
+        settings.insert("shardbrowser".into(), shardbrowser.clone());
+    }
+    if let Some(ref cloakbrowser) = record.settings.cloakbrowser {
+        settings.insert("cloakbrowser".into(), serde_json::to_value(cloakbrowser)?);
+    }
+    // Emit an explicit runtime envelope so workbench-only WindowRecord fields
+    // (protected, temporary, proxy_id, color, pinned, tag_ids, etc.) never leak
+    // into the Node runner's strict schema check.
+    let payload = serde_json::json!({
+        "schema_version": record.schema_version,
+        "id": record.id,
+        "name": record.name,
+        "binding": record.binding,
+        "kernel_version": record.kernel_version,
+        "binary_path": record.binary_path,
+        "proxy": record.proxy,
+        "proxy_plugin": record.proxy_plugin,
+        "proxy_endpoint": record.proxy_endpoint,
+        "proxy_mode": record.proxy_mode,
+        "settings": serde_json::Value::Object(settings),
+        "origin": record.origin,
+        "provider_config": record.provider_config,
+        "created_at": record.created_at,
+        "last_opened_at": record.last_opened_at,
+        "sort_order": record.sort_order,
+    });
     serde_json::to_vec(&payload)
 }
 

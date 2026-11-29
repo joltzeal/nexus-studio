@@ -11,6 +11,14 @@ import {
   saveCloakProfileForm,
 } from '../../../raccoon/cloak-form-adapter'
 import { bitFormProblem, saveBitProfileForm } from '../../../raccoon/bit-form-adapter'
+import {
+  otherFormProblem,
+  saveOtherProfileForm,
+} from '../../../raccoon/other-provider-form-adapter'
+import {
+  nativeExtraLaunchArgsDirty,
+  nativeStartUrlDirty,
+} from '../../../raccoon/native-form-state'
 import { t } from '../../../shared/i18n'
 import { toast } from '../../../shared/model/toast'
 import { storeBus } from '../../../shared/lib/storeBus'
@@ -31,6 +39,7 @@ import {
   profileRefusal,
   enrichPicksForPreset,
   fromStored,
+  pickedPlatformVersion,
   resolveId,
   selectVisible,
   useProfile,
@@ -38,21 +47,35 @@ import {
   type ProfileForm,
 } from '../../../entities/profile'
 import { askPassword } from '../../../shared/model/passwordAsk'
+import { nativeProfileSeal } from '../../../raccoon/profile-lock-api'
 import type { FingerprintEntry } from '../../../entities/fingerprint'
 import { proxyBulkParse, proxySave } from '../../../entities/proxy'
 import { clean, useTags } from '../../../entities/tag'
 import {
+  ADSPOWER_FORM_TABS,
+  ALIAS_FORM_TABS,
   BIT_FORM_TABS,
   CLOAK_FORM_TABS,
+  adspowerChangedTabs,
+  adspowerProblems,
+  aliasChangedTabs,
+  aliasProblems,
   bitChangedTabs,
   bitProblems,
   cloakChangedTabs,
   cloakProblems,
+  type AdspowerProfileFields,
+  type AliasProfileFields,
   type BitProfileFields,
   type CloakProfileFields,
 } from './profile-form-rules'
 
-export type { BitProfileFields, CloakProfileFields } from './profile-form-rules'
+export type {
+  AdspowerProfileFields,
+  AliasProfileFields,
+  BitProfileFields,
+  CloakProfileFields,
+} from './profile-form-rules'
 
 /// The profile form (manual save, owner 2026-10-07): one dialog creates a
 /// profile and edits one. Nothing is written until Create profile or Save;
@@ -67,7 +90,8 @@ export const PROFILE_FORM_TABS: readonly ProfileFormTab[] = [
   'extensions',
 ]
 
-export type ProfileFormProvider = 'shardbrowser' | 'cloakbrowser' | 'bitbrowser'
+export type ProfileFormProvider =
+  'shardbrowser' | 'cloakbrowser' | 'bitbrowser' | 'adspower' | 'aliasmode'
 
 /** What the form edits: the profile's own fields, and the parts that live
  *  elsewhere (its Folder, its tags, a proxy to add from a pasted line).
@@ -84,6 +108,18 @@ export type ProfileFormDraft = {
   cloak: CloakProfileFields | null
   /** BitBrowser's own fingerprint fields; null for other providers. */
   bit: BitProfileFields | null
+  /** AdsPower creation fields; null for other providers. */
+  adspower?: AdspowerProfileFields | null
+  /** AliasMode creation/edit fields; null for other providers. */
+  alias?: AliasProfileFields | null
+}
+
+/** A new form's Folder and tags, after a named template. They are applied
+ *  only when the caller has not chosen a different starting point. */
+export type ProfileCreateSetup = {
+  folder?: string
+  tagIds?: string[]
+  sourceOs?: string | null
 }
 
 export type ProfileFormStatus = 'idle' | 'saving' | 'error' | 'conflict'
@@ -193,6 +229,16 @@ export function isDirty(
   return key(s.draft) !== key(s.saved) || !!s.password || !!s.passwordRepeat
 }
 
+/** Whether the form has unsaved changes, including native-only fields. */
+export function formDirty(s: ProfileFormState = get()): boolean {
+  if (isDirty(s)) return true
+  return (
+    isNativeRaccoon() &&
+    (s.provider === null || s.provider === 'shardbrowser') &&
+    (nativeStartUrlDirty() || nativeExtraLaunchArgsDirty())
+  )
+}
+
 /** The tabs holding unsaved changes. */
 export function changedTabs(
   s: Pick<ProfileFormState, 'draft' | 'saved'> &
@@ -235,6 +281,38 @@ export function changedTabs(
     }
     return out
   }
+  if (d.adspower) {
+    if (
+      d.folder !== o.folder ||
+      d.form.name !== o.form.name ||
+      d.form.notes !== o.form.notes ||
+      d.form.color !== o.form.color ||
+      !sameTags(d, o)
+    )
+      out.add('basics')
+    if (d.form.proxy_id !== o.form.proxy_id || d.newProxyLine !== o.newProxyLine)
+      out.add('proxy')
+    if (o.adspower) {
+      for (const tab of adspowerChangedTabs(d.adspower, o.adspower)) out.add(tab)
+    }
+    return out
+  }
+  if (d.alias) {
+    if (
+      d.folder !== o.folder ||
+      d.form.name !== o.form.name ||
+      d.form.notes !== o.form.notes ||
+      d.form.color !== o.form.color ||
+      !sameTags(d, o)
+    )
+      out.add('basics')
+    if (d.form.proxy_id !== o.form.proxy_id || d.newProxyLine !== o.newProxyLine)
+      out.add('proxy')
+    if (o.alias) {
+      for (const tab of aliasChangedTabs(d.alias, o.alias)) out.add(tab)
+    }
+    return out
+  }
   if (
     d.folder !== o.folder ||
     !sameTags(d, o) ||
@@ -256,6 +334,8 @@ export type ProfileFormProblems = {
   notes?: string
   cloak?: Partial<Record<keyof CloakProfileFields, string>>
   bit?: Partial<Record<keyof BitProfileFields, string>>
+  adspower?: Partial<Record<keyof AdspowerProfileFields, string>>
+  alias?: Partial<Record<keyof AliasProfileFields, string>>
 }
 
 /** Why the form cannot be saved as it is, per field; empty when it can. */
@@ -265,12 +345,21 @@ export function problemsOf(d: ProfileFormDraft | null): ProfileFormProblems {
   if (!d.form.name.trim()) out.name = t('profileForm.nameRequired')
   if (Array.from(d.form.name.trim()).length > 40) out.name = 'Profile 名称最多 40 个字符'
   if (Array.from(d.form.notes).length > 120) out.notes = '备注最多 120 个字符'
-  if (!d.cloak) return out
-  const cloak = cloakProblems(d.cloak)
-  if (Object.keys(cloak).length > 0) out.cloak = cloak
+  if (d.cloak) {
+    const cloak = cloakProblems(d.cloak)
+    if (Object.keys(cloak).length > 0) out.cloak = cloak
+  }
   if (d.bit) {
     const bit = bitProblems(d.bit)
     if (Object.keys(bit).length > 0) out.bit = bit
+  }
+  if (d.adspower) {
+    const adspower = adspowerProblems(d.adspower)
+    if (Object.keys(adspower).length > 0) out.adspower = adspower
+  }
+  if (d.alias) {
+    const alias = aliasProblems(d.alias)
+    if (Object.keys(alias).length > 0) out.alias = alias
   }
   return out
 }
@@ -346,10 +435,13 @@ export function nextProfileName(): string {
   return `${base} ${suffix}`
 }
 
-/** A new profile's fingerprint: one of this machine's OS that its GPU can back, at random. */
-function pickFingerprint(fingerprints: FingerprintEntry[]): FingerprintEntry | undefined {
+/** A new profile's fingerprint: one of `os` (this machine's) that its GPU can back, at random. */
+function pickFingerprint(
+  fingerprints: FingerprintEntry[],
+  os: string = HOST_OS,
+): FingerprintEntry | undefined {
   const compat = useGpuCompat.getState().byId
-  const hostOs = fingerprints.filter((f) => matchesOs(f.platform, HOST_OS))
+  const hostOs = fingerprints.filter((f) => matchesOs(f.platform, os))
   const base = hostOs.length > 0 ? hostOs : fingerprints
   const fitting = base.filter((f) => compat[f.id]?.compatible !== false)
   const pool = fitting.length > 0 ? fitting : base
@@ -434,6 +526,7 @@ async function loadCreate(
   session: number,
   proxyId: string | null,
   preset?: Partial<ProfileForm>,
+  setup?: ProfileCreateSetup,
 ) {
   const { fingerprints } = useProfile.getState()
   if (fingerprints.length === 0) {
@@ -450,7 +543,9 @@ async function loadCreate(
     await verdictsLoaded()
     if (get().session !== session) return
   }
-  const fp = chosen ?? pickFingerprint(useProfile.getState().fingerprints)
+  const fp =
+    chosen ??
+    pickFingerprint(useProfile.getState().fingerprints, setup?.sourceOs || HOST_OS)
   if (!fp) {
     set({ status: 'error', error: t('useProfile.noFingerprints') })
     return
@@ -504,14 +599,15 @@ async function loadCreate(
     ...templated,
     hardware_concurrency: picks.hardware_concurrency ?? templated.hardware_concurrency,
     device_memory: picks.device_memory ?? templated.device_memory,
-    platform_version: picks.platform_version ?? templated.platform_version,
+    platform_version: pickedPlatformVersion(picks.platform_version, fp.payload),
     timezone: AUTO_TZ,
     language: AUTO_LANG,
     geo_mode: 'auto' as const,
     // This computer's screen or the template's own, which the backend fits to this display.
     ...screenFor(fp, host),
   }
-  const folder = useProfileUi.getState().folder
+  const currentFolder = useProfileUi.getState().folder
+  const knownTags = new Set(useTags.getState().tags.map((tag) => tag.id))
   show({
     form: {
       ...base,
@@ -524,8 +620,8 @@ async function loadCreate(
       gpu_preset_id: fp.id,
     },
     // The Folder the list shows; none from All profiles.
-    folder: folder !== 'all' ? folder : '',
-    tagIds: [],
+    folder: setup?.folder ?? (currentFolder !== 'all' ? currentFolder : ''),
+    tagIds: (setup?.tagIds ?? []).filter((id) => knownTags.has(id)),
     newTags: [],
     newProxyLine: '',
     cookies: null,
@@ -547,6 +643,7 @@ export function openProfileForm(
         tab?: ProfileFormTab
         proxyId?: string | null
         preset?: Partial<ProfileForm>
+        setup?: ProfileCreateSetup
       },
 ): void {
   if (isNativeRaccoon()) {
@@ -560,7 +657,10 @@ export function openPreparedProfileForm(
   opts: Parameters<typeof openProfileForm>[0] & { provider?: ProfileFormProvider },
 ): void {
   const hasProviderDraft =
-    opts.provider === 'cloakbrowser' || opts.provider === 'bitbrowser'
+    opts.provider === 'cloakbrowser' ||
+    opts.provider === 'bitbrowser' ||
+    opts.provider === 'adspower' ||
+    opts.provider === 'aliasmode'
   // A protected profile opens only once its password is given (#127).
   if (
     !hasProviderDraft &&
@@ -595,16 +695,37 @@ export function openPreparedProfileForm(
   // These adapters populate their own drafts after opening the shared dialog.
   if (hasProviderDraft) return
   if (opts.mode === 'edit') void loadEdit(session, opts.id)
-  else void loadCreate(session, opts.proxyId ?? null, opts.preset)
+  else void loadCreate(session, opts.proxyId ?? null, opts.preset, opts.setup)
 }
 
 /// A protected profile's form: its password first, in the password dialog, which
 /// reads the profile with it (`profile_unlock`) and stays for another try after a
 /// wrong one. Cancel opens nothing. The password stays with the form until it closes.
-async function openLocked(opts: { id: string; tab?: ProfileFormTab }): Promise<void> {
+async function openLocked(opts: {
+  id: string
+  tab?: ProfileFormTab
+  provider?: ProfileFormProvider
+}): Promise<void> {
+  const closeLoading = () =>
+    set({
+      open: false,
+      session: get().session + 1,
+      status: 'idle',
+      provider: null,
+      id: null,
+      draft: null,
+      saved: null,
+      password: '',
+      passwordRepeat: '',
+      unlocked: null,
+      cloakLoading: false,
+    })
   const name = useProfile.getState().profiles.find((p) => p.id === opts.id)?.name ?? ''
   const real = await resolveId(opts.id)
-  if (!real) return
+  if (!real) {
+    closeLoading()
+    return
+  }
   await editsSettled(real)
   const answer = await askPassword({
     kind: 'ask',
@@ -616,11 +737,14 @@ async function openLocked(opts: { id: string; tab?: ProfileFormTab }): Promise<v
       password,
     }),
   })
-  if (!answer) return
+  if (!answer) {
+    closeLoading()
+    return
+  }
   set({
     open: true,
     mode: 'edit',
-    provider: null,
+    provider: opts.provider ?? null,
     id: real,
     tab: opts.tab ?? 'basics',
     draft: null,
@@ -643,6 +767,23 @@ async function openLocked(opts: { id: string; tab?: ProfileFormTab }): Promise<v
 
 /** Closes it; what was not saved is dropped (the dialog asked first), and any password with it. */
 export function closeProfileForm(): void {
+  const current = get()
+  const listed =
+    current.id !== null
+      ? useProfile.getState().profiles.find((profile) => profile.id === current.id)
+      : undefined
+  const running =
+    current.id !== null &&
+    (useProfile.getState().running[current.id] !== undefined ||
+      listed?.nativeState === 'running' ||
+      listed?.nativeState === 'starting')
+  const seal =
+    isNativeRaccoon() &&
+    current.provider === 'shardbrowser' &&
+    current.id !== null &&
+    !running &&
+    isProtected(listed)
+  if (current.unlocked !== null && current.id) forgetForm(current.id)
   set({
     open: false,
     session: get().session + 1,
@@ -653,6 +794,12 @@ export function closeProfileForm(): void {
     unlocked: null,
     cloakLoading: false,
   })
+  if (seal && current.id) {
+    forgetForm(current.id)
+    void nativeProfileSeal(current.id).catch((error) =>
+      toast.fail({ title: t('raccoon.form.reSealFailed'), detail: error }),
+    )
+  }
 }
 
 /** The new profile's password or its repeat, as typed. */
@@ -679,6 +826,8 @@ export function formTabs(
 ): readonly ProfileFormTab[] {
   if (provider === 'cloakbrowser') return CLOAK_FORM_TABS
   if (provider === 'bitbrowser') return BIT_FORM_TABS
+  if (provider === 'adspower') return ADSPOWER_FORM_TABS
+  if (provider === 'aliasmode') return ALIAS_FORM_TABS
   return PROFILE_FORM_TABS
 }
 
@@ -693,6 +842,18 @@ export function patchBit(changes: Partial<BitProfileFields>): void {
   const d = get().draft
   if (!d?.bit || get().status === 'saving') return
   set({ draft: { ...d, bit: { ...d.bit, ...changes } } })
+}
+
+export function patchAdspower(changes: Partial<AdspowerProfileFields>): void {
+  const d = get().draft
+  if (!d?.adspower || get().status === 'saving') return
+  set({ draft: { ...d, adspower: { ...d.adspower, ...changes } } })
+}
+
+export function patchAlias(changes: Partial<AliasProfileFields>): void {
+  const d = get().draft
+  if (!d?.alias || get().status === 'saving') return
+  set({ draft: { ...d, alias: { ...d.alias, ...changes } } })
 }
 
 /** Changes some of the profile's fields; several calls in a row all land. */
@@ -785,19 +946,28 @@ export function rightsProblem(
 export function canSave(s: ProfileFormState = get()): boolean {
   if (!s.open || !s.draft || s.status === 'saving' || s.badFields.length > 0) return false
   const problems = problemsOf(s.draft)
-  if (problems.name || problems.cloak || problems.bit || passwordProblemOf(s))
+  if (
+    problems.name ||
+    problems.notes ||
+    problems.cloak ||
+    problems.bit ||
+    problems.adspower ||
+    problems.alias ||
+    passwordProblemOf(s)
+  )
     return false
   if (s.provider === 'cloakbrowser' && cloakFormProblem()) return false
   if (s.provider === 'bitbrowser' && bitFormProblem()) return false
+  if ((s.provider === 'adspower' || s.provider === 'aliasmode') && otherFormProblem())
+    return false
   if (
     isNativeRaccoon() &&
-    s.provider !== 'cloakbrowser' &&
-    s.provider !== 'bitbrowser' &&
+    (s.provider === null || s.provider === 'shardbrowser') &&
     nativeFormProblem()
   )
     return false
   if (rightsProblem(s)) return false
-  return s.mode === 'create' || isDirty(s)
+  return s.mode === 'create' || formDirty(s)
 }
 
 /// Brings a cookies file picked in the form into the saved profile. A running
@@ -853,7 +1023,14 @@ export async function saveProfileForm(): Promise<boolean> {
   const s = get()
   if (!s.open || !s.draft || s.status === 'saving') return false
   const problems = problemsOf(s.draft)
-  if (problems.name || problems.cloak || problems.bit) {
+  if (
+    problems.name ||
+    problems.notes ||
+    problems.cloak ||
+    problems.bit ||
+    problems.adspower ||
+    problems.alias
+  ) {
     set({ tried: true, tab: 'basics' })
     return false
   }
@@ -863,11 +1040,13 @@ export async function saveProfileForm(): Promise<boolean> {
     set({ tried: true, tab: 'basics' })
     return false
   }
-  if (s.mode === 'edit' && !isDirty(s)) return true
+  if (s.mode === 'edit' && !formDirty(s)) return true
   // A team's rights refuse it: the form says why, and nothing is sent.
   if (rightsProblem(s)) return false
   if (s.provider === 'cloakbrowser') return saveCloakProfileForm()
   if (s.provider === 'bitbrowser') return saveBitProfileForm()
+  if (s.provider === 'adspower' || s.provider === 'aliasmode')
+    return saveOtherProfileForm()
   if (isNativeRaccoon()) return saveNativeProfileForm()
   const session = s.session
   const here = () => get().session === session

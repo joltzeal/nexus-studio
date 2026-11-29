@@ -1,7 +1,7 @@
 import { use, useState, type ReactNode } from 'react'
-import { Button, EmptyState, SegmentControl, Alert } from '@proxyshard/shardx-ui-kit'
-import { PageHeader } from '../../../widgets/PageHeader'
-import { PluginWorkspace } from '../PluginWorkspace'
+import { Alert, Button, EmptyState, SegmentControl } from '@proxyshard/shardx-ui-kit'
+import { PageBody, PageHeader } from '../../../widgets/PageHeader'
+import { PluginUnavailableView } from '../PluginLayout'
 import { usePluginCatalog } from '../../../raccoon/plugins/catalog'
 import type { PluginView } from '../../../raccoon/plugins/types'
 import { isNativeRaccoon } from '../../../raccoon/runtime'
@@ -30,19 +30,16 @@ export function SalesAgentPage({
   const unavailable = !isNativeRaccoon()
     ? 'Ecom Agent 需要桌面应用，网页不能执行。'
     : agentUnavailable(plugin)
-  if (unavailable)
+  if (unavailable) {
     return (
-      <>
-        <PageHeader title="Ecom Agent" />
-        <PluginWorkspace>
-          <EmptyState
-            title="Ecom Agent 暂不可用"
-            hint={unavailable}
-            action={{ label: '管理插件', onClick: onManage }}
-          />
-        </PluginWorkspace>
-      </>
+      <PluginUnavailableView
+        title="Ecom Agent"
+        heading="Ecom Agent 暂不可用"
+        hint={unavailable}
+        onManage={onManage}
+      />
     )
+  }
   return (
     <AgentConnection value={connectionId}>
       <SalesAgentWorkspace
@@ -72,6 +69,7 @@ function dependency(
 }
 
 function SalesAgentWorkspace({ plugins }: { plugins: PluginView[] }) {
+  const connectionId = use(AgentConnection)
   const [tab, setTab] = useState('prepare')
   const [draft, setDraft] = useState(emptyAgentDraft)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -131,26 +129,37 @@ function SalesAgentWorkspace({ plugins }: { plugins: PluginView[] }) {
           </Button>
         }
       />
-      <PluginWorkspace scroll>
-        <SegmentControl
-          value={tab}
-          onChange={setTab}
-          semantics="tabs"
-          size="xsmall"
-          fit
-          className="self-start"
-          items={[
-            { value: 'prepare', label: '创建任务' },
-            { value: 'runs', label: '运行记录' },
-            { value: 'attention', label: '待处理与审查' },
-          ]}
-        />
+      <PageBody scroll={false} className="relative">
+        <div className="mb-stack-md flex shrink-0 flex-wrap items-center justify-between gap-2">
+          <SegmentControl
+            value={tab}
+            onChange={setTab}
+            semantics="tabs"
+            size="xsmall"
+            fit
+            items={[
+              { value: 'prepare', label: '创建任务' },
+              { value: 'runs', label: '运行记录' },
+              { value: 'attention', label: '待处理与审查' },
+            ]}
+          />
+          {tab === 'runs' && (
+            <Button
+              size="xsmall"
+              variant="neutral"
+              mode="stroke"
+              onClick={() => setRetentionOpen(true)}
+            >
+              清理已结束任务
+            </Button>
+          )}
+        </div>
         <PreparePanel hidden={tab !== 'prepare'}>
-          {(connectionId) => (
+          {(activeConnectionId) => (
             <BatchComposer
               draft={draft}
               setDraft={setDraft}
-              key={connectionId}
+              key={activeConnectionId}
               accountsUnavailable={accountsUnavailable}
               productsUnavailable={productsUnavailable}
               settingsUnavailable={settingsUnavailable}
@@ -169,35 +178,31 @@ function SalesAgentWorkspace({ plugins }: { plugins: PluginView[] }) {
           <section
             role="tabpanel"
             aria-label="运行记录"
-            className="flex min-w-0 flex-col gap-3"
+            className="flex min-h-0 min-w-0 flex-1 flex-col gap-2"
           >
-            <div className="flex justify-end">
-              <Button
-                size="xsmall"
-                variant="neutral"
-                mode="stroke"
-                onClick={() => setRetentionOpen(true)}
-              >
-                清理已结束任务
-              </Button>
-            </div>
+            {accountsUnavailable && (
+              <Alert status="warning" variant="lighter">
+                {accountsUnavailable} 已保存的批次仍可查询；执行前由宿主核对依赖。
+              </Alert>
+            )}
             <BatchRuns
+              connectionId={connectionId}
               selectedId={selectedId}
               onSelect={setSelectedId}
               revision={revision}
               eventCache={eventCache}
             />
-            {accountsUnavailable && (
-              <Alert status="warning">
-                {accountsUnavailable} 已保存的批次仍可查询；执行前由宿主核对依赖。
-              </Alert>
-            )}
           </section>
         )}
         {tab === 'attention' && (
-          <section role="tabpanel" aria-label="待处理与审查">
+          <section
+            role="tabpanel"
+            aria-label="待处理与审查"
+            className="flex min-h-0 min-w-0 flex-1 flex-col"
+          >
             <ReviewWorkbench
-              key={related ? `${related.kind}-${related.id}` : 'all'}
+              key={related ? `${related.kind}-${related.id}` : `all-${connectionId ?? 'none'}`}
+              connectionId={connectionId}
               related={related}
               onClearRelated={() => setRelated(null)}
               onOpenBatch={(id) => {
@@ -207,10 +212,10 @@ function SalesAgentWorkspace({ plugins }: { plugins: PluginView[] }) {
             />
           </section>
         )}
-        <p className="mt-auto border-t border-stroke-soft-200 pt-3 text-help text-text-sub-600">
+        <p className="mt-2 shrink-0 text-help text-text-soft-400">
           任务在 Raccoon 运行期间执行；退出后保留进度，重新打开可核对并继续。
         </p>
-      </PluginWorkspace>
+      </PageBody>
       {settingsOpen && (
         <AgentSettingsDialog
           onClose={() => setSettingsOpen(false)}
@@ -243,15 +248,21 @@ function PreparePanel({
       role="tabpanel"
       aria-label="创建任务"
       hidden={hidden}
-      className={hidden ? 'hidden!' : 'min-w-0'}
+      className={
+        hidden
+          ? 'hidden!'
+          : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain pr-0.5'
+      }
     >
       {connectionId ? (
         children(connectionId)
       ) : (
-        <EmptyState
-          title="请先选择已配置的 Workspace"
-          hint="商品与 Profile 分配按当前 connectionId 隔离；运行记录仍可查询。"
-        />
+        <div className="list-tile flex flex-1 items-center justify-center">
+          <EmptyState
+            title="请先选择已配置的 Workspace"
+            hint="商品与 Profile 分配按当前 connectionId 隔离；运行记录仍可查询。"
+          />
+        </div>
       )}
     </section>
   )

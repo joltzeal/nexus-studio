@@ -11,7 +11,9 @@
  *  capitalizes (6.2), the What's new dialog, products, platforms and keys. */
 export const PROPER = new Set([
   "Trash", "Settings", "Peek", "What’s", "What's",
-  "ShardBrowser", "ProxyShard", "Shard", "Helper", "Launcher", "GitHub", "Google", "Chrome", "Chromium", "Web", "Store", "Widevine",
+  "ShardBrowser", "ProxyShard", "Shard", "Helper", "Launcher", "GitHub", "Google", "Cloudflare", "Chrome", "Chromium", "Web", "Store", "Widevine",
+  "Raccoon", "CloakBrowser", "AliasMode", "BitBrowser", "AdsPower", "Camoufox", "Firefox",
+  "Workspace", "Workspaces", "Profile", "Ecom", "Agent", "Fleet", "DoH",
   "Node.js", "README", "PowerShell", "Finder", "Explorer", "Microsoft", "Apple", "Intel", "Edge",
   "macOS", "Windows", "Linux", "Android", "iOS",
   "Cmd", "Ctrl", "Shift", "Alt", "Option", "Enter", "Esc", "Tab", "Space", "Backspace", "Delete", "Home", "End",

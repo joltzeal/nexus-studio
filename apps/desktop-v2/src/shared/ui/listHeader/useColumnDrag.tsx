@@ -17,8 +17,15 @@ export function useColumnDrag<Id extends string>({ api, rowRef, onMoved }: {
   api: ColumnsApi<Id>;
   rowRef: React.RefObject<HTMLElement | null>;
   onMoved: (next: ColumnSet<Id>, id: Id) => void;
-}): { start: (e: React.PointerEvent<HTMLElement>, id: Id, title: string) => void; dragging: Id | null; node: ReactNode } {
+}): {
+  start: (e: React.PointerEvent<HTMLElement>, id: Id, title: string) => void;
+  /** True once, if the click that follows a pointerup was actually a drag. */
+  consumedClick: () => boolean;
+  dragging: Id | null;
+  node: ReactNode;
+} {
   const [drag, setDrag] = useState<Drag<Id> | null>(null);
+  const dragged = useRef(false);
   // A gesture that loses its element (the title unmounts mid-drag: the
   // list's section is left, the column itself was hidden from elsewhere)
   // never gets a pointerup: `lostpointercapture` and this unmount cleanup
@@ -30,6 +37,7 @@ export function useColumnDrag<Id extends string>({ api, rowRef, onMoved }: {
   const start = (e: React.PointerEvent<HTMLElement>, id: Id, title: string) => {
     const row = rowRef.current;
     if (e.button !== 0 || !row) return;
+    dragged.current = false;
     const el = e.currentTarget;
     const pointer = e.pointerId;
     const x0 = e.clientX;
@@ -79,6 +87,7 @@ export function useColumnDrag<Id extends string>({ api, rowRef, onMoved }: {
       el.removeEventListener("lostpointercapture", onCancel);
       window.removeEventListener("keydown", onKey, true);
       endRef.current = null;
+      dragged.current = moving;
       if (el.hasPointerCapture(pointer)) el.releasePointerCapture(pointer);
       delete document.documentElement.dataset.columnGesture;
       setDrag(null);
@@ -134,5 +143,10 @@ export function useColumnDrag<Id extends string>({ api, rowRef, onMoved }: {
       </Portal>
     </>
   );
-  return { start, dragging: drag?.id ?? null, node };
+  const consumedClick = () => {
+    const wasDragged = dragged.current;
+    dragged.current = false;
+    return wasDragged;
+  };
+  return { start, consumedClick, dragging: drag?.id ?? null, node };
 }

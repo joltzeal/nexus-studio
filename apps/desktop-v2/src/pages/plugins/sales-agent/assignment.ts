@@ -207,12 +207,14 @@ export function batchInput(
   draft: AgentDraft,
   targets: readonly AgentTarget[],
   operationId: string,
+  confirmDirect = false,
 ): AgentBatchCreate {
   const issues = draftProblems(draft, targets)
   if (issues.length) throw new Error(issues[0])
   return AgentBatchCreateSchema.parse({
     operationId,
     preset: draft.preset,
+    confirmDirect,
     instruction: draft.instruction,
     concurrency: draft.concurrency,
     assignments: draft.windowIds.map((windowId) => {
@@ -245,10 +247,20 @@ export class BatchSubmission {
     return structuredClone(this.input)
   }
 
-  prepare(draft: AgentDraft, targets: readonly AgentTarget[]): AgentBatchCreate {
-    const input = batchInput(draft, targets, this.operationId ?? crypto.randomUUID())
+  prepare(
+    draft: AgentDraft,
+    targets: readonly AgentTarget[],
+    confirmDirect = false,
+  ): AgentBatchCreate {
+    const input = batchInput(
+      draft,
+      targets,
+      this.operationId ?? crypto.randomUUID(),
+      confirmDirect,
+    )
     const fingerprint = JSON.stringify([
       input.preset,
+      input.confirmDirect,
       input.instruction,
       input.concurrency,
       input.assignments,

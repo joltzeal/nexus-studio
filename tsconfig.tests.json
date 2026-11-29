@@ -2,12 +2,9 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
+    "customConditions": ["development"],
     "lib": ["ES2022", "DOM"],
     "types": ["node"]
   },
-  "include": [
-    "packages/*/src/**/*.test.ts",
-    "plugins/*/src/**/*.test.ts",
-    "vitest.config.ts"
-  ]
+  "include": ["packages/*/src/**/*.test.ts", "vitest.config.ts"]
 }

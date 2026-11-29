@@ -12,14 +12,23 @@ import {
   problemsOf,
   useProfileForm,
   type CloakProfileFields,
+  type ProfileFormTab,
 } from '../features/profile-form/model/useProfileForm'
+import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import { nativeError } from './api'
 import { cancelNativeProfileFormOpen } from './profile-form-adapter'
 import { cancelBitProfileFormOpen } from './bit-form-adapter'
+import { cancelOtherProfileFormOpen } from './other-provider-form-adapter'
 import { workspace } from './store'
 import { nativeTagApi } from './tag-api'
 import { profileProxyBinding, profileProxyChoice } from './profile-proxy'
+import {
+  normalizeProfileColor,
+  readProfileColor,
+  readProfilePinned,
+  readProfileTagIds,
+} from './profile-metadata'
 
 export const useCloakForm = create<{
   connectionId: string | null
@@ -71,7 +80,7 @@ function cloakOf(profile: BrowserWindow): CloakProfileFields {
   return {
     platform: profile.settings.platform,
     // Editing never rebinds it; a missing label must not block other fields.
-    kernel: profile.kernelVersion ?? '未绑定',
+    kernel: profile.kernelVersion ?? t('raccoon.formCommon.unassignedEngine'),
     geoip: profile.settings.geoip,
     timezone: profile.settings.timezone,
     locale: profile.settings.locale,
@@ -131,38 +140,6 @@ function fingerprintConfigOf(fields: CloakProfileFields) {
   return Object.keys(out).length > 0 ? out : null
 }
 
-/** Raccoon metadata Cloak keeps in the optional fingerprint object: colour,
- *  and the code objects the tag relation uses. */
-function metaOf(profile: BrowserWindow | null | undefined): {
-  color: string
-  previous: Record<string, unknown>
-  config: Record<string, unknown>
-} {
-  const source = profile?.settings.shardbrowser
-  const config = isRecord(source) ? { ...source } : {}
-  const meta = config._meta
-  const nav = isRecord(config.navigator) ? config.navigator : {}
-  const previous = isRecord(meta) ? { ...meta } : {}
-  return {
-    color: typeof previous.color === 'string' ? previous.color : '',
-    previous,
-    config: {
-      ...config,
-      navigator: {
-        ...nav,
-        platform:
-          typeof nav.platform === 'string' && nav.platform
-            ? nav.platform
-            : 'CloakBrowser',
-      },
-    },
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value)
-}
-
 function formOf(profile: BrowserWindow | null, proxyId: string | null): ProfileForm {
   const form = defaultForm()
   return {
@@ -175,34 +152,46 @@ function formOf(profile: BrowserWindow | null, proxyId: string | null): ProfileF
 }
 
 export async function openCloakProfileForm(
-  opts: { mode: 'edit'; id: string } | { mode: 'create'; proxyId?: string | null },
+  opts:
+    | { mode: 'edit'; id: string; tab?: ProfileFormTab }
+    | { mode: 'create'; proxyId?: string | null; tab?: ProfileFormTab },
 ) {
   cancelNativeProfileFormOpen()
   cancelBitProfileFormOpen()
+  cancelOtherProfileFormOpen()
   const request = ++opening
   const connectionId = workspace.state.connectionId
   const connection = workspace.state.connections.find((row) => row.id === connectionId)
   const openShell = () => {
     if (opts.mode === 'edit')
-      openPreparedProfileForm({ mode: 'edit', id: opts.id, provider: 'cloakbrowser' })
+      openPreparedProfileForm({
+        mode: 'edit',
+        id: opts.id,
+        tab: opts.tab,
+        provider: 'cloakbrowser',
+      })
     else
       openPreparedProfileForm({
         mode: 'create',
         proxyId: opts.proxyId,
+        tab: opts.tab,
         provider: 'cloakbrowser',
       })
   }
   if (!connection || connection.providerId !== 'cloakbrowser') {
     openShell()
+    const selectError = t('raccoon.formCommon.selectWorkspaceProvider', {
+      provider: 'CloakBrowser',
+    })
     useCloakForm.setState({
       connectionId,
       operationId: '',
       loading: false,
-      error: '请选择已启用的 CloakBrowser Workspace',
+      error: selectError,
     })
     useProfileForm.setState({
       status: 'error',
-      error: '请选择已启用的 CloakBrowser Workspace',
+      error: selectError,
     })
     return
   }
@@ -212,13 +201,14 @@ export async function openCloakProfileForm(
       : null) ?? null
   if (opts.mode === 'edit' && !profile) {
     openShell()
+    const missing = t('raccoon.commandPolicy.profileMissing')
     useCloakForm.setState({
       connectionId,
       operationId: '',
       loading: false,
-      error: 'Profile 不存在',
+      error: missing,
     })
-    useProfileForm.setState({ status: 'error', error: 'Profile 不存在' })
+    useProfileForm.setState({ status: 'error', error: missing })
     return
   }
   openShell()
@@ -229,8 +219,8 @@ export async function openCloakProfileForm(
     await Promise.all([
       opts.mode === 'create' ? workspace.loadKernels('cloakbrowser') : undefined,
       useProxy.getState().reload(),
+      useTags.getState().reload(),
     ])
-    const proxies = useProxy.getState().proxies
     if (
       request !== opening ||
       workspace.state.connectionId !== connectionId ||
@@ -241,13 +231,17 @@ export async function openCloakProfileForm(
       opts.mode === 'edit'
         ? (workspace.state.profiles.find((row) => row.id === opts.id) ?? null)
         : null
-    if (opts.mode === 'edit' && !currentProfile) throw new Error('Profile 不存在')
+    if (opts.mode === 'edit' && !currentProfile)
+      throw new Error(t('raccoon.commandPolicy.profileMissing'))
     const listFolder = useProfileUi.getState().folder
-    const metadata = metaOf(currentProfile)
+    const knownTags = new Set(useTags.getState().tags.map((tag) => tag.id))
+    const profileTags = currentProfile
+      ? (readProfileTagIds(currentProfile, useTags.getState().byProfile) ?? [])
+      : []
     const draft = {
       form: {
         ...formOf(currentProfile, opts.mode === 'create' ? (opts.proxyId ?? null) : null),
-        color: metadata.color,
+        color: readProfileColor(currentProfile) ?? '',
       },
       folder: currentProfile?.groupId
         ? (workspace.state.folders.find((row) => row.id === currentProfile.groupId)
@@ -255,21 +249,12 @@ export async function openCloakProfileForm(
         : opts.mode === 'create' && listFolder !== 'all'
           ? listFolder
           : '',
-      tagIds: currentProfile
-        ? [...(useTags.getState().byProfile[currentProfile.id] ?? [])]
-        : [],
+      tagIds: profileTags.filter((id) => knownTags.has(id)),
       newTags: [],
       newProxyLine: '',
       cookies: null,
       cloak: currentProfile ? cloakOf(currentProfile) : blankCloak(),
       bit: null,
-    }
-    if (
-      draft.form.proxy_id &&
-      !proxies.some((row) => row.id === draft.form.proxy_id) &&
-      (!currentProfile || draft.form.proxy_id !== profileProxyChoice(currentProfile))
-    ) {
-      draft.form.proxy_id = currentProfile?.id ?? draft.form.proxy_id
     }
     useProfileForm.setState({
       draft,
@@ -291,18 +276,20 @@ export function cloakFormProblem(): string | null {
   const context = useCloakForm.getState()
   const state = useProfileForm.getState()
   if (context.loading || state.cloakLoading)
-    return state.mode === 'create' ? '正在读取 CloakBrowser 内核和代理' : '正在读取代理'
+    return state.mode === 'create'
+      ? t('raccoon.formCommon.loadingCloakCreate')
+      : t('raccoon.formCommon.loadingProxies')
   if (context.connectionId !== workspace.state.connectionId)
-    return 'Workspace 已切换，请重新打开表单'
+    return t('raccoon.formCommon.workspaceSwitched')
   if (context.error) return context.error
-  if (!state.draft) return '正在准备表单'
+  if (!state.draft) return t('raccoon.formCommon.preparingForm')
   const problems = problemsOf(state.draft)
   if (problems.name) return problems.name
   if (problems.notes) return problems.notes
   const first = problems.cloak && Object.values(problems.cloak)[0]
   if (first) return first
   if (workspace.state.pendingCreateId === context.operationId)
-    return '创建结果待核对，请先核对操作'
+    return t('raccoon.formCommon.pendingCreateReconcile')
   if (state.mode === 'create') {
     const blocked = workspace.createBlockReason()
     if (blocked) return blocked
@@ -322,7 +309,10 @@ export async function saveCloakProfileForm(): Promise<boolean> {
     ? workspace.state.profiles.find((row) => row.id === state.id)
     : null
   if (state.mode === 'edit' && !profile) {
-    useProfileForm.setState({ status: 'error', error: 'Profile 不存在' })
+    useProfileForm.setState({
+      status: 'error',
+      error: t('raccoon.commandPolicy.profileMissing'),
+    })
     return false
   }
   if (state.mode === 'create') {
@@ -332,7 +322,10 @@ export async function saveCloakProfileForm(): Promise<boolean> {
       return false
     }
   } else if (profile?.state !== 'stopped') {
-    useProfileForm.setState({ status: 'error', error: '请先确认 Profile 已停止' })
+    useProfileForm.setState({
+      status: 'error',
+      error: t('raccoon.formCommon.stopProfileFirst'),
+    })
     return false
   }
   useProfileForm.setState({
@@ -345,7 +338,7 @@ export async function saveCloakProfileForm(): Promise<boolean> {
     let proxyId = draft.form.proxy_id
     if (draft.newProxyLine.trim()) {
       const [parsed] = await proxyBulkParse(draft.newProxyLine.trim(), 'socks5')
-      if (!parsed) throw new Error('代理格式无效')
+      if (!parsed) throw new Error(t('raccoon.formCommon.invalidProxyFormat'))
       proxyId = (await proxySave(parsed)).id
       await useProxy.getState().reload()
       if (current())
@@ -360,12 +353,12 @@ export async function saveCloakProfileForm(): Promise<boolean> {
     let folder = workspace.state.folders.find((row) => row.name === draft.folder)
     if (draft.folder && !folder) folder = await workspace.saveFolder(draft.folder)
     if (workspace.state.connectionId !== context.connectionId)
-      throw new Error('Workspace 已切换，请重新打开表单')
+      throw new Error(t('raccoon.formCommon.workspaceSwitched'))
     await settleNativeTagWrites()
     const registry = await nativeTagApi.list(context.connectionId!)
     const knownIds = new Set(registry.tags.map((tag) => tag.id))
     if (draft.tagIds.some((id) => !knownIds.has(id)))
-      throw new Error('所选标签已删除，请重新选择后保存')
+      throw new Error(t('raccoon.formCommon.selectedTagDeleted'))
     const tagIds = [...draft.tagIds]
     for (const value of draft.newTags) {
       const name = clean(value)
@@ -382,15 +375,9 @@ export async function saveCloakProfileForm(): Promise<boolean> {
       if (!existing) registry.tags.push(tag)
       tagIds.push(tag.id)
     }
-    const metadata = metaOf(profile)
-    const config = {
-      ...metadata.config,
-      _meta: {
-        ...metadata.previous,
-        color: draft.form.color,
-        raccoon_tag_ids: [...new Set(tagIds)],
-      },
-    }
+    const uniqueTagIds = [...new Set(tagIds)]
+    const normalizedColor = normalizeProfileColor(draft.form.color)
+    const pinned = profile ? readProfilePinned(profile) : false
     const seed = draft.cloak.seed.trim() === '' ? null : Number(draft.cloak.seed)
     const settings = WindowSettingsSchema.parse({
       platform: draft.cloak.platform,
@@ -405,11 +392,14 @@ export async function saveCloakProfileForm(): Promise<boolean> {
       operatingSystem: 'host',
       cpuCores: null,
       startUrl: draft.cloak.startUrl,
-      shardbrowser: config,
+      shardbrowser: null,
       cloakbrowser: fingerprintConfigOf(draft.cloak),
     })
     const input = {
       name: draft.form.name.trim(),
+      color: normalizedColor,
+      pinned,
+      tagIds: uniqueTagIds,
       settings,
       groupId: folder?.id ?? null,
       ...profileProxyBinding(proxyId, profile),
@@ -434,7 +424,11 @@ export async function saveCloakProfileForm(): Promise<boolean> {
         })
     }
     await useTags.getState().reload()
-    toast.saved(state.mode === 'edit' ? 'Profile 已保存' : 'Profile 已创建')
+    toast.saved(
+      t(state.mode === 'edit' ? 'profileForm.saved' : 'profileForm.created', {
+        name: draft.form.name.trim(),
+      }),
+    )
     if (current()) closeProfileForm()
     return true
   } catch (cause) {

@@ -47,14 +47,14 @@ export function PreflightPanel({
         这里核对已保存资料、关系和执行限制。登录状态及实际页面需在Profile启动后再次确认。
       </p>
       {result.loading ? (
-        <Skeleton className="h-20 w-full" aria-label="正在运行前检查" />
+        <Skeleton className="h-[80px] w-full" aria-label="正在运行前检查" />
       ) : null}
       {result.error ? (
         <Alert variant="destructive">
           <AlertDescription>{result.error}</AlertDescription>
         </Alert>
       ) : null}
-      <ul className="m-0 flex max-h-56 list-none flex-col gap-2 overflow-auto p-0 text-help [&>li]:flex [&>li]:flex-wrap [&>li]:items-center [&>li]:gap-2 [&>li>span:nth-child(2)]:min-w-40 [&>li>span:nth-child(2)]:flex-1">
+      <ul className="m-0 flex max-h-[224px] list-none flex-col gap-2 overflow-auto p-0 text-help [&>li]:flex [&>li]:flex-wrap [&>li]:items-center [&>li]:gap-2 [&>li>span:nth-child(2)]:min-w-[160px] [&>li>span:nth-child(2)]:flex-1">
         {result.data?.checks.map((check, index) => (
           <li key={`${check.code}-${index}`}>
             <Badge variant={check.severity === 'error' ? 'destructive' : 'outline'}>

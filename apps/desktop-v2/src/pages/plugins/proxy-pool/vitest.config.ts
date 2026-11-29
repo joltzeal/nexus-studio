@@ -16,7 +16,7 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ['apps/desktop-v2/src/pages/plugins/proxy-pool/*.test.tsx'],
+    include: ['apps/desktop-v2/src/pages/plugins/proxy-pool/*.test.{ts,tsx}'],
     environment: 'jsdom',
   },
 })

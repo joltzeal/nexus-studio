@@ -18,17 +18,20 @@ export const mailStyleRules: Readonly<Record<string, RegExp>> = {
   'border-radius': sides(length),
   'border-style': sides(borderStyle),
   'border-width': sides(borderWidth),
-  ...Object.fromEntries(edge.flatMap((side) => [
-    [`border-${side}`, rule(`${borderToken}(?:\\s+${borderToken}){0,2}`)],
-    [`border-${side}-color`, rule(color)],
-    [`border-${side}-style`, rule(borderStyle)],
-    [`border-${side}-width`, rule(borderWidth)],
-    [`margin-${side}`, rule(`${length}|auto`)],
-    [`padding-${side}`, rule(length)],
-  ])),
+  ...Object.fromEntries(
+    edge.flatMap((side) => [
+      [`border-${side}`, rule(`${borderToken}(?:\\s+${borderToken}){0,2}`)],
+      [`border-${side}-color`, rule(color)],
+      [`border-${side}-style`, rule(borderStyle)],
+      [`border-${side}-width`, rule(borderWidth)],
+      [`margin-${side}`, rule(`${length}|auto`)],
+      [`padding-${side}`, rule(length)],
+    ]),
+  ),
   display: /^(?:block|inline|inline-block|table|table-row|table-cell|flex|none)$/i,
   float: /^(?:left|right|none)$/i,
-  'font-family': /^(?:"[a-z\d _-]+"|'[a-z\d _-]+'|[a-z\d _-]+)(?:,\s*(?:"[a-z\d _-]+"|'[a-z\d _-]+'|[a-z\d _-]+))*$/i,
+  'font-family':
+    /^(?:"[a-z\d _-]+"|'[a-z\d _-]+'|[a-z\d _-]+)(?:,\s*(?:"[a-z\d _-]+"|'[a-z\d _-]+'|[a-z\d _-]+))*$/i,
   'font-size': rule(`${length}|xx-small|x-small|small|medium|large|x-large|xx-large`),
   'font-style': /^(?:normal|italic|oblique)$/i,
   'font-weight': /^(?:normal|bold|bolder|lighter|[1-9]00)$/i,
@@ -46,7 +49,8 @@ export const mailStyleRules: Readonly<Record<string, RegExp>> = {
   'overflow-y': /^(?:visible|hidden|scroll|auto)$/i,
   padding: sides(length),
   'text-align': /^(?:left|right|center|justify|start|end)$/i,
-  'text-decoration': /^(?:none|underline|overline|line-through)(?:\s+(?:underline|overline|line-through)){0,2}$/i,
+  'text-decoration':
+    /^(?:none|underline|overline|line-through)(?:\s+(?:underline|overline|line-through)){0,2}$/i,
   'text-indent': rule(length),
   'text-transform': /^(?:none|capitalize|uppercase|lowercase)$/i,
   'vertical-align': /^(?:baseline|sub|super|text-top|text-bottom|middle|top|bottom)$/i,
@@ -57,5 +61,9 @@ export const mailStyleRules: Readonly<Record<string, RegExp>> = {
 }
 
 export function safeMailStyle(property: string, value: string): boolean {
-  return Object.hasOwn(mailStyleRules, property) && value.length <= 256 && mailStyleRules[property]?.test(value) === true
+  return (
+    Object.hasOwn(mailStyleRules, property) &&
+    value.length <= 256 &&
+    mailStyleRules[property]?.test(value) === true
+  )
 }

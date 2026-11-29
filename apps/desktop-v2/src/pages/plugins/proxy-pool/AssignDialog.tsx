@@ -49,7 +49,12 @@ export function ProxyAssignDialog({
         break
       }
       const profile = workspace.state.profiles.find((item) => item.id === id)
-      if (!profile || profile.state !== 'stopped') {
+      const editable =
+        !!profile &&
+        !profile.protected &&
+        (profile.state === 'stopped' ||
+          (profile.providerId === 'shardbrowser' && profile.state === 'running'))
+      if (!profile || !editable) {
         failures.push(`${profile?.name ?? 'Profile'} 当前无法修改`)
         continue
       }
@@ -68,7 +73,7 @@ export function ProxyAssignDialog({
         remaining.delete(id)
         completed++
       } catch (cause) {
-        failures.push(`${profile.name} · ${errorMessage(cause)}`)
+        failures.push(`${profile.name} / ${errorMessage(cause)}`)
       }
     }
     setSelected(remaining)
@@ -84,7 +89,7 @@ export function ProxyAssignDialog({
       title="分配给 Profile"
       size="lg"
       dirty={selected.size > 0}
-      subtitle={`${row.name} · ${addressOf(row)}`}
+      subtitle={`${row.name} / ${addressOf(row)}`}
       isLoading={busy}
       isDisabled={!available || selected.size === 0}
       cancelLabel="关闭"
@@ -99,7 +104,7 @@ export function ProxyAssignDialog({
     >
       <fieldset disabled={busy || !available} className="flex flex-col gap-4 py-4">
         <p className="text-secondary text-text-sub-600">
-          当前 Workspace · {connection?.name ?? '未选择'}
+          当前 Workspace / {connection?.name ?? '未选择'}
         </p>
         {!available && (
           <Alert status="warning" variant="lighter">
@@ -133,7 +138,7 @@ export function ProxyAssignDialog({
               : '此端点缺失或停用时阻断启动'
           }
         />
-        <div className="flex max-h-80 flex-col overflow-auto">
+        <div className="flex max-h-[320px] flex-col overflow-auto">
           {profiles.length === 0 && <EmptyState title="当前 Workspace 没有 Profile" />}
           {profiles.map((profile) => (
             <div
@@ -142,7 +147,15 @@ export function ProxyAssignDialog({
             >
               <Checkbox
                 label={profile.name}
-                disabled={busy || !available || profile.state !== 'stopped'}
+                disabled={
+                  busy ||
+                  !available ||
+                  profile.protected ||
+                  (profile.state !== 'stopped' &&
+                    !(
+                      profile.providerId === 'shardbrowser' && profile.state === 'running'
+                    ))
+                }
                 checked={selected.has(profile.id)}
                 onCheckedChange={(checked) =>
                   setSelected((current) => {

@@ -11,9 +11,7 @@
 需同时更新主程序和插件；实际构件与上传状态见[质量记录](09-quality-and-testing.md)。
 
 插件包位于 `plugins/sim8`，实现 `verification.provider` 能力的方法、私有 JSON
-存储与逐行 JSON RPC 服务端。历史页面位于 `apps/desktop/src/features/sim8`；
-0.2 专用页面位于 `apps/desktop-v2/src/pages/plugins/sim8`，沿用 desktop-v2
-ShardX UI Kit 并经 `plugin_call` 访问插件。旧版页面与 IPC 不属于 v2 正常路径。
+存储与逐行 JSON RPC 服务端。当前 `0.2` 专用页面位于 `apps/desktop-v2/src/pages/plugins/sim8/`（含右侧 `Sim8Peek.tsx`），受控 RPC 与领域适配位于 `apps/desktop-v2/src/raccoon/plugins/sim8/`，统一使用 ShardX UI Kit 并经 `plugin_call` 访问插件；旧版 `0.1` 页面目录 `apps/desktop/src/features/sim8` 已随 `apps/desktop/src` 退役。
 
 2026-11-19 修正 desktop-v2 的输入控件边界：Kit 默认 field 变体没有边框，
 SIM8 的 Input、Textarea 采用局部 `border-stroke-soft-200`，Select 仅给实际 combobox
@@ -91,6 +89,17 @@ plugins/sim8/
 - 去重键是去掉 `+` 的号码本身，`+1415…` 与 `1415…` 是同一条记录。
 - 合并时保留 `addedAt` 与最近一次取码结果；上游返回空字段不覆盖已有值。
 - 只删本机记录，不退号、不影响上游账号里已购买的号码。
+
+2026-11-25 的 desktop-v2 页面补充：
+
+- 号码池新增「项目」列。页面按记录已有的 `cateId`、`type` 调用现有
+  `sim8.catalog.apps` 读取项目名，并按 `appId` 映射；同一分类和卡类型每次会话只读取一次。
+  旧记录缺少分类信息或项目已下架时显示 `项目 #<appId>`，不猜测项目名。
+- 号码池新增「接码 API」列，展示并复制记录里的 `api` 链接；购买结果列表也提供同一链接的复制入口。
+  接码链接本身带凭据，页面不把它写入日志或普通错误文案。
+- 买号页改为「选择项目、数量与号源、订单摘要」三段式布局；项目选择仍使用现有分类和名称筛选。
+  直接购买和后分配下单都会先打开二次确认，显示项目、卡类型、有效期、数量、单价和预计支付，
+  只有确认后才调用 `sim8.buy.create` 或 `sim8.buy.deferred`。
 
 ## 取码
 
@@ -235,20 +244,15 @@ Token 输入不回显；购买、续费、换接码链接和清除 Token 提供�
 SIM8 页面打开到期提醒页时读取插件持久化快照并检查待处理号码；页面离开后不维持
 前端计时器或轮询。日期识别、退避和检查状态均由 SIM8 插件持久化逻辑负责。
 
-本轮契约测试可直接运行 `node --test apps/desktop-v2/src/raccoon/plugins/sim8/contract.test.ts`。
-全量 desktop-v2 类型检查仍会报告仓库既有测试类型和非 SIM8 源码诊断；应用构建、
-Rust 检查、真实购买与真实账号联调按仓库约定不在本地执行。
-
-按当前开发约定，不在本地构建、打包或运行需要重新构建入口的验证。
-固定使用 Node.js 24.18.0，前端联动测试可直接执行：
+本轮 `0.2` 契约与页面联动测试可直接运行（旧版 `0.1` 的 `apps/desktop/src/features/sim8/*` 已退役）：
 
 ```bash
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run apps/desktop/src/features/sim8/accounts-bridge.test.ts apps/desktop/src/features/sim8/number-picker.test.ts --maxWorkers=4
+rtk proxy node --test apps/desktop-v2/src/raccoon/plugins/sim8/contract.test.ts apps/desktop-v2/src/raccoon/plugins/sim8/number-selection.test.ts
+rtk ./node_modules/.bin/vitest run apps/desktop-v2/src/pages/plugins/sim8/Sim8Page.test.tsx apps/desktop-v2/src/pages/plugins/vinted-accounts/Sim8NumberPicker.vitest.ts
 ```
 
-这些用例验证只改链接时保留手机号、账号字段完整性、保存后的最新账号回传、
-保存失败与查询失败、格式不同的号码占用、当前账号标记及多个其他账号的提醒。
-构建后的插件进程和加密包验证交由 CI；实际执行结果由主线统一记录。
+这些用例覆盖 `0.2` SIM8 RPC 契约校验、页面交互、格式不同的号码占用识别、当前账号标记、多个其他账号占用提醒以及写入账号时的字段保留与失败处理。
+应用构建、Rust 检查、构建后的插件进程与加密包验证交由 CI，真实购买与真实账号联调需独立验收；实际执行结果由主线统一记录于[质量与验证](09-quality-and-testing.md)。
 
 插件自身的测试范围包括验证码提取、响应归一化、号码池合并、
 HTTP 客户端（信封、错误码、超时、地址规范化）、能力方法表与 manifest 校验。

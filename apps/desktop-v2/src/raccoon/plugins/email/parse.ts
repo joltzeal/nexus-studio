@@ -84,6 +84,7 @@ const MAILBOX_KEYS = [
   'email',
   'clientId',
   'note',
+  'group',
   'enabled',
   'status',
   'hasPassword',
@@ -157,6 +158,7 @@ export function parseMailbox(value: unknown): MailboxView {
     email,
     clientId: string(row.clientId, 128, 1),
     note: string(row.note, 1000),
+    group: string(row.group, 64),
     enabled: row.enabled as boolean,
     status: row.status as MailboxStatus,
     hasPassword: row.hasPassword as boolean,
@@ -374,7 +376,8 @@ export function validateMailboxInput(input: MailboxInput) {
     (input.password?.length ?? 0) > 512 ||
     (input.refreshToken &&
       (input.refreshToken.length > 16_384 || /\s/.test(input.refreshToken))) ||
-    input.note.length > 1000
+    input.note.length > 1000 ||
+    input.group.length > 64
   )
     throw invalidEmailResponse('邮箱资料格式无效')
   if (!input.id && !input.refreshToken?.trim())
@@ -384,5 +387,6 @@ export function validateMailboxInput(input: MailboxInput) {
     email: input.email.trim(),
     clientId: input.clientId.trim(),
     note: input.note.trim(),
+    group: input.group.trim(),
   }
 }

@@ -258,7 +258,7 @@ export function ProjectEditor() {
   useEffect(() => {
     const scope = captureScope();
     automationProfiles().then((value) => { if (scope.current()) setProfiles(value); }).catch((error) => {
-      if (scope.current()) toast.fail({ title: "读取当前 Workspace 的 Profile 失败", detail: error });
+      if (scope.current()) toast.fail({ title: t("raccoon.automation.loadProfilesFailed"), detail: error });
     });
   }, [captureScope]);
 
@@ -294,16 +294,16 @@ export function ProjectEditor() {
       const pending = observed?.workers.some((worker) => ["reconciling", "interrupted", "persistence_error"].includes(worker.status));
       if (!pending) return;
       const confirmed = await confirmModal({
-        title: "结束待核对运行",
-        message: "请先检查实际浏览器和外部操作结果。确认后结束此运行并释放占用，已有外部操作结果会保留。",
-        confirmLabel: "已检查浏览器结果，结束此运行并释放占用",
+        title: t("raccoon.automation.reconcileEndTitle"),
+        message: t("raccoon.automation.reconcileEndBody"),
+        confirmLabel: t("raccoon.automation.reconcileEndConfirm"),
         danger: true,
       });
       if (confirmed !== true || !scope.current()) return;
       const resolved = await nativeAutomationApi.runReconcile(project.id, true);
       if (scope.current()) setRun(resolved);
     } catch (error) {
-      if (scope.current()) toast.fail({ title: "运行核对失败", detail: error });
+      if (scope.current()) toast.fail({ title: t("raccoon.automation.reconcileFailed"), detail: error });
     } finally {
       reconciliation.current = false;
       if (scope.current()) setReconciling(false);
@@ -574,11 +574,11 @@ export function ProjectEditor() {
         onRun={() => { void tryRun(); }}
         onStop={() => {
           const scope = captureScope();
-          void automationRunStop(project.id).catch((error) => { if (scope.current()) toast.fail({ title: "停止自动化运行失败", detail: error }); });
+          void automationRunStop(project.id).catch((error) => { if (scope.current()) toast.fail({ title: t("raccoon.automation.stopRunFailed"), detail: error }); });
         }}
         onFleet={() => {
           const scope = captureScope();
-          void automationFleetWindow().catch((error) => { if (scope.current()) toast.fail({ title: "打开 Fleet 失败", detail: error }); });
+          void automationFleetWindow().catch((error) => { if (scope.current()) toast.fail({ title: t("raccoon.automation.openFleetFailed"), detail: error }); });
         }}
         onExport={() => { void tryExport(); }}
         onTidy={tidyUp}

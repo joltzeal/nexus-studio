@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { isNativeRaccoon, nativePreferenceKey } from "../../raccoon/runtime";
 import { SIGNAL_KINDS, type Signal, type SignalKind } from "./signals";
 
 /// Action cards the user hid on purpose (spec 5.4), like running Sandbox
@@ -7,13 +8,15 @@ import { SIGNAL_KINDS, type Signal, type SignalKind } from "./signals";
 /// this computer, as the list's own layout is.
 const KEY = "shardx.signals.hidden";
 
+const storageKey = () => (isNativeRaccoon() ? nativePreferenceKey(KEY) : KEY);
+
 /** kind -> scope ("folder:<name>", "view:<id>") -> the hidden subjects. */
 export type HiddenSignals = Partial<Record<SignalKind, Record<string, string[]>>>;
 
 /** What is stored; a missing, broken or odd value hides nothing. */
-function load(): HiddenSignals {
+function load(key = storageKey()): HiddenSignals {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? "null") as Record<string, unknown> | null;
+    const raw = JSON.parse(localStorage.getItem(key) ?? "null") as Record<string, unknown> | null;
     if (!raw || typeof raw !== "object") return {};
     const out: HiddenSignals = {};
     for (const kind of SIGNAL_KINDS) {
@@ -31,31 +34,44 @@ function load(): HiddenSignals {
   }
 }
 
-export const useHiddenSignals = create<{ hidden: HiddenSignals }>(() => ({ hidden: load() }));
+let activeKey = storageKey();
+export const useHiddenSignals = create<{ hidden: HiddenSignals }>(() => ({ hidden: load(activeKey) }));
+
+function currentHidden(): HiddenSignals {
+  const key = storageKey();
+  if (key !== activeKey) {
+    activeKey = key;
+    const hidden = load(key);
+    useHiddenSignals.setState({ hidden });
+    return hidden;
+  }
+  return useHiddenSignals.getState().hidden;
+}
+
+export function reloadHiddenSignals(): void {
+  activeKey = storageKey();
+  useHiddenSignals.setState({ hidden: load(activeKey) });
+}
 
 function store(hidden: HiddenSignals) {
-  try { localStorage.setItem(KEY, JSON.stringify(hidden)); } catch { /* private mode: until reload */ }
+  const key = storageKey();
+  activeKey = key;
+  try { localStorage.setItem(key, JSON.stringify(hidden)); } catch { /* private mode: until reload */ }
   useHiddenSignals.setState({ hidden });
 }
 
 /** Hides a card in one scope for what it is about now, joined to what was
  *  hidden there before (never replacing it). */
 export function hideSignal(signal: Pick<Signal, "kind" | "subjects">, scope: string): void {
-  const all = useHiddenSignals.getState().hidden;
+  const all = currentHidden();
   const had = all[signal.kind]?.[scope] ?? [];
   store({ ...all, [signal.kind]: { ...all[signal.kind], [scope]: [...new Set([...had, ...signal.subjects])] } });
 }
 
 /** Forgets the hides the world has moved past (L3 review, N3), in one write,
- *  and only when one goes:
- *  - in `scope`, a card whose reads are in (`settled`) and that is not true
- *    now: what it was hidden for has cleared, so it comes back the next time
- *    it holds (Sandbox given a proxy, then run direct again; a proxy that
- *    passed, then failed again);
- *  - every scope `exists` no longer knows: a Folder or View deleted or
- *    renamed (a new one of the old name starts with nothing hidden). */
+ *  and only when one goes. */
 export function pruneHidden(scope: string, settled: ReadonlySet<SignalKind>, trueNow: ReadonlySet<SignalKind>, exists: (scope: string) => boolean): void {
-  const all = useHiddenSignals.getState().hidden;
+  const all = currentHidden();
   const next: HiddenSignals = {};
   let dropped = false;
   for (const kind of SIGNAL_KINDS) {
@@ -74,7 +90,7 @@ export function pruneHidden(scope: string, settled: ReadonlySet<SignalKind>, tru
 
 /** Hidden in this scope while every subject it is about was hidden there:
  *  fewer stay hidden, a new one brings the card back. */
-export function isHidden(signal: Pick<Signal, "kind" | "subjects">, scope: string, hidden: HiddenSignals = useHiddenSignals.getState().hidden): boolean {
+export function isHidden(signal: Pick<Signal, "kind" | "subjects">, scope: string, hidden: HiddenSignals = currentHidden()): boolean {
   const stored = hidden[signal.kind]?.[scope];
   if (!stored || stored.length === 0) return false;
   const set = new Set(stored);

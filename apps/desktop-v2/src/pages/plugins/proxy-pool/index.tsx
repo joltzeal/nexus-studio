@@ -1,29 +1,42 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, AlertModal, Button, DataList, EmptyState, IconButton, Select, useLatched, type MenuItem } from '@proxyshard/shardx-ui-kit'
-import { BrowserWindowSchema, type BrowserWindow } from '@nexus/contracts/browser'
+import { Alert, AlertModal, Button, DataList, EmptyState, IconButton, Tooltip, useLatched, type MenuItem } from '@proxyshard/shardx-ui-kit'
 import { HeaderMenu, PageHeader } from '../../../widgets/PageHeader'
 import { ProxyPageLayout } from '../../../widgets/ProxyList/ProxyPageLayout'
 import { ProxyToolbarLayout } from '../../../widgets/ProxyList/ProxyToolbar'
 import { useProfileUi } from '../../../entities/profile'
 import { useHeldLoading } from '../../../shared/hooks/useHeldLoading'
-import { AddIcon, CloseIcon, CopyIcon, DeleteIcon, EditIcon, NavProxiesIcon, RefreshIcon, SearchIcon } from '../../../shared/icons'
+import { AddIcon, CloseIcon, CopyIcon, DeleteIcon, EditIcon, KeyIcon, NavProxiesIcon, RefreshIcon, SearchIcon } from '../../../shared/icons'
+import { clip } from '../../../shared/lib/clipboard'
 import { useT } from '../../../shared/i18n'
 import { refocusPageFilter } from '../../../shared/lib/focus'
 import { toast } from '../../../shared/model/toast'
-import { useNav } from '../../../shared/model/navigation'
 import { BulkBarFrame } from '../../../shared/ui/BulkBarFrame'
 import { FilterChips } from '../../../shared/ui/filters'
 import { useListEndRoom } from '../../../shared/ui/ListColumn'
 import { LoadError, LoadingRows } from '../../../shared/ui/ListStates'
 import { LIST_ROW_HEIGHT } from '../../../shared/ui/listMetrics'
 import { nativeApi } from '../../../raccoon/api'
+import { RaccoonWindowSchema, type RaccoonWindow } from '../../../raccoon/profile-metadata'
 import { isNativeRaccoon } from '../../../raccoon/runtime'
-import { workspace } from '../../../raccoon/store'
+import { selectNativeWorkspace } from '../../../raccoon/workspace-nav'
 import { usePluginCatalog } from '../../../raccoon/plugins/catalog'
-import { proxyPoolApi } from '../../../raccoon/plugins/proxy-pool/api'
+import { listAllProxies, proxyPoolApi } from '../../../raccoon/plugins/proxy-pool/api'
 import { supportsProxyPoolPage } from '../../../raccoon/plugins/proxy-pool/page-contract'
 import { PROVIDER_MANAGEMENT_METHODS } from '../../../raccoon/plugins/proxy-pool/providers'
-import { activeFilterCount, EMPTY_QUERY, errorMessage, PROXY_PLUGIN_ID, type ProxyConfig, type ProxyGroup, type ProxyQuery, type ProxyRow, type Scheme } from '../../../raccoon/plugins/proxy-pool/model'
+import {
+  activeFilterCount,
+  deriveFacets,
+  EMPTY_FACETS,
+  EMPTY_QUERY,
+  errorMessage,
+  PROXY_PLUGIN_ID,
+  type ProxyConfig,
+  type ProxyFacets,
+  type ProxyGroup,
+  type ProxyQuery,
+  type ProxyRow,
+  type Scheme,
+} from '../../../raccoon/plugins/proxy-pool/model'
 import { ProxyFormDialog } from './FormDialog'
 import { ProxyBatchDialog } from './BatchDialog'
 import { ProxyConfigDialog } from './ConfigDialog'
@@ -31,11 +44,12 @@ import { ProxySubscriptionDialog } from './SubscriptionDialog'
 import { ProxyDetails } from './Details'
 import { ProxyAssignDialog } from './AssignDialog'
 import { ProvidersDialog } from './ProvidersDialog'
-import { ProxyPoolFilterMenu, proxyPoolFilters } from './Filters'
+import { ProxyAdvancedFilterMenu, ProxyPoolFilterMenu, proxyPoolFilters } from './Filters'
 import { useProxyPoolList } from './List'
+import { runBoundedQueue } from './queue'
 import { ProxyUrlsDialog, type ProxyUrlsRequest } from './UrlsDialog'
 
-type Progress = { done: number; ids: ReadonlySet<string> }
+const CHECK_CONCURRENCY = 10
 
 export function ProxyPoolPage({ onManage }: { onManage: () => void }) {
   const plugin = usePluginCatalog((state) => state.plugins.find((item) => item.id === PROXY_PLUGIN_ID))
@@ -68,14 +82,16 @@ export function ProxyPoolPage({ onManage }: { onManage: () => void }) {
       key={JSON.stringify([plugin.installation, plugin.runtimeGeneration])}
       native={native}
       canReadHistory={plugin.methods.includes('proxy.get')}
+      canReadFacets={plugin.methods.includes('proxy.facets')}
       providersAvailable={native && PROVIDER_MANAGEMENT_METHODS.every((method) => plugin.methods.includes(method))}
     />
   )
 }
 
-function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
+function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAvailable }: {
   native: boolean
   canReadHistory: boolean
+  canReadFacets: boolean
   providersAvailable: boolean
 }) {
   const t = useT()
@@ -85,13 +101,14 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
   const [total, setTotal] = useState(0)
   const [unfilteredTotal, setUnfilteredTotal] = useState<number | null>(null)
   const [groups, setGroups] = useState<ProxyGroup[]>([])
+  const [facets, setFacets] = useState<ProxyFacets>(EMPTY_FACETS)
   const [config, setConfig] = useState<ProxyConfig | null>(null)
-  const [profiles, setProfiles] = useState<BrowserWindow[] | null>(null)
+  const [profiles, setProfiles] = useState<RaccoonWindow[] | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [progress, setProgress] = useState<Progress | null>(null)
+  const [checkingIds, setCheckingIds] = useState<ReadonlySet<string> | null>(null)
   const [form, setForm] = useState<{ editing: ProxyRow | null } | null>(null)
   const [batchOpen, setBatchOpen] = useState(false)
   const [configOpen, setConfigOpen] = useState(false)
@@ -130,7 +147,7 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
     if (!native) return
     const request = ++profileRead.current
     try {
-      const result = BrowserWindowSchema.array().parse(await nativeApi.call('browser_window_list', { connectionId: null }))
+      const result = RaccoonWindowSchema.array().parse(await nativeApi.call('browser_window_list', { connectionId: null }))
       if (mounted.current && profileRead.current === request) setProfiles(result)
     } catch {
       if (mounted.current && profileRead.current === request) setProfiles(null)
@@ -142,25 +159,21 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
     setLoading(true)
     setError(null)
     try {
-      const [page, nextGroups, nextConfig] = await Promise.all([
-        proxyPoolApi.list(query),
+      const [nextRows, nextGroups, nextConfig, nextFacets] = await Promise.all([
+        listAllProxies(query, { advanced: canReadFacets }),
         proxyPoolApi.groups(),
         proxyPoolApi.config(),
+        canReadFacets ? proxyPoolApi.facets().catch(() => null) : Promise.resolve(null),
       ])
       if (!mounted.current || request !== sequence.current) return
-      if (page.offset > 0 && page.items.length === 0 && page.total <= page.offset) {
-        setQuery((previous) => ({
-          ...previous,
-          offset: Math.max(0, Math.ceil(page.total / previous.limit) - 1) * previous.limit,
-        }))
-        return
-      }
-      setRows(page.items)
-      setTotal(page.total)
-      if (!activeFilterCount(query)) setUnfilteredTotal(page.total)
+      setRows(nextRows)
+      setTotal(nextRows.length)
+      if (!activeFilterCount(query)) setUnfilteredTotal(nextRows.length)
       setGroups(nextGroups)
       setConfig(nextConfig)
-      setSelected((previous) => new Set([...previous].filter((id) => page.items.some((row) => row.id === id))))
+      setFacets(nextFacets ?? deriveFacets(nextRows))
+      const available = new Set(nextRows.map((row) => row.id))
+      setSelected((previous) => new Set([...previous].filter((id) => available.has(id))))
     } catch (cause) {
       if (mounted.current && request === sequence.current) {
         const message = errorMessage(cause)
@@ -170,7 +183,7 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
     } finally {
       if (mounted.current && request === sequence.current) setLoading(false)
     }
-  }, [query])
+  }, [canReadFacets, query])
 
   const latestRefresh = useRef(refresh)
   useEffect(() => {
@@ -220,35 +233,53 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
     mutation.current = true
     setBusy(true)
     setError(null)
-    const checkingIds = new Set(ids)
-    setProgress({ done: 0, ids: checkingIds })
-    let cursor = 0
-    let done = 0
+    const active = new Set<string>()
+    setCheckingIds(new Set())
     let failed = 0
     let unconfirmed = 0
     let lastError = ''
-    const worker = async () => {
-      while (mounted.current && cursor < ids.length) {
-        const id = ids[cursor++]
-        try {
-          const result = await proxyPoolApi.check(id, scheme)
-          if (!result.saved) unconfirmed++
-          else if (!result.ok) failed++
-        } catch (cause) {
+    const updateRow = (id: string, row: ProxyRow | null) => {
+      if (!mounted.current || row === null) return
+      setRows((current) => current.map((item) => item.id === id ? row : item))
+    }
+    const worker = async (id: string) => {
+      active.add(id)
+      if (mounted.current) setCheckingIds(new Set(active))
+      try {
+        const result = await proxyPoolApi.check(id, scheme)
+        if (!result.saved) {
           unconfirmed++
-          lastError = errorMessage(cause)
+        } else if (!result.ok) {
+          failed++
         }
-        done++
-        if (mounted.current) setProgress({ done, ids: checkingIds })
+        if (result.row) {
+          updateRow(id, result.row)
+        } else if (result.saved && canReadHistory) {
+          try {
+            updateRow(id, await proxyPoolApi.get(Number(id)))
+          } catch {
+            // The final refresh reconciles any row the plugin did not return.
+          }
+        }
+      } catch (cause) {
+        unconfirmed++
+        lastError = errorMessage(cause)
+      } finally {
+        active.delete(id)
+        if (mounted.current) setCheckingIds(new Set(active))
       }
     }
     try {
-      await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker))
+      await runBoundedQueue(ids, {
+        concurrency: CHECK_CONCURRENCY,
+        shouldContinue: () => mounted.current,
+        run: worker,
+      })
       if (!mounted.current) return
       const readError = await latestRefresh.current()
       if (!mounted.current) return
-      const passed = done - failed - unconfirmed
-      const title = `代理检测完成 · ${passed} 条通过${failed ? ` · ${failed} 条失败` : ''}${unconfirmed ? ` · ${unconfirmed} 条结果未确认` : ''}`
+      const passed = ids.length - failed - unconfirmed
+      const title = `代理检测完成 / ${passed} 条通过${failed ? ` / ${failed} 条失败` : ''}${unconfirmed ? ` / ${unconfirmed} 条结果未确认` : ''}`
       if (failed || unconfirmed || readError)
         toast.warn({ title, detail: lastError || readError || (failed ? '打开代理详情查看失败原因' : '部分检测结果未保存，可重新检测') })
       else toast.ok(title)
@@ -256,7 +287,7 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
       mutation.current = false
       if (mounted.current) {
         setBusy(false)
-        setProgress(null)
+        setCheckingIds(null)
       }
     }
   }
@@ -264,8 +295,8 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
   const locked = busy || loading || search.trim() !== query.keyword
   const selectedRows = rows.filter((row) => selected.has(row.id))
   const selectedIds = selectedRows.map((row) => row.id)
-  const canDeleteSelection = selectedRows.every((row) => !row.origin)
-  const batchRows = selected.size > 0 ? selectedRows : rows
+  const canDeleteSelection = selectedRows.length > 0
+  const batchRows = selectedRows.length > 0 ? selectedRows : rows
   const canCheckBatch = batchRows.some((row) => row.enabled)
   const shownSelection = useLatched(selectedIds.length > 0 ? selectedIds.length : null)
   const bottomInset = useListEndRoom(selectedIds.length > 0)
@@ -291,8 +322,8 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
   const groupName = useCallback((row: ProxyRow) => row.origin
     ? '服务商订阅'
     : row.groupId === null ? '未分组' : groups.find((group) => String(group.id) === row.groupId)?.name ?? '分组未知', [groups])
-  const list = useProxyPoolList({ rows, defaultId, groupName, profileCounts, checking: progress?.ids })
-  const { fields, chips } = proxyPoolFilters(query, groups, patchQuery)
+  const list = useProxyPoolList({ rows, defaultId, groupName, profileCounts, checking: checkingIds ?? undefined })
+  const { fields, chips, basicCount } = proxyPoolFilters(query, groups, facets, patchQuery)
 
   function edit(row: ProxyRow) {
     if (row.origin) {
@@ -329,6 +360,18 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
         onSelect: () => setUrls({ ids: [row.id], scheme: row.schemes.length === 1 ? row.schemes[0] : null }),
       },
       {
+        label: '复制密码',
+        icon: <KeyIcon className="size-3.5" />,
+        disabled: locked || !row.password,
+        onSelect: () => {
+          if (!row.password) return
+          void clip.write(row.password).then(
+            () => toast.ok('已复制密码'),
+            () => toast.fail({ title: '复制密码失败' }),
+          )
+        },
+      },
+      {
         label: '设为默认代理',
         disabled: locked || !row.enabled || !config || defaultId === row.id,
         onSelect: () => {
@@ -343,10 +386,10 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
       },
       { type: 'separator' },
       {
-        label: '删除代理',
+        label: row.origin ? '从本地移除' : '删除代理',
         icon: <DeleteIcon className="size-3.5" />,
         danger: true,
-        disabled: locked || !!row.origin,
+        disabled: locked,
         onSelect: () => setDeleting([row.id]),
       },
     ]
@@ -367,7 +410,23 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
         filter={empty ? undefined : { value: search, onChange: setSearch, placeholder: '名称或主机' }}
         actions={
           <ProxyToolbarLayout>
-            {!empty && <ProxyPoolFilterMenu fields={fields} count={chips.length} query={query} disabled={busy} onChange={patchQuery} />}
+            {!empty && <ProxyPoolFilterMenu fields={fields} count={basicCount} disabled={busy} />}
+            {!empty && canReadFacets && <ProxyAdvancedFilterMenu query={query} facets={facets} disabled={busy} onChange={patchQuery} />}
+            {!empty && !canReadFacets && (
+              <Tooltip content="当前插件版本不支持高级筛选，请在插件中心更新代理池插件">
+                <span className="inline-flex">
+                  <Button
+                    size="xsmall"
+                    mode="stroke"
+                    variant="neutral"
+                    disabled
+                    aria-description="更新代理池插件后启用高级筛选"
+                  >
+                    高级筛选
+                  </Button>
+                </span>
+              </Tooltip>
+            )}
             {!empty && list.display}
             {!empty && (
               <Button
@@ -375,8 +434,8 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
                 mode="stroke"
                 variant="neutral"
                 disabled={locked || !canCheckBatch}
-                isLoading={progress !== null}
-                aria-description={selected.size > 0 ? '检测选中的启用代理' : '检测当前页的启用代理'}
+                isLoading={checkingIds !== null}
+                aria-description={selected.size > 0 ? '检测选中的启用代理' : '检测全部筛选结果中的启用代理'}
                 leftIcon={<RefreshIcon className="size-3.5" />}
                 onClick={() => { void check(batchRows) }}
               >
@@ -401,8 +460,7 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
         filters={<FilterChips chips={chips} onClear={() => patchQuery({ ...EMPTY_QUERY, keyword: query.keyword, limit: query.limit })} />}
         notice={
           <>
-            {!native && <p className="m-0 mb-2 text-secondary text-text-soft-400">网页预览 · 示例库存仅用于界面演示</p>}
-            {progress && <p role="status" className="m-0 mb-2 text-secondary tabular-nums text-text-sub-600">正在检测 {progress.done} / {progress.ids.size}</p>}
+            {!native && <p className="m-0 mb-2 text-secondary text-text-soft-400">网页预览 / 示例库存仅用于界面演示</p>}
             {error && rows.length > 0 && <Alert status="error" variant="lighter" className="mb-2" onClose={() => setError(null)}>{error}</Alert>}
           </>
         }
@@ -412,10 +470,10 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
               {(narrow) => (
                 <>
                   <span className="mr-1.5 text-secondary font-medium text-text-strong-950 tabular-nums">{t('bulkActionsBar.selectedCount', { n: shownSelection ?? 0 })}</span>
-                  <BulkAction label="检测选中" icon={<RefreshIcon className="size-3.5" />} narrow={narrow} disabled={locked || !canCheckBatch} onClick={() => { void check(selectedRows) }} />
+                  <BulkAction label="检测选中" icon={<RefreshIcon className="size-3.5" />} narrow={narrow} keepLabel disabled={locked || !canCheckBatch} onClick={() => { void check(selectedRows) }} />
                   <BulkAction label="复制 URL" icon={<CopyIcon className="size-3.5" />} narrow={narrow} disabled={locked} onClick={() => setUrls({ ids: selectedIds, scheme: null })} />
                   <BulkAction label="加入订阅" icon={<AddIcon className="size-3.5" />} narrow={narrow} disabled={locked} onClick={() => setSubscriptionsOpen(true)} />
-                  <BulkAction label={canDeleteSelection ? '删除' : '服务商代理请从对应订阅中删除'} icon={<DeleteIcon className="size-3.5" />} narrow={narrow} danger disabled={locked || !canDeleteSelection} onClick={() => setDeleting(selectedIds)} />
+                  <BulkAction label="删除" icon={<DeleteIcon className="size-3.5" />} narrow={narrow} danger keepLabel disabled={locked || !canDeleteSelection} onClick={() => setDeleting(selectedIds)} />
                   <IconButton label="取消选择" icon={<CloseIcon className="size-3.5" />} size="3xsmall" onClick={() => setSelected(new Set())} />
                 </>
               )}
@@ -439,11 +497,11 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
               onOpen={({ proxy }) => setOpened(proxy)}
               openOnClick
               onDelete={(ids) => {
-                if (!locked && ids.every((id) => rows.some((row) => row.id === id && !row.origin))) setDeleting(ids)
+                if (!locked && ids.every((id) => rows.some((row) => row.id === id))) setDeleting(ids)
               }}
               menuItems={({ proxy }) => [{ label: '连接详情', onSelect: () => setOpened(proxy) }, ...rowMenu(proxy)]}
               labels={{
-                selectAll: '选择当前页',
+                selectAll: '全选',
                 select: (name) => t('proxyList.select', { name }),
                 more: t('profileRowActions.moreActions'),
                 actions: t('proxyList.colActions'),
@@ -453,23 +511,20 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
             />
           </>
         }
-        footer={config && total > 0 && <ProxyPagination query={query} total={total} locked={locked} onChange={patchQuery} />}
         peek={
           <ProxyDetails
             row={activeRow}
-            inventory={rows}
             canReadHistory={canReadHistory}
             groupName={groupName}
-            checking={!!activeRow && (progress?.ids.has(activeRow.id) ?? false)}
+            checking={!!activeRow && (checkingIds?.has(activeRow.id) ?? false)}
             locked={locked}
             canEdit={(row) => !row.origin || providersAvailable}
             profiles={profileLinks && activeRow ? profileLinks.get(activeRow.id) ?? [] : null}
             onSelectProfile={(id) => {
               const link = activeRow && profileLinks?.get(activeRow.id)?.find((item) => item.id === id)
               if (!link) return
-              void workspace.select(link.connectionId).then(async () => {
-                await useNav.getState().setSection('profiles')
-                await useProfileUi.getState().showInList(id)
+              void selectNativeWorkspace(link.connectionId, { section: 'profiles' }).then(async (moved) => {
+                if (moved) await useProfileUi.getState().showInList(id)
               }).catch((cause) => toast.fail({ title: 'Profile 加载失败', detail: cause }))
             }}
             menuItems={rowMenu}
@@ -490,62 +545,72 @@ function ProxyPoolInventory({ native, canReadHistory, providersAvailable }: {
         open={deleting.length > 0}
         status="error"
         title={`删除 ${deleting.length} 条代理`}
-        description="代理记录及密码会从插件库存移除。已引用这些端点的 Profile 需要重新选择代理"
+        description="仅从本地代理池移除记录及密码，不会修改服务商账户或远端订阅。正在被 Profile 使用的代理将拒绝删除"
         confirmLabel="删除代理"
         isLoading={busy}
         onOpenChange={(open) => { if (!open && !busy) setDeleting([]) }}
         onConfirm={() => {
-          void run(async () => {
-            await proxyPoolApi.remove(deleting)
-            if (opened && deleting.includes(opened.id)) setOpened(null)
-            setDeleting([])
-            setSelected(new Set())
-          }, '代理已删除')
+          if (mutation.current) return
+          const targets = deleting.slice()
+          mutation.current = true
+          setBusy(true)
+          setError(null)
+          void (async () => {
+            try {
+              await proxyPoolApi.remove(targets)
+              if (opened && targets.includes(opened.id)) setOpened(null)
+              setDeleting([])
+              setSelected(new Set())
+              toast.ok('代理已删除')
+              if (mounted.current) await latestRefresh.current()
+            } catch (cause) {
+              if (mounted.current) setDeleting([])
+              const inUse =
+                !!cause &&
+                typeof cause === 'object' &&
+                'code' in cause &&
+                (cause as { code?: unknown }).code === 'PROXY_IN_USE'
+              toast.fail({
+                title: inUse ? '代理正在被 Profile 使用，无法删除' : '删除代理失败',
+                detail: cause,
+              })
+            } finally {
+              mutation.current = false
+              if (mounted.current) setBusy(false)
+            }
+          })()
         }}
       />
     </>
   )
 }
 
-function BulkAction({ label, icon, narrow, disabled, danger, onClick }: {
+function BulkAction({ label, icon, narrow, keepLabel = false, disabled, danger, onClick }: {
   label: string
   icon: React.ReactNode
   narrow: boolean
+  keepLabel?: boolean
   disabled: boolean
   danger?: boolean
   onClick: () => void
 }) {
   const variant = danger ? 'error' : 'neutral'
-  return narrow
-    ? <IconButton label={label} icon={icon} size="3xsmall" variant={variant} mode="ghost" disabled={disabled} onClick={onClick} />
-    : <Button size="3xsmall" variant={variant} mode="ghost" leftIcon={icon} disabled={disabled} onClick={onClick}>{danger ? '删除' : label}</Button>
-}
-
-function ProxyPagination({ query, total, locked, onChange }: {
-  query: ProxyQuery
-  total: number
-  locked: boolean
-  onChange: (patch: Partial<ProxyQuery>) => void
-}) {
-  return (
-    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-secondary text-text-sub-600">
-      <span className="tabular-nums">共 {total} 条 · 第 {Math.floor(query.offset / query.limit) + 1} / {Math.max(1, Math.ceil(total / query.limit))} 页</span>
-      <div className="flex items-center gap-2">
-        <div className="w-28">
-          <Select
-            aria-label="每页条数"
-            size="xsmall"
-            disabled={locked}
-            value={String(query.limit)}
-            onChange={(value) => onChange({ limit: Number(value) })}
-            options={[10, 50, 100, 200, 500].map((size) => ({ value: String(size), label: `每页 ${size} 条` }))}
-          />
-        </div>
-        <Button size="xsmall" mode="stroke" variant="neutral" disabled={locked || query.offset === 0} onClick={() => onChange({ offset: query.offset - query.limit })}>上一页</Button>
-        <Button size="xsmall" mode="stroke" variant="neutral" disabled={locked || query.offset + query.limit >= total} onClick={() => onChange({ offset: query.offset + query.limit })}>下一页</Button>
-      </div>
-    </div>
+  const iconOnly = narrow && !keepLabel
+  const button = (
+    <Button
+      size="3xsmall"
+      variant={variant}
+      mode="ghost"
+      aria-label={label}
+      leftIcon={icon}
+      onlyIcon={iconOnly}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {iconOnly ? null : label}
+    </Button>
   )
+  return iconOnly ? <Tooltip content={label}>{button}</Tooltip> : button
 }
 
 function inventoryEmptyState({ query, clearSearch, clearFilters, add }: {

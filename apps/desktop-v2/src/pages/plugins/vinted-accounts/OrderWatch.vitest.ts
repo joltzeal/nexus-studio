@@ -236,7 +236,7 @@ describe('v2 account product monitoring', () => {
     expect(JSON.stringify(tree())).toContain('衣柜商品')
     const pending = deferred<unknown>()
     state.items.mockReturnValueOnce(pending.promise)
-    click('下一页')
+    click('加载更多')
     click('关闭')
     pending.resolve({
       items: [],

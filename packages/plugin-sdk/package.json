@@ -17,14 +17,17 @@
       "import": "./dist/agent.js"
     },
     "./configuration": {
+      "development": "./src/configuration.ts",
       "types": "./dist/configuration.d.ts",
       "import": "./dist/configuration.js"
     },
     "./lifecycle": {
+      "development": "./src/lifecycle.ts",
       "types": "./dist/lifecycle.d.ts",
       "import": "./dist/lifecycle.js"
     },
     ".": {
+      "development": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     }

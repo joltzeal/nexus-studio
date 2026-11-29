@@ -9,14 +9,17 @@ import {
   PROXY_PLUGIN_ID,
   type ProxyRow,
 } from '../../../raccoon/plugins/proxy-pool/model'
-import { poolProxyChoice, poolProxyEndpoint } from '../../../raccoon/profile-proxy'
+import {
+  poolDefaultChoice,
+  poolProxyChoice,
+  poolProxyEndpoint,
+} from '../../../raccoon/profile-proxy'
 import { isNativeRaccoon } from '../../../raccoon/runtime'
 import { useWorkspace } from '../../../raccoon/store'
 import { BackIcon, ChevronRightIcon, RouteIcon } from '../../../shared/icons'
-import { useT } from '../../../shared/i18n'
+import { useT, type T } from '../../../shared/i18n'
 import { ProxyFlag } from '../../../shared/ui/ProxyFlag'
 
-const poolName = '代理池'
 const pageSize = 100
 
 function usePoolSession() {
@@ -57,10 +60,16 @@ export function useProxyPoolAvailable() {
 }
 
 export function usePoolProxyLabel(value: string | null | undefined) {
+  const t = useT()
+  const isDefault = value === poolDefaultChoice
   const endpoint = poolProxyEndpoint(value)
   const session = usePoolSession()
   const key = session && endpoint !== null ? `${session}:${endpoint}` : null
-  const [result, setResult] = useState<{ key: string; label: string } | null>(null)
+  const [result, setResult] = useState<
+    | { key: string; ok: true; subscriptionName: string; name: string; enabled: boolean }
+    | { key: string; ok: false }
+    | null
+  >(null)
   useEffect(() => {
     if (!key || endpoint === null) return
     let active = true
@@ -80,20 +89,37 @@ export function usePoolProxyLabel(value: string | null | undefined) {
         if (active)
           setResult({
             key,
-            label: `${poolName} / ${subscriptionName ? `${subscriptionName} / ` : ''}${row.name || addressOf(row)}${row.enabled ? '' : '（已停用）'}`,
+            ok: true,
+            subscriptionName,
+            name: row.name || addressOf(row),
+            enabled: row.enabled,
           })
       },
       () => {
-        if (active) setResult({ key, label: `${poolName} / #${endpoint}（端点不可用）` })
+        if (active) setResult({ key, ok: false })
       },
     )
     return () => {
       active = false
     }
   }, [key, endpoint])
+  if (isDefault) {
+    return session
+      ? t('raccoon.proxyPool.defaultAssign')
+      : t('raccoon.proxyPool.defaultAssignPluginUnavailable')
+  }
   if (endpoint === null) return null
-  if (!session) return `${poolName} / #${endpoint}（插件不可用）`
-  return result?.key === key ? result.label : `${poolName} / #${endpoint}`
+  if (!session)
+    return t('raccoon.proxyPool.endpointPluginUnavailable', { id: endpoint })
+  if (result?.key === key) {
+    if (!result.ok)
+      return t('raccoon.proxyPool.endpointUnavailableFull', { id: endpoint })
+    const target = `${result.subscriptionName ? `${result.subscriptionName} / ` : ''}${result.name}`
+    return result.enabled
+      ? t('raccoon.proxyPool.entryLabel', { target })
+      : t('raccoon.proxyPool.entryLabelDisabled', { target })
+  }
+  return t('raccoon.proxyPool.endpointShort', { id: endpoint })
 }
 
 function poolOption(
@@ -101,11 +127,15 @@ function poolOption(
   group: string | undefined,
   blocked: boolean,
   subscriptionName: string | undefined,
+  t: T,
 ): ComboboxOption {
   const address = addressOf(row)
   const label = row.name || address
   const risk = row.reputation?.status === 'ok' ? row.reputation.risk : null
-  const quality = risk === null ? '风险未检测' : `风险 ${risk}/100`
+  const quality =
+    risk === null
+      ? t('raccoon.proxyPool.riskUnchecked')
+      : t('raccoon.proxyPool.riskScore', { score: risk })
   const tags = [
     subscriptionName,
     group,
@@ -116,11 +146,11 @@ function poolOption(
     row.geo?.status === 'ok' ? row.geo.city || row.geo.country : null,
     ...tags,
     row.checkStatus === 'failed'
-      ? '检测失败'
+      ? t('raccoon.proxyPool.checkFailed')
       : row.latencyMs !== null
         ? `${row.latencyMs} ms`
-        : '未检测',
-    !row.enabled ? '已停用' : null,
+        : t('raccoon.proxyPool.unchecked'),
+    !row.enabled ? t('raccoon.proxyPool.disabled') : null,
   ].filter((value): value is string => !!value)
   return {
     value: poolProxyChoice(row.id),
@@ -132,10 +162,10 @@ function poolOption(
         <ProxyFlag cc={row.geo?.countryCode ?? ''} height={14} />
         <span className="flex min-w-0 flex-col">
           <span className="truncate leading-none">
-            {label} · {row.schemes.map((scheme) => scheme.toUpperCase()).join(' / ')}
+            {label} / {row.schemes.map((scheme) => scheme.toUpperCase()).join(' / ')}
           </span>
           <span className="truncate text-secondary leading-none text-text-sub-600">
-            {facts.join(' · ')}
+            {facts.join(' / ')}
           </span>
         </span>
       </span>
@@ -198,7 +228,7 @@ export function ProxyChoiceList(props: Props) {
               onClick={() => setInside(true)}
             >
               <span className="flex w-full items-center justify-between gap-2">
-                {poolName}
+                {t('raccoon.proxyPool.name')}
                 <ChevronRightIcon className="size-3.5" />
               </span>
             </Button>
@@ -239,6 +269,7 @@ function selectionOf(props: Selection): Selection {
 }
 
 function PoolChoices(props: Props & { session: string | null; back: () => void }) {
+  const t = useT()
   const { session } = props
   const hasGroups = usePluginCatalog(({ plugins }) =>
     plugins.some(
@@ -308,7 +339,22 @@ function PoolChoices(props: Props & { session: string | null; back: () => void }
   const checked = props.multiple ? props.value : undefined
   const options = useMemo(() => {
     const chosen = new Set(checked)
-    const rows = inventory.map(({ row, group }) => {
+    const rows: ComboboxOption[] = []
+    if (
+      (!props.multiple && (status === 'ready' || selected === poolDefaultChoice)) ||
+      chosen.has(poolDefaultChoice)
+    ) {
+      rows.push({
+        value: poolDefaultChoice,
+        label: t('raccoon.proxyPool.defaultAssign'),
+        keywords: [t('raccoon.proxyPool.defaultAssign'), 'default'],
+        disabled:
+          blocked?.has(poolDefaultChoice) === true &&
+          selected !== poolDefaultChoice &&
+          !chosen.has(poolDefaultChoice),
+      })
+    }
+    for (const { row, group } of inventory) {
       const option = poolOption(
         row,
         group,
@@ -316,19 +362,23 @@ function PoolChoices(props: Props & { session: string | null; back: () => void }
         row.origin
           ? subscriptions.find((item) => item.id === row.origin?.subscriptionId)?.name
           : undefined,
+        t,
       )
-      return chosen.has(option.value) ? { ...option, disabled: false } : option
-    })
+      rows.push(chosen.has(option.value) ? { ...option, disabled: false } : option)
+    }
     if (status === 'ready' && chosen.size) {
       const known = new Set(rows.map((option) => option.value))
       for (const choice of chosen) {
         const endpoint = poolProxyEndpoint(choice)
         if (endpoint !== null && !known.has(choice))
-          rows.unshift({ value: choice, label: `端点 #${endpoint} 不可用` })
+          rows.unshift({
+            value: choice,
+            label: t('raccoon.proxyPool.endpointUnavailableShort', { id: endpoint }),
+          })
       }
     }
     return rows
-  }, [inventory, blocked, checked, status, subscriptions])
+  }, [inventory, blocked, checked, props.multiple, selected, status, subscriptions, t])
   const missing =
     endpoint !== null &&
     status === 'ready' &&
@@ -340,19 +390,19 @@ function PoolChoices(props: Props & { session: string | null; back: () => void }
           size="xsmall"
           mode="ghost"
           variant="neutral"
-          aria-label="返回代理列表"
+          aria-label={t('raccoon.proxyPool.backToProxiesAria')}
           leftIcon={<BackIcon className="size-3.5" />}
           onClick={props.back}
         >
-          {poolName}
+          {t('raccoon.proxyPool.name')}
         </Button>
       </div>
       {available ? (
         <>
           <Combobox
             {...selectionOf(props)}
-            aria-label="搜索代理池"
-            placeholder="搜索名称、地址或标签"
+            aria-label={t('raccoon.proxyPool.searchPoolAria')}
+            placeholder={t('raccoon.proxyPool.searchPlaceholder')}
             query={query}
             onQueryChange={setQuery}
             options={
@@ -360,7 +410,9 @@ function PoolChoices(props: Props & { session: string | null; back: () => void }
                 ? [
                     {
                       value: selected!,
-                      label: `端点 #${endpoint} 不可用`,
+                      label: t('raccoon.proxyPool.endpointUnavailableShort', {
+                        id: endpoint,
+                      }),
                       disabled: true,
                     },
                     ...options,
@@ -369,10 +421,10 @@ function PoolChoices(props: Props & { session: string | null; back: () => void }
             }
             emptyText={
               status === 'loading'
-                ? '正在读取代理池…'
+                ? t('raccoon.proxyPool.loading')
                 : status === 'error'
-                  ? '代理池读取失败'
-                  : '没有匹配的代理'
+                  ? t('raccoon.proxyPool.loadFailed')
+                  : t('proxySelect.noMatches')
             }
           />
           {(status === 'error' || (status === 'loading' && inventory.length > 0)) && (
@@ -380,7 +432,9 @@ function PoolChoices(props: Props & { session: string | null; back: () => void }
               className="flex items-center justify-between gap-2 border-t border-stroke-soft-200 px-2 py-1 text-secondary text-text-sub-600"
               role="status"
             >
-              {status === 'error' ? '部分代理可能未加载' : '正在读取更多代理…'}
+              {status === 'error'
+                ? t('raccoon.proxyPool.partialLoadError')
+                : t('raccoon.proxyPool.loadingMore')}
               {status === 'error' && (
                 <Button
                   size="3xsmall"
@@ -388,7 +442,7 @@ function PoolChoices(props: Props & { session: string | null; back: () => void }
                   variant="neutral"
                   onClick={() => setAttempt((current) => current + 1)}
                 >
-                  重试
+                  {t('sync.retry')}
                 </Button>
               )}
             </div>
@@ -396,7 +450,7 @@ function PoolChoices(props: Props & { session: string | null; back: () => void }
         </>
       ) : (
         <p role="status" className="m-0 p-2 text-secondary text-text-sub-600">
-          代理池当前不可用
+          {t('raccoon.proxyPool.currentlyUnavailable')}
         </p>
       )}
     </>

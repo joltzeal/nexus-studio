@@ -213,7 +213,7 @@ export function BatchProductEditor({
     >
       <DialogContent className="sales-agent-dialog">
         <DialogHeader>
-          <DialogTitle>本批次商品资料 · {products.length} 件</DialogTitle>
+          <DialogTitle>本批次商品资料 — {products.length} 件</DialogTitle>
           <DialogDescription>
             修改用于本批次快照，保存到此表单后再创建任务。商品库资料仍由商品管理维护。
           </DialogDescription>

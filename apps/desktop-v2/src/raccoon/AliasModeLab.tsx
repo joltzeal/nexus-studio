@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Button, ProgressBar, Switch, Tabs } from '@proxyshard/shardx-ui-kit'
 import { nativeApi, nativeError } from './api'
 import { useWorkspace } from './store'
+import { useT } from '../shared/i18n'
 import { SettingRow, SettingsGroup } from '../pages/settings/SettingRow'
 
 type Engine = 'chromium' | 'firefox'
@@ -79,6 +80,7 @@ export function AliasModeLab({
   probe: { connected: boolean; message: string | null } | null
   onToggle: (enabled: boolean) => void
 }) {
+  const t = useT()
   const workspace = useWorkspace()
   const [engine, setEngine] = useState<Engine>('chromium')
   const [status, setStatus] = useState<KernelStatus | null>(null)
@@ -150,7 +152,7 @@ export function AliasModeLab({
     <>
       <Tabs
         idBase="native-aliasmode-engine"
-        aria-label="AliasMode 内核引擎"
+        aria-label={t('raccoon.aliasLab.engineTabsLabel')}
         value={engine}
         onChange={(value) => setEngine(value as Engine)}
         items={[
@@ -163,30 +165,34 @@ export function AliasModeLab({
       >
         <SettingRow
           id={`native-aliasmode-enable-${engine}`}
-          title="启用 AliasMode"
-          help="保存后添加或移除 AliasMode Workspace。"
+          title={t('raccoon.aliasLab.enableTitle')}
+          help={t('raccoon.aliasLab.enableHelp')}
           control={() => (
             <Switch
               checked={enabled}
               disabled={saving || workspace.loading}
               onChange={onToggle}
-              aria-label="启用 AliasMode"
+              aria-label={t('raccoon.aliasLab.enableTitle')}
             />
           )}
           below={
             <p className="m-0 text-help text-text-sub-600">
-              {connectionEnabled ? '已启用' : '未启用'}
+              {connectionEnabled ? t('raccoon.lab.enabled') : t('raccoon.lab.disabled')}
               {probe
-                ? ` · ${probe.connected ? '接入探测可达' : '接入探测不可达'}${probe.message ? ` · ${probe.message}` : ''}`
+                ? ` / ${probe.connected ? t('raccoon.lab.probeReachable') : t('raccoon.lab.probeUnreachable')}${probe.message ? ` / ${probe.message}` : ''}`
                 : ''}{' '}
-              · 保存后生效。
+              / {t('raccoon.lab.appliesOnSave')}
             </p>
           }
         />
         <SettingRow
           id={`native-aliasmode-kernels-${engine}`}
-          title="已安装内核"
-          help={status ? `平台 ${status.platform}` : '正在读取本地内核清单'}
+          title={t('raccoon.aliasLab.installedEnginesTitle')}
+          help={
+            status
+              ? t('raccoon.lab.platformLabel', { platform: status.platform })
+              : t('raccoon.lab.readingManifest')
+          }
           control={() => (
             <Button
               size="xsmall"
@@ -200,17 +206,20 @@ export function AliasModeLab({
                 })
               }
             >
-              刷新状态
+              {t('raccoon.aliasLab.refreshStatus')}
             </Button>
           )}
         />
         <SettingRow
           id={`native-aliasmode-latest-${engine}`}
-          title="官方稳定版本"
+          title={t('raccoon.aliasLab.officialStableTitle')}
           help={
             release
-              ? `检查于 ${new Date(release.checkedAt).toLocaleString()} · ${release.platform}`
-              : '检查当前平台的官方稳定版本'
+              ? t('raccoon.aliasLab.checkedAtPlatform', {
+                  when: new Date(release.checkedAt).toLocaleString(),
+                  platform: release.platform,
+                })
+              : t('raccoon.aliasLab.checkStableHelp')
           }
           control={() => (
             <Button
@@ -229,7 +238,7 @@ export function AliasModeLab({
                 })
               }
             >
-              {release ? '重新检查' : '检查更新'}
+              {release ? t('raccoon.shell.recheck') : t('extensions.checkUpdates')}
             </Button>
           )}
           below={
@@ -248,7 +257,7 @@ export function AliasModeLab({
                     })
                   }
                 >
-                  下载此版本
+                  {t('raccoon.aliasLab.downloadVersion')}
                 </Button>
               </div>
             ) : undefined
@@ -257,17 +266,17 @@ export function AliasModeLab({
         {downloading && (
           <SettingRow
             id={`native-aliasmode-download-progress-${engine}`}
-            title="下载进度"
+            title={t('raccoon.aliasLab.downloadProgressTitle')}
             help={status?.download.phase}
             below={
               status?.download.percent === null ? (
                 <progress
-                  aria-label="AliasMode 内核下载进度"
-                  className="h-1.5 w-full accent-primary-base"
+                  aria-label={t('raccoon.aliasLab.downloadProgressLabel')}
+                  className="h-[6px] w-full accent-primary-base"
                 />
               ) : (
                 <ProgressBar
-                  aria-label="AliasMode 内核下载进度"
+                  aria-label={t('raccoon.aliasLab.downloadProgressLabel')}
                   value={status!.download.percent!}
                   showValue
                 />
@@ -290,7 +299,7 @@ export function AliasModeLab({
             key={kernel.version}
             id={`native-aliasmode-kernel-${engine}-${kernel.version}`}
             title={kernel.version}
-            help="已安装"
+            help={t('raccoon.lab.installed')}
             control={() => (
               <Button
                 size="xsmall"
@@ -306,7 +315,7 @@ export function AliasModeLab({
                   })
                 }
               >
-                删除
+                {t('commands.delete')}
               </Button>
             )}
           />
@@ -314,15 +323,15 @@ export function AliasModeLab({
         {status && status.installed.length === 0 && !downloading && (
           <SettingRow
             id={`native-aliasmode-kernel-empty-${engine}`}
-            title="尚未安装内核"
-            help="检查官方版本后可下载。"
+            title={t('raccoon.lab.noEngineInstalledTitle')}
+            help={t('raccoon.aliasLab.noEngineInstalledHelp')}
           />
         )}
         {engine === 'firefox' && (
           <SettingRow
             id="native-aliasmode-firefox-automation"
-            title="自动化能力"
-            help="AliasMode Firefox 不支持 CDP 自动化。"
+            title={t('raccoon.aliasLab.automationTitle')}
+            help={t('raccoon.aliasLab.firefoxNoCdp')}
           />
         )}
       </SettingsGroup>

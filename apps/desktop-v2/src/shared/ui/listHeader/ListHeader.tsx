@@ -20,6 +20,8 @@ export type ColumnSort<Id extends string> = {
   of: (id: Id) => "ascending" | "descending" | "other" | undefined;
   /** The orders a column offers in its menu (radio items). */
   items: (id: Id) => MenuItem[];
+  /** Sets a column's order, for a click on its title. */
+  set: (id: Id, dir: "ascending" | "descending") => void;
 };
 
 type Opened<Id extends string> = {
@@ -43,7 +45,7 @@ type Opened<Id extends string> = {
 /// so it keeps the list's keys, like a row checkbox (C6). A list wider than
 /// its card scrolls sideways under this row as its rows do: the select-all
 /// box, Name and the columns button stay pinned (`list-pin-*` in app.css).
-export function ListHeader<Id extends string>({ api, layout, listRef, wrapRef, lead, actionsLabel, excludedNote, sort, height = LIST_HEADER_HEIGHT }: {
+export function ListHeader<Id extends string>({ api, layout, listRef, wrapRef, lead, actionsLabel, excludedNote, sort, sortableHeaders = false, height = LIST_HEADER_HEIGHT }: {
   api: ColumnsApi<Id>;
   layout: TableLayout<Id>;
   /** The list's scroll box: a live resize sets its column variables. */
@@ -57,6 +59,8 @@ export function ListHeader<Id extends string>({ api, layout, listRef, wrapRef, l
   /** Why a chosen column the list leaves out here is not shown (Folder inside a Folder). */
   excludedNote?: string | ((id: Id) => string | undefined);
   sort?: ColumnSort<Id>;
+  /** Clicking a sortable column's title toggles ascending and descending. */
+  sortableHeaders?: boolean;
   /** Px. A list whose header was shorter before Phase B keeps that (the
    *  Trash's 27, owner: nothing grows); the 24 px Columns button fits. */
   height?: number;
@@ -266,6 +270,11 @@ export function ListHeader<Id extends string>({ api, layout, listRef, wrapRef, l
         )}
         {layout.shown.map((id) => {
           const dir = sort?.of(id);
+          const canSort = sortableHeaders && (sort?.items(id).length ?? 0) > 0;
+          const sortColumn = () => {
+            if (!canSort || drag.consumedClick()) return;
+            sort?.set(id, dir === "ascending" ? "descending" : "ascending");
+          };
           return (
             <div
               key={id}
@@ -274,6 +283,11 @@ export function ListHeader<Id extends string>({ api, layout, listRef, wrapRef, l
               aria-sort={dir}
               // Named by its title alone: the edge inside it has its own name.
               aria-labelledby={`${uid}-${id}`}
+              onClick={canSort ? (event) => {
+                // The resize edge inside the cell has its own pointer gesture.
+                if (event.target instanceof Element && event.target.closest("[data-col-edge]")) return;
+                sortColumn();
+              } : undefined}
               onPointerDown={byId.get(id)!.movable ? (e) => drag.start(e, id, titleOf(id)) : undefined}
               className={cn(
                 "relative flex h-full min-w-0 items-center gap-1",
@@ -282,7 +296,27 @@ export function ListHeader<Id extends string>({ api, layout, listRef, wrapRef, l
                 drag.dragging === id && "opacity-50",
               )}
             >
-              <span id={`${uid}-${id}`} data-col-title className="min-w-0 truncate select-none">{titleOf(id)}</span>
+              {canSort ? (
+                <span
+                  id={`${uid}-${id}`}
+                  role="button"
+                  tabIndex={0}
+                  data-col-title
+                  className="min-w-0 cursor-pointer truncate rounded-chip-sm text-start select-none focus-ring-inset"
+                  aria-label={`${titleOf(id)}, ${t(dir === "ascending" ? "tableColumns.sortDescending" : "tableColumns.sortAscending")}`}
+                  onClick={(event) => { event.stopPropagation(); sortColumn(); }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    sortColumn();
+                  }}
+                >
+                  {titleOf(id)}
+                </span>
+              ) : (
+                <span id={`${uid}-${id}`} data-col-title className="min-w-0 truncate select-none">{titleOf(id)}</span>
+              )}
               {/* An "other" order (Status's "running first") draws no arrow:
                   neither up nor down describes it (fix round 1 item 8);
                   `aria-sort="other"` on the cell already says so to AT. */}

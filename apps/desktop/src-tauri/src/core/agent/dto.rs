@@ -23,6 +23,8 @@ pub struct BatchCreateInput {
     pub operation_id: String,
     pub preset: Preset,
     #[serde(default)]
+    pub confirm_direct: bool,
+    #[serde(default)]
     pub instruction: String,
     #[serde(default = "default_concurrency")]
     pub concurrency: u32,
@@ -101,6 +103,8 @@ pub struct JobSnapshot {
     pub provider_id: String,
     pub connection_id: String,
     pub profile_id: String,
+    #[serde(default)]
+    pub confirm_direct: bool,
     pub platform_origin: String,
     pub account: Value,
     pub products: Vec<Value>,
@@ -261,6 +265,8 @@ pub struct ItemControlInput {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SavedPlan {
     pub preset: Preset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
     #[serde(default)]
     pub instruction: String,
     #[serde(default = "default_concurrency")]

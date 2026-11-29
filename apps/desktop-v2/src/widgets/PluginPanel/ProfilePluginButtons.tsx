@@ -73,6 +73,7 @@ function ProfilePluginButton({
   connectionId: string | null
   tabbable: boolean
 }) {
+  const t = useT()
   const panel = usePluginUi()
   const ref = useRef<HTMLButtonElement>(null)
   const ready =
@@ -99,9 +100,9 @@ function ProfilePluginButton({
       label={
         ready
           ? status
-            ? `${entry.title} · ${status.label}`
+            ? `${entry.title} / ${status.label}`
             : entry.title
-          : `${entry.title}（暂不可用）`
+          : t('raccoon.pluginPanel.buttonUnavailable', { title: entry.title })
       }
       aria-pressed={
         panel.target?.pluginId === plugin.id && panel.target.profileId === profileId

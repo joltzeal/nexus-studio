@@ -4,7 +4,7 @@ import type {
   BrowserWindow,
   CreateBrowserWindowInput,
 } from '@nexus/contracts/browser'
-import { poolProxyEndpoint, profileProxyBinding } from '../profile-proxy.ts'
+import { isPoolProxyChoice, profileProxyBinding } from '../profile-proxy.ts'
 
 type ProxySnapshot = Pick<
   CreateBrowserWindowInput,
@@ -48,7 +48,7 @@ export function batchProxySnapshot(
     }
   }
   if (!choice) return profileProxyBinding(null)
-  if (poolProxyEndpoint(choice) !== null) {
+  if (isPoolProxyChoice(choice)) {
     if (!capabilities.proxyPlugin) throw new Error('此浏览器接入不支持代理池')
     return profileProxyBinding(choice)
   }

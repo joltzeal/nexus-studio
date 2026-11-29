@@ -322,10 +322,10 @@ export function statusText(record: RecordProgress): string {
   if (progress !== null) {
     const fraction = `${String(progress.completed)}/${String(progress.total)}`
     if (record.status === 'failed')
-      return `${progress.completed > 0 ? '部分完成' : '失败'} · ${fraction}`
-    if (record.status === 'success') return `已完成 · ${fraction}`
-    if (record.stage === 'queued') return `排队中 · ${fraction}`
-    return `正在生成视角 · ${fraction}`
+      return `${progress.completed > 0 ? '部分完成' : '失败'} / ${fraction}`
+    if (record.status === 'success') return `已完成 / ${fraction}`
+    if (record.stage === 'queued') return `排队中 / ${fraction}`
+    return `正在生成视角 / ${fraction}`
   }
   if (record.status === 'success') return '已生成'
   if (record.status === 'failed') return '失败'

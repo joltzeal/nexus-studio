@@ -51,16 +51,16 @@ describe('controlled reference transfers', () => {
 
   it('normalizes Vinted routing and converts the controlled response before chunk upload', async () => {
     const signal = new AbortController().signal
-    const loadVintedImage = vi
-      .fn()
-      .mockResolvedValue(new Blob(['fixture'], { type: 'image/webp' }))
+    const blob = new Blob(['fixture'], { type: 'image/webp' })
+    const loadVintedImage = vi.fn().mockResolvedValue(blob)
+    const onPreview = vi.fn()
     await expect(
       transferInitialImage(
         image,
         { ...source, pluginId: ` ${source.pluginId} ` },
         signal,
         undefined,
-        { loadVintedImage },
+        { loadVintedImage, onPreview },
       ),
     ).resolves.toEqual(stored)
     expect(loadVintedImage).toHaveBeenCalledExactlyOnceWith(
@@ -68,6 +68,7 @@ describe('controlled reference transfers', () => {
       image.url,
       signal,
     )
+    expect(onPreview).toHaveBeenCalledExactlyOnceWith(blob)
     expect(prepareReference).toHaveBeenCalledWith(expect.any(File), signal)
     expect(uploadImage).toHaveBeenCalledExactlyOnceWith(prepared, signal)
     expect(uploadRemoteImage).not.toHaveBeenCalled()

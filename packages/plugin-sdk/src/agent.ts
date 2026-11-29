@@ -17,6 +17,21 @@ export const AGENT_METHODS = [
 const shortText = z.string().trim().max(200)
 const uuid = z.uuid()
 const timestamp = z.iso.datetime({ offset: true }).max(64)
+const optionalConnectionId = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine(
+    (value) =>
+      value.trim() === value &&
+      Array.from(value).every((ch) => {
+        const code = ch.codePointAt(0) ?? 0
+        return code >= 32 && code !== 127
+      }),
+    '请选择有效的 Workspace',
+  )
+  .nullable()
+  .optional()
 const origin = z
   .string()
   .max(200)
@@ -94,6 +109,7 @@ export const AgentBatchCreateSchema = z
   .strictObject({
     operationId: uuid,
     preset: AgentPresetSchema,
+    confirmDirect: z.boolean().default(false),
     instruction: z.string().trim().max(4000).default(''),
     concurrency: z.number().int().min(1).max(10).default(3),
     assignments: z.array(AgentAssignmentSchema).min(1).max(100),
@@ -362,6 +378,7 @@ export const AgentJobSnapshotSchema = z.object({
   ]),
   connectionId: z.string().min(1).max(200),
   profileId: z.string().min(1).max(200),
+  confirmDirect: z.boolean().default(false),
   platformOrigin: origin,
   account: AgentAccountSnapshotSchema,
   products: z.array(AgentProductSnapshotSchema).max(100),
@@ -448,6 +465,7 @@ export const AgentJobViewSchema = z.object({
 })
 export const AgentBatchViewSchema = z.object({
   id: uuid,
+  connectionId: optionalConnectionId,
   preset: AgentPresetSchema,
   instruction: z.string(),
   state: AgentBatchStateSchema,
@@ -564,6 +582,7 @@ export const AgentModelCompleteSchema = z.strictObject({
 })
 export const AgentSavedPlanSchema = z
   .strictObject({
+    connectionId: optionalConnectionId,
     preset: AgentPresetSchema,
     instruction: z.string().trim().max(4000).default(''),
     concurrency: z.number().int().min(1).max(10).default(3),
@@ -624,6 +643,7 @@ export const AgentSavedPlanSchema = z
   })
 export const AgentWorkspaceSaveSchema = z.strictObject({
   id: uuid,
+  connectionId: optionalConnectionId,
   kind: z.enum(['draft', 'template']),
   name: z.string().trim().min(1).max(120),
   expectedRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
@@ -726,6 +746,7 @@ export const AgentAttentionPageSchema = z.object({
       z.object({
         batchId: uuid,
         jobId: uuid,
+        connectionId: optionalConnectionId,
         windowId: uuid,
         windowName: z.string().max(200),
         accountId: uuid,

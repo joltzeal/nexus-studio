@@ -1,13 +1,20 @@
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { BrowserConnection, BrowserWindow } from '@nexus/contracts/browser'
+import type { BrowserConnection } from '@nexus/contracts/browser'
 import { useProfile } from '../entities/profile'
 import { useProxy } from '../entities/proxy'
+import { useTags } from '../entities/tag'
 import {
   closeProfileForm,
   useProfileForm,
 } from '../features/profile-form/model/useProfileForm'
 import { loadNativeProfileForm, openNativeProfileForm } from './profile-form-adapter'
 import { saveCloakProfileForm } from './cloak-form-adapter'
+import { saveBitProfileForm } from './bit-form-adapter'
+import { saveOtherProfileForm } from './other-provider-form-adapter'
+import { nativeApi } from './api'
+import { nativeCommandReason } from './command-policy'
+import { command } from '../features/commands'
+import type { RaccoonWindow } from './profile-metadata'
 import { workspace } from './store'
 import { poolProxyChoice } from './profile-proxy'
 import { nativeTagApi } from './tag-api'
@@ -20,6 +27,7 @@ const connectionId = 'builtin-cloakbrowser'
 const initialWorkspace = workspace.state
 const initialProfile = useProfile.getState()
 const initialProxy = useProxy.getState()
+const initialTags = useTags.getState()
 const connection: BrowserConnection = {
   id: connectionId,
   providerId: 'cloakbrowser',
@@ -45,9 +53,11 @@ const connection: BrowserConnection = {
     transfer: false,
   },
 }
-const profile: BrowserWindow = {
+const profile: RaccoonWindow = {
   id: 'cloak-profile',
   name: 'Cloak profile',
+  protected: false,
+  temporary: false,
   providerId: 'cloakbrowser',
   connectionId,
   providerProfileId: 'cloak-profile',
@@ -75,6 +85,7 @@ const profile: BrowserWindow = {
     operatingSystem: 'host',
     cpuCores: null,
     startUrl: '',
+    extraLaunchArgs: '',
   },
 }
 
@@ -87,6 +98,7 @@ beforeEach(() => {
   }
   useProfile.setState({ fingerprints: [] })
   useProxy.setState({ proxies: [], reload: async () => {} })
+  useTags.setState({ tags: [], byProfile: {}, reload: async () => {} })
 })
 
 afterEach(() => {
@@ -94,6 +106,7 @@ afterEach(() => {
   workspace.state = initialWorkspace
   useProfile.setState(initialProfile)
   useProxy.setState(initialProxy)
+  useTags.setState(initialTags)
 })
 
 afterAll(() => {
@@ -137,7 +150,7 @@ it('edits the saved CloakBrowser record without reaching ShardBrowser or refresh
 })
 
 it('reopens the stored plugin proxy as its concrete picker selection', async () => {
-  const bound: BrowserWindow = {
+  const bound: RaccoonWindow = {
     ...profile,
     proxyMode: 'plugin',
     proxyPlugin: 'studio.proxy-pool',
@@ -148,23 +161,143 @@ it('reopens the stored plugin proxy as its concrete picker selection', async () 
   expect(useProfileForm.getState().draft?.form.proxy_id).toBe(poolProxyChoice(42))
 })
 
-it('saves the selected endpoint through the native Profile update contract', async () => {
-  await openNativeProfileForm({ mode: 'edit', id: profile.id })
+it('saves the selected endpoint and top-level metadata without fake shardbrowser settings', async () => {
+  const colored: RaccoonWindow = {
+    ...profile,
+    color: '#535efd',
+    pinned: true,
+    tagIds: ['tag-1'],
+  }
+  workspace.state = { ...workspace.state, profiles: [colored] }
+  useTags.setState({
+    tags: [{ id: 'tag-1', name: 'VIP', color: 'blue' }],
+    byProfile: { [colored.id]: ['tag-1'] },
+    reload: async () => {},
+  })
+  await openNativeProfileForm({ mode: 'edit', id: colored.id })
+  expect(useProfileForm.getState().draft?.form.color).toBe('#535efd')
+  expect(useProfileForm.getState().draft?.tagIds).toEqual(['tag-1'])
   const draft = useProfileForm.getState().draft!
   useProfileForm.setState({
-    draft: { ...draft, form: { ...draft.form, proxy_id: poolProxyChoice(42) } },
+    draft: {
+      ...draft,
+      form: { ...draft.form, color: '#149948', proxy_id: poolProxyChoice(42) },
+    },
   })
-  vi.spyOn(nativeTagApi, 'list').mockResolvedValue({ tags: [], by_profile: {} })
+  vi.spyOn(nativeTagApi, 'list').mockResolvedValue({
+    tags: [{ id: 'tag-1', name: 'VIP', color: 'blue' }],
+    by_profile: { [colored.id]: ['tag-1'] },
+  })
   const update = vi.spyOn(workspace, 'update').mockResolvedValue(undefined)
   expect(await saveCloakProfileForm()).toBe(true)
   expect(update).toHaveBeenCalledWith(
     expect.objectContaining({
       id: profile.id,
+      color: '#149948',
+      pinned: true,
+      tagIds: ['tag-1'],
       proxyMode: 'plugin',
       proxyId: null,
       proxy: null,
       proxyPlugin: 'studio.proxy-pool',
       proxyEndpoint: 42,
+      settings: expect.objectContaining({
+        shardbrowser: null,
+      }),
     }),
   )
+})
+
+it('writes top-level color and tagIds with settings.shardbrowser === null for BitBrowser, AdsPower, and AliasMode', async () => {
+  vi.spyOn(nativeApi, 'call').mockResolvedValue({
+    installed: [{ version: '152.0.0.1-aliasmode.1' }],
+  })
+  vi.spyOn(nativeTagApi, 'list').mockResolvedValue({
+    tags: [{ id: 'tag-1', name: 'Ops', color: 'green' }],
+    by_profile: {},
+  })
+  useTags.setState({
+    tags: [{ id: 'tag-1', name: 'Ops', color: 'green' }],
+    byProfile: {},
+    reload: async () => {},
+  })
+  const create = vi.spyOn(workspace, 'create').mockImplementation(async (input) => ({
+    ...profile,
+    ...input,
+    id: 'created-id',
+  }))
+  vi.spyOn(workspace, 'createBlockReason').mockReturnValue(null)
+
+  for (const providerId of ['bitbrowser', 'adspower', 'aliasmode'] as const) {
+    const conn: BrowserConnection = {
+      ...connection,
+      id: `conn-${providerId}`,
+      providerId,
+    }
+    workspace.state = {
+      ...workspace.state,
+      connections: [conn],
+      connectionId: conn.id,
+      profiles: [],
+    }
+    await openNativeProfileForm({ mode: 'create' })
+    const draft = useProfileForm.getState().draft!
+    useProfileForm.setState({
+      draft: {
+        ...draft,
+        tagIds: ['tag-1'],
+        form: { ...draft.form, name: `New ${providerId}`, color: '#abc' },
+        ...(draft.alias
+          ? { alias: { ...draft.alias, kernel: '152.0.0.1-aliasmode.1' } }
+          : {}),
+      },
+    })
+    const ok =
+      providerId === 'bitbrowser'
+        ? await saveBitProfileForm()
+        : await saveOtherProfileForm()
+    expect(ok).toBe(true)
+    expect(create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        connectionId: conn.id,
+        color: '#abc',
+        pinned: false,
+        tagIds: ['tag-1'],
+        settings: expect.objectContaining({
+          shardbrowser: null,
+        }),
+      }),
+    )
+  }
+})
+
+it('allows profile.pin and profile.unpin across non-ShardBrowser providers', () => {
+  for (const providerId of [
+    'cloakbrowser',
+    'bitbrowser',
+    'adspower',
+    'aliasmode',
+  ] as const) {
+    const conn: BrowserConnection = {
+      ...connection,
+      id: `conn-${providerId}`,
+      providerId,
+    }
+    workspace.state = {
+      ...workspace.state,
+      connections: [conn],
+      connectionId: conn.id,
+      profiles: [{ ...profile, connectionId: conn.id, providerId }],
+    }
+    expect(
+      nativeCommandReason(command('profile.pin'), {
+        ids: [profile.id],
+      }),
+    ).toBeNull()
+    expect(
+      nativeCommandReason(command('profile.unpin'), {
+        ids: [profile.id],
+      }),
+    ).toBeNull()
+  }
 })

@@ -268,7 +268,7 @@ export function accountColumns(options: ColumnOptions): DataListColumn<Account>[
           <CellText
             text={
               row.address
-                ? `${row.address.houseNumber} ${row.address.street} · ${row.address.city}`
+                ? `${row.address.houseNumber} ${row.address.street} / ${row.address.city}`
                 : '未关联'
             }
             muted={!row.address}
@@ -321,7 +321,7 @@ export function accountColumns(options: ColumnOptions): DataListColumn<Account>[
           {balanceSummary(row.observation).map((amount) => (
             <CellText
               key={amount.key}
-              text={`${amount.label} ${amount.value}${amount.failed ? ' · 读取失败' : ''}`}
+              text={`${amount.label} ${amount.value}${amount.failed ? ' / 读取失败' : ''}`}
             />
           ))}
         </ObservationCell>
@@ -340,7 +340,7 @@ export function accountColumns(options: ColumnOptions): DataListColumn<Account>[
               <CellText
                 text={
                   bank.detail
-                    ? `${bank.detail}${bank.failed ? ' · 读取失败' : ''}`
+                    ? `${bank.detail}${bank.failed ? ' / 读取失败' : ''}`
                     : '最近读取失败'
                 }
                 muted

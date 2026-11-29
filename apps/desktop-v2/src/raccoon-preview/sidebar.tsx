@@ -1,26 +1,61 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  CountRoll,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
+import {
+  Badge,
   Button,
+  CountRoll,
   IconButton,
   Kbd,
   NavItem,
   Tooltip,
   cn,
   useContextMenu,
+  useRovingFocus,
+  type MenuItem,
 } from '@proxyshard/shardx-ui-kit'
 import { FoldHeading } from '../shared/ui/FoldHeading'
-import { useProfileUi } from '../entities/profile/lib/useProfileUi'
-import { useProfile } from '../entities/profile/lib/useProfile'
-import { useFolderMeta } from '../entities/profile/lib/folderMeta'
-import { labelColor } from '../shared/constants'
+import { rowButtonHoverClass } from '../shared/ui/RowHoverActions'
+import { ViewIcon } from '../shared/ui/ViewIcon'
+import {
+  leaveList,
+  useAllViews,
+  useFolderMeta,
+  useProfile,
+  useProfileUi,
+  useRunningCount,
+  useViewCounts,
+  useViews,
+  viewName,
+} from '../entities/profile'
+import { useProxy } from '../entities/proxy'
+import { useFingerprint } from '../entities/fingerprint'
+import { updatableCount, useExtensionUpdates } from '../entities/extension'
+import { leaveEditor } from '../entities/automation'
+import { deleteView } from '../features/manage-views'
+import { LABEL_COLORS, labelColor, type LabelColorId } from '../shared/constants'
+import { titleBarOnMouseDown } from '../shared/lib/dragWindow'
+import { useNarrowWindow } from '../shared/hooks/useNarrowWindow'
+import { isContextMenuKey, openContextMenuFromKeys } from '../shared/lib/keyboard'
+import { readDragIds } from '../shared/lib/profileDrag'
+import { useKeyPrefs } from '../shared/model/keyPrefs'
+import { useT } from '../shared/i18n'
 import type { Section as AppSection } from '../shared/types'
 import { usePalette } from '../features/command-palette'
-import { ariaOf, capOf, command } from '../features/commands'
+import { ariaOf, capOf, menuItemsFor } from '../features/commands'
+import { command, findCommand } from '../shared/commands'
 import { useNav } from '../shared/model/navigation'
 import { toast } from '../shared/model/toast'
 import { confirmModal } from '../shared/lib/confirm'
-import { PinnedGroup } from '../widgets/Sidebar/Sidebar'
+import { FOLDER_CAP, useSidebarPrefs } from '../widgets/Sidebar/prefs'
+import { PinnedGroup, SidebarGroup } from '../widgets/Sidebar/PinnedGroup'
 import { useRailKey } from '../widgets/Sidebar/useRailKey'
 import { usePluginSidebarBadge } from '../raccoon/plugins/sidebar-badge'
 import { PluginNavigationIcon } from '../raccoon/plugins/PluginNavigationIcon'
@@ -33,6 +68,7 @@ import {
   FolderIcon,
   FOLDER_ICON_GLYPHS,
   GlobeIcon,
+  MoreIcon,
   NavAutomationIcon,
   NavBookmarksIcon,
   NavBrowsersIcon,
@@ -43,10 +79,10 @@ import {
   NavShopIcon,
   NavTrashIcon,
   PlayIcon,
-  UploadIcon,
   SearchIcon,
   SidebarIcon,
   UnfoldMoreIcon,
+  UploadIcon,
 } from '../shared/icons'
 
 export type ProviderId =
@@ -73,7 +109,7 @@ export const providers: {
   initial: string
 }[] = [
   { id: 'adspower', name: 'AdsPower', kind: 'Local API', initial: 'A' },
-  { id: 'bitbrowser', name: '比特浏览器', kind: 'Local API', initial: 'B' },
+  { id: 'bitbrowser', name: 'BitBrowser', kind: 'Local API', initial: 'B' },
   { id: 'shardbrowser', name: 'ShardBrowser', kind: 'Managed kernel', initial: 'S' },
   { id: 'cloakbrowser', name: 'CloakBrowser', kind: 'Managed kernel', initial: 'C' },
   { id: 'aliasmode', name: 'AliasMode', kind: 'Managed kernel', initial: 'M' },
@@ -104,7 +140,70 @@ type Props = {
   onNewFolder: () => void
 }
 
-function Group({
+function defaultFolderColor(name: string): LabelColorId {
+  let h = 0
+  for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0
+  return LABEL_COLORS[h % LABEL_COLORS.length].id
+}
+
+function moveDropped(ids: string[], folder: string) {
+  if (ids.length === 1) void useProfile.getState().setProfileFolder(ids[0], folder)
+  else void useProfile.getState().moveMany(ids, folder)
+}
+
+function useDropTarget(
+  enabled: boolean,
+  key: string,
+  onDropProfiles: (ids: string[]) => void,
+) {
+  const dropTarget = useProfileUi((s) => (enabled ? s.dropTarget : null))
+  const setDropTarget = useProfileUi((s) => s.setDropTarget)
+  if (!enabled) return {}
+  return {
+    dropActive: dropTarget === key,
+    onDragOver: (e: React.DragEvent) => {
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'move'
+      if (dropTarget !== key) setDropTarget(key)
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropTarget(null)
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault()
+      setDropTarget(null)
+      const known = new Set(useProfile.getState().profiles.map((p) => p.id))
+      const ids = readDragIds(e.dataTransfer).filter((id) => known.has(id))
+      if (ids.length > 0) onDropProfiles(ids)
+    },
+  }
+}
+
+function useRailState(native: boolean, section: Section) {
+  const chosen = useSidebarPrefs((s) => s.rail)
+  const overPeek = useSidebarPrefs((s) => s.overPeek)
+  const narrow = useNarrowWindow()
+  const profilePeek = useProfileUi(
+    (s) => native && narrow && section === 'profiles' && s.peekId !== null,
+  )
+  const proxyPeek = useProxy(
+    (s) => native && narrow && section === 'proxies' && s.peekId !== null,
+  )
+  const fingerprintPeek = useFingerprint(
+    (s) => native && narrow && section === 'fingerprints' && s.peekId !== null,
+  )
+  const byPeek = profilePeek || proxyPeek || fingerprintPeek
+  return { rail: chosen || (byPeek && !overPeek), byPeek }
+}
+
+function countProfilesWords(t: ReturnType<typeof useT>, n: number): string {
+  return n === 1 ? t('sidebar.countProfilesOne') : t('sidebar.countProfiles', { n })
+}
+
+const currentItem = (items: HTMLElement[]) =>
+  items.find((el) => el.getAttribute('aria-current') === 'page')
+
+function PreviewGroup({
   title,
   open,
   onToggle,
@@ -216,6 +315,176 @@ function PluginItem({
   )
 }
 
+function FolderRowItem({
+  folder,
+  native,
+  rail,
+  active,
+  countValue,
+  onOpen,
+  onContextMenu,
+}: {
+  folder: Folder
+  native: boolean
+  rail: boolean
+  active: boolean
+  countValue?: number
+  onOpen: () => void
+  onContextMenu?: (e: React.MouseEvent) => void
+}) {
+  const t = useT()
+  const look = useFolderMeta((s) => s.byName[folder.name])
+  const drop = useDropTarget(native, folder.name, (ids) => moveDropped(ids, folder.name))
+  const Glyph =
+    native && look ? (FOLDER_ICON_GLYPHS[look.icon] ?? FolderIcon) : FolderIcon
+  const color = native
+    ? labelColor(look?.color ?? (rail ? defaultFolderColor(folder.name) : null))
+    : undefined
+  return (
+    <NavItem
+      size="small"
+      data-folder={folder.name}
+      icon={
+        <span
+          data-folder-icon={look?.icon ?? 'folder'}
+          className={cn('flex', color && 'text-(--label)')}
+          style={color ? ({ '--label': color } as CSSProperties) : undefined}
+        >
+          <Glyph className="size-3.5" />
+        </span>
+      }
+      label={folder.name}
+      collapsed={rail}
+      active={active}
+      badge={
+        countValue !== undefined ? (
+          <span className="flex" data-count>
+            <CountRoll value={countValue} />
+          </span>
+        ) : undefined
+      }
+      badgeLabel={
+        countValue !== undefined ? countProfilesWords(t, countValue) : undefined
+      }
+      onClick={onOpen}
+      onContextMenu={onContextMenu}
+      {...drop}
+    />
+  )
+}
+
+function NativeViewsGroup({
+  rail,
+  section,
+  viewId,
+  customViewId,
+  onSection,
+  onView,
+  onCustomView,
+}: {
+  rail: boolean
+  section: Section
+  viewId: ViewId | null
+  customViewId: string | null
+  onSection: (section: Section) => void
+  onView: (id: ViewId) => void
+  onCustomView: (id: string) => void
+}) {
+  const t = useT()
+  const editView = useProfileUi((s) => s.editView)
+  const setViewDialog = useProfileUi((s) => s.setViewDialog)
+  const setPinned = useViews((s) => s.setPinned)
+  const ctx = useContextMenu()
+  const all = useAllViews()
+  const activeViewId =
+    viewId === 'running'
+      ? 'builtin:running'
+      : viewId === 'direct'
+        ? 'builtin:no-proxy'
+        : viewId === 'recent'
+          ? 'builtin:recent'
+          : customViewId
+  const shown = useMemo(
+    () =>
+      all.filter(
+        (v) => v.builtin || v.pinned || (section === 'profiles' && v.id === activeViewId),
+      ),
+    [all, section, activeViewId],
+  )
+  const counts = useViewCounts(shown)
+  const ready = useProfile((s) => s.status === 'ready')
+
+  return (
+    <SidebarGroup id="views" label={t('sidebar.groupViews')} compact={rail}>
+      {shown.map((v) => (
+        <NavItem
+          size="small"
+          key={v.id}
+          data-view={v.id}
+          icon={<ViewIcon kind={v.icon} className="size-3.5" />}
+          label={viewName(v, t)}
+          collapsed={rail}
+          active={section === 'profiles' && activeViewId === v.id}
+          onClick={() => {
+            if (v.id === 'builtin:running') onView('running')
+            else if (v.id === 'builtin:no-proxy') onView('direct')
+            else if (v.id === 'builtin:recent') onView('recent')
+            else onCustomView(v.id)
+          }}
+          onContextMenu={
+            v.builtin
+              ? undefined
+              : (e) =>
+                  ctx.open(
+                    e,
+                    [
+                      {
+                        label: t('commands.editView'),
+                        onSelect: () => {
+                          void leaveList(() => {
+                            editView(v.id)
+                            onSection('profiles')
+                          })
+                        },
+                      },
+                      {
+                        label: t('sidebar.viewRename'),
+                        onSelect: () => setViewDialog({ mode: 'rename', id: v.id }),
+                      },
+                      v.pinned
+                        ? {
+                            label: t('sidebar.viewHide'),
+                            onSelect: () => setPinned(v.id, false),
+                          }
+                        : {
+                            label: t('sidebar.viewShow'),
+                            onSelect: () => setPinned(v.id, true),
+                          },
+                      { type: 'separator' },
+                      {
+                        label: t('sidebar.viewDelete'),
+                        onSelect: () => deleteView(v.id),
+                        danger: true,
+                      },
+                    ],
+                    { heading: v.name },
+                  )
+          }
+          badge={
+            ready ? (
+              <span data-count className="flex">
+                <CountRoll value={counts[v.id]} />
+              </span>
+            ) : undefined
+          }
+          badgeLabel={ready ? countProfilesWords(t, counts[v.id]) : undefined}
+        />
+      ))}
+      {ctx.node}
+    </SidebarGroup>
+  )
+}
+
 export function PreviewSidebar({
   workspaces,
   connectionId,
@@ -240,13 +509,55 @@ export function PreviewSidebar({
   onCustomView,
   onNewFolder,
 }: Props) {
-  const [rail, setRail] = useState(false)
-  const [pluginsOpen, setPluginsOpen] = useState(true)
-  const [foldersOpen, setFoldersOpen] = useState(true)
-  const [viewsOpen, setViewsOpen] = useState(true)
-  const [workspaceOpen, setWorkspaceOpen] = useState(false)
-  const folderLooks = useFolderMeta((state) => state.byName)
+  const t = useT()
+  useKeyPrefs((s) => s.singleKeys)
+  const sidebarRef = useRef<HTMLElement>(null)
+  useRovingFocus(sidebarRef, {
+    selector: 'nav button, [data-sidebar-footer] button',
+    typeahead: true,
+    initial: currentItem,
+  })
+  const { rail, byPeek } = useRailState(native, section)
+  const toggleRail = () => {
+    const prefs = useSidebarPrefs.getState()
+    if (!rail) prefs.setRail(true)
+    else {
+      prefs.setRail(false)
+      if (byPeek) prefs.setOverPeek(true)
+    }
+  }
+  useRailKey(toggleRail)
+  useEffect(() => {
+    if (!byPeek && useSidebarPrefs.getState().overPeek)
+      useSidebarPrefs.getState().setOverPeek(false)
+  }, [byPeek])
+
+  const [previewPluginsOpen, setPreviewPluginsOpen] = useState(true)
+  const [previewFoldersOpen, setPreviewFoldersOpen] = useState(true)
+  const [previewViewsOpen, setPreviewViewsOpen] = useState(true)
+  const foldersExpanded = useSidebarPrefs((s) => s.foldersOpen)
+  const setFoldersExpanded = useSidebarPrefs((s) => s.setFoldersOpen)
+
   const folderMenu = useContextMenu()
+  const workspaceMenu = useContextMenu()
+
+  const ready = useProfile((s) => (native ? s.status === 'ready' : true))
+  const nativeRunning = useRunningCount()
+  const uiFolder = useProfileUi((s) => s.folder)
+  const followFolderRename = useProfileUi((s) => s.followFolderRename)
+  const extensionUpdateCount = useExtensionUpdates((s) =>
+    native ? updatableCount(s.byId) : 0,
+  )
+
+  useEffect(() => {
+    if (!native || !ready) return
+    if (uiFolder !== 'all' && !folders.some((f) => f.name === uiFolder)) {
+      followFolderRename(uiFolder, 'all')
+    }
+  }, [native, ready, folders, uiFolder, followFolderRename])
+
+  const allDrop = useDropTarget(native, '__all__', (ids) => moveDropped(ids, ''))
+
   const updatePhase = useAppUpdate((state) => state.phase)
   const updateVersion = useAppUpdate((state) => state.version)
   const updateProgress = useAppUpdate((state) => state.progress)
@@ -257,346 +568,517 @@ export function PreviewSidebar({
   const upgrade = async () => {
     if (updatePhase !== 'ready') return
     const confirmed = await confirmModal({
-      title: '重启并完成更新',
-      message: `Raccoon ${updateVersion ?? ''} 已下载完成，重启应用后自动安装。`,
-      confirmLabel: '立即重启',
+      title: t('sidebar.updateRestartTitle'),
+      message: t('sidebar.updateRestartMessage', { v: updateVersion ?? '' }),
+      confirmLabel: t('sidebar.updateRestartConfirm'),
     })
     if (!confirmed) return
     await installUpdate().catch((error) =>
-      toast.fail({ title: '安装更新失败', detail: error }),
+      toast.fail({ title: t('sidebar.updateInstallFailed'), detail: error }),
     )
   }
-  useRailKey(() => setRail((value) => !value))
+
   const current = native
     ? (workspaces?.find((item) => item.id === connectionId) ?? {
-        name: '配置浏览器接入',
+        name: t('sidebar.configureConnection'),
         initial: 'R',
       })
     : providers.find((item) => item.id === providerId)!
-  const item = (id: Section, label: string, icon: ReactNode, badge?: ReactNode) => (
-    <NavItem
-      key={id}
-      size="small"
-      icon={icon}
-      label={label}
-      collapsed={rail}
-      active={section === id}
-      badge={badge}
-      onClick={() => onSection(id)}
-    />
-  )
+
+  const item = (
+    id: Section,
+    label: string,
+    icon: ReactNode,
+    badge?: ReactNode,
+    badgeLabel?: string,
+  ) => {
+    const go = findCommand(`nav.${id}`)
+    return (
+      <NavItem
+        key={id}
+        size="small"
+        data-nav={id}
+        icon={icon}
+        label={label}
+        collapsed={rail}
+        shortcut={go ? capOf(go) : undefined}
+        aria-keyshortcuts={go ? ariaOf(go) : undefined}
+        active={section === id}
+        badge={badge}
+        badgeLabel={badgeLabel}
+        onClick={() => {
+          if (native && id === 'automation' && section === 'automation') {
+            void leaveEditor().then((ok) => {
+              if (ok) onSection(id)
+            })
+            return
+          }
+          onSection(id)
+        }}
+      />
+    )
+  }
+
   const count = (value: number) => (
     <span className="flex" data-count>
       <CountRoll value={value} />
     </span>
   )
+
+  const total = profiles.length
+  const running = native
+    ? nativeRunning
+    : profiles.filter((p) => p.status === 'running').length
+  const countWords =
+    running > 0
+      ? total === 1
+        ? t('sidebar.allProfilesRunningTooltipOne')
+        : t('sidebar.allProfilesRunningTooltip', { total, n: running })
+      : total === 1
+        ? t('sidebar.allProfilesCountOne')
+        : t('sidebar.allProfilesCountMany', { total })
+
   const currentFolder =
     section === 'profiles' && !viewId && !customViewId ? folderId : null
   const showShardLibraries = native ? shardLibraries : providerId !== 'cloakbrowser'
-  const views: { id: ViewId; name: string; icon: ReactNode; count: number }[] = [
+
+  const folderCounts = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const p of profiles) {
+      if (p.folderId) m.set(p.folderId, (m.get(p.folderId) ?? 0) + 1)
+    }
+    return m
+  }, [profiles])
+
+  const capped = !foldersExpanded && folders.length > FOLDER_CAP
+  const shownFolders = capped
+    ? folders.filter((f, i) => i < FOLDER_CAP || f.id === currentFolder)
+    : folders
+  const hiddenFolders = folders.length - shownFolders.length
+
+  const previewViews: { id: ViewId; name: string; icon: ReactNode; count: number }[] = [
     {
       id: 'running',
-      name: '运行中',
+      name: t('views.running'),
       icon: <PlayIcon className="size-3.5" />,
       count: profiles.filter((profile) => profile.status === 'running').length,
     },
     {
       id: 'direct',
-      name: '无代理',
+      name: t('views.noProxy'),
       icon: <GlobeIcon className="size-3.5" />,
       count: profiles.filter((profile) => profile.proxy === 'Direct').length,
     },
     {
       id: 'recent',
-      name: '最近使用',
+      name: t('views.recent'),
       icon: <ClockIcon className="size-3.5" />,
       count: Math.min(profiles.length, 10),
     },
   ]
 
+  const workspaceItems: MenuItem[] = native
+    ? [
+        ...(workspaces ?? []).map((entry): MenuItem => ({
+          type: 'radio',
+          label: entry.name,
+          checked: entry.id === connectionId,
+          onSelect: () => onConnection?.(entry.id),
+        })),
+        ...((workspaces?.length ?? 0) > 0 ? [{ type: 'separator' } as MenuItem] : []),
+        {
+          label: t('sidebar.connectionSettings'),
+          icon: <NavSettingsIcon className="size-3.5" />,
+          onSelect: () => onSection('settings'),
+        },
+      ]
+    : providers.map((provider): MenuItem => ({
+        type: 'radio',
+        label: provider.name,
+        checked: provider.id === providerId,
+        onSelect: () => onProvider(provider.id),
+      }))
+
+  const extRailBadge = rail && extensionUpdateCount > 0
+
   return (
     <aside
+      ref={sidebarRef}
       data-region="sidebar"
+      data-tour="sidebar"
       data-rail={rail || undefined}
       className={cn(
         'white-surface flex min-h-0 flex-col rounded-panel bg-bg-white-0',
         rail ? 'w-[56px]' : 'w-[232px]',
       )}
+      onKeyDown={(e) => {
+        const target =
+          e.target instanceof HTMLElement && e.currentTarget.contains(e.target)
+            ? e.target.closest<HTMLElement>('button')
+            : null
+        if (!target || !isContextMenuKey(e.nativeEvent)) return
+        e.preventDefault()
+        if (!e.repeat) openContextMenuFromKeys(target)
+      }}
     >
       <div
         className={cn(
           'flex h-[52px] shrink-0 items-center',
           rail ? 'justify-center' : 'pl-4 pr-2',
         )}
+        onMouseDown={titleBarOnMouseDown}
       >
         {!rail && (
           <span
             data-brand
             className="flex items-center gap-2 text-ui font-bold text-text-strong-950"
           >
-            <img src="/raccoon.png" alt="" className="size-6 rounded-[5px]" />
+            <img src="/raccoon.png" alt="" className="size-[24px] rounded-chip-sm" />
             <span>Raccoon</span>
           </span>
         )}
         <IconButton
           size="3xsmall"
+          tabIndex={-1}
           className={cn(!rail && 'ml-auto')}
-          label={rail ? '展开侧边栏' : '收起侧边栏'}
+          label={rail ? t('sidebar.expand') : t('sidebar.collapse')}
+          tooltipSide={rail ? 'right' : 'bottom'}
+          shortcut={capOf(command('app.toggleSidebar'))}
+          aria-keyshortcuts={ariaOf(command('app.toggleSidebar'))}
           icon={<SidebarIcon className="size-3.5" />}
-          onClick={() => setRail(!rail)}
+          onClick={toggleRail}
         />
       </div>
-      <nav aria-label="主导航" className="flex min-h-0 flex-1 flex-col">
-        <ScrollArea>
-          <div data-sidebar-fixed className="flex flex-col gap-0.5">
-            <NavItem
-              size="small"
-              data-nav="search"
-              data-tour="search"
-              icon={<SearchIcon className="size-3.5" />}
-              label="搜索"
-              collapsed={rail}
-              shortcut={capOf(command('app.palette'))}
-              aria-keyshortcuts={ariaOf(command('app.palette'))}
-              onClick={() => usePalette.getState().setOpen(true)}
-              badge={<Kbd aria-hidden="true">{capOf(command('app.palette'))}</Kbd>}
-            />
-            <NavItem
-              size="small"
-              icon={<NavBrowsersIcon className="size-3.5" />}
-              label="全部配置"
-              collapsed={rail}
-              active={
-                section === 'profiles' && folderId === null && !viewId && !customViewId
-              }
-              badge={count(profiles.length)}
-              onClick={() => onFolder(null)}
-            />
-            {item('proxies', '代理', <NavProxiesIcon className="size-3.5" />)}
-            {providerId === 'shardbrowser' &&
-              item('fingerprints', '指纹', <NavFingerprintsIcon className="size-3.5" />)}
-            {showShardLibraries &&
-              item('extensions', '扩展', <NavExtensionsIcon className="size-3.5" />)}
-            {showShardLibraries &&
-              item('bookmarks', '书签', <NavBookmarksIcon className="size-3.5" />)}
-            {item('automation', '自动化', <NavAutomationIcon className="size-3.5" />)}
-            <NavItem
-              size="small"
-              icon={<NavShopIcon className="size-3.5" />}
-              label="插件中心"
-              collapsed={rail}
-              active={section === 'plugins' && !activePluginId}
-              onClick={() => onSection('plugins')}
-            />
-          </div>
-          {plugins.length > 0 && (
-            <Group
-              title="插件"
-              open={pluginsOpen}
-              onToggle={() => setPluginsOpen(!pluginsOpen)}
-              rail={rail}
-            >
-              {plugins.map((plugin) => (
-                <PluginItem
-                  key={plugin.id}
-                  plugin={plugin}
-                  rail={rail}
-                  active={section === 'plugins' && activePluginId === plugin.id}
-                  onClick={() => onPlugin?.(plugin.id)}
-                />
-              ))}
-            </Group>
+      <nav aria-label={t('sidebar.navLabel')} className="flex min-h-0 flex-1 flex-col">
+        <div data-sidebar-fixed className="flex shrink-0 flex-col gap-0.5 px-2 pb-3">
+          <NavItem
+            size="small"
+            data-nav="search"
+            data-tour="search"
+            icon={<SearchIcon className="size-3.5" />}
+            label={t('sidebar.search')}
+            collapsed={rail}
+            shortcut={capOf(command('app.palette'))}
+            aria-keyshortcuts={ariaOf(command('app.palette'))}
+            onClick={() => usePalette.getState().setOpen(true)}
+            badge={<Kbd aria-hidden="true">{capOf(command('app.palette'))}</Kbd>}
+          />
+          <NavItem
+            size="small"
+            data-nav="profiles"
+            icon={<NavBrowsersIcon className="size-3.5" />}
+            label={rail && ready && running > 0 ? countWords : t('sidebar.allProfiles')}
+            collapsed={rail}
+            shortcut={capOf(command('nav.profiles'))}
+            aria-keyshortcuts={ariaOf(command('nav.profiles'))}
+            active={
+              section === 'profiles' && folderId === null && !viewId && !customViewId
+            }
+            badge={
+              ready ? (
+                <>
+                  <Tooltip content={countWords}>
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-auto flex"
+                      data-running-of={running > 0 ? '' : undefined}
+                    >
+                      {running > 0 && (
+                        <span className="flex transition-opacity duration-(--motion-base) ease-out starting:opacity-0">
+                          <span
+                            data-running
+                            data-slot={'0'.repeat(String(total).length)}
+                            className="grid justify-items-end before:invisible before:content-[attr(data-slot)] before:[grid-area:1/1] *:[grid-area:1/1]"
+                          >
+                            <CountRoll value={running} />
+                          </span>
+                          /
+                        </span>
+                      )}
+                      <span data-total className="flex">
+                        <CountRoll value={total} />
+                      </span>
+                    </span>
+                  </Tooltip>
+                  <span className="sr-only">{countWords}</span>
+                </>
+              ) : undefined
+            }
+            onClick={() => onFolder(null)}
+            {...allDrop}
+          />
+          {item(
+            'proxies',
+            t('sidebar.navProxies'),
+            <NavProxiesIcon className="size-3.5" />,
           )}
+          {providerId === 'shardbrowser' &&
+            item(
+              'fingerprints',
+              t('sidebar.navFingerprints'),
+              <NavFingerprintsIcon className="size-3.5" />,
+            )}
+          {showShardLibraries &&
+            item(
+              'extensions',
+              extRailBadge
+                ? extensionUpdateCount === 1
+                  ? t('sidebar.extensionsRailOne', { n: extensionUpdateCount })
+                  : t('sidebar.extensionsRailMany', { n: extensionUpdateCount })
+                : t('sidebar.navExtensions'),
+              extRailBadge ? (
+                <span className="relative flex">
+                  <NavExtensionsIcon className="size-3.5" />
+                  <Badge
+                    data-update-count
+                    aria-hidden="true"
+                    color="warning"
+                    size="small"
+                    shape="pill"
+                    className="absolute -top-2 left-2 min-w-[14px] px-[3px]! leading-none"
+                  >
+                    {extensionUpdateCount}
+                  </Badge>
+                </span>
+              ) : (
+                <NavExtensionsIcon className="size-3.5" />
+              ),
+              extensionUpdateCount > 0 ? (
+                <Badge data-update-count color="warning" size="small">
+                  {extensionUpdateCount}
+                </Badge>
+              ) : undefined,
+              extensionUpdateCount > 0
+                ? extensionUpdateCount === 1
+                  ? t('sidebar.extensionUpdatesOne', { n: extensionUpdateCount })
+                  : t('sidebar.extensionUpdatesMany', { n: extensionUpdateCount })
+                : undefined,
+            )}
+          {showShardLibraries &&
+            item(
+              'bookmarks',
+              t('sidebar.navBookmarks'),
+              <NavBookmarksIcon className="size-3.5" />,
+            )}
+          {item(
+            'automation',
+            t('sidebar.navProjects'),
+            <NavAutomationIcon className="size-3.5" />,
+          )}
+          <NavItem
+            size="small"
+            data-nav="plugins"
+            icon={<NavShopIcon className="size-3.5" />}
+            label={t('sidebar.navPlugins')}
+            collapsed={rail}
+            active={section === 'plugins' && !activePluginId}
+            onClick={() => onSection('plugins')}
+          />
+        </div>
+        <ScrollArea>
+          {plugins.length > 0 &&
+            (native ? (
+              <SidebarGroup id="plugins" label={t('sidebar.groupPlugins')} compact={rail}>
+                {plugins.map((plugin) => (
+                  <PluginItem
+                    key={plugin.id}
+                    plugin={plugin}
+                    rail={rail}
+                    active={section === 'plugins' && activePluginId === plugin.id}
+                    onClick={() => onPlugin?.(plugin.id)}
+                  />
+                ))}
+              </SidebarGroup>
+            ) : (
+              <PreviewGroup
+                title={t('sidebar.groupPlugins')}
+                open={previewPluginsOpen}
+                onToggle={() => setPreviewPluginsOpen(!previewPluginsOpen)}
+                rail={rail}
+              >
+                {plugins.map((plugin) => (
+                  <PluginItem
+                    key={plugin.id}
+                    plugin={plugin}
+                    rail={rail}
+                    active={section === 'plugins' && activePluginId === plugin.id}
+                    onClick={() => onPlugin?.(plugin.id)}
+                  />
+                ))}
+              </PreviewGroup>
+            ))}
           {native && <PinnedGroup compact={rail} />}
           <div data-tour="views-folders" className="flex flex-col gap-3">
-            <Group
-              title="文件夹"
-              open={foldersOpen}
-              onToggle={() => setFoldersOpen(!foldersOpen)}
-              rail={rail}
-              action={
-                <IconButton
-                  label="新建文件夹"
-                  size="3xsmall"
-                  icon={<FolderAddIconApp className="size-3.5" />}
-                  onClick={onNewFolder}
-                />
-              }
-            >
-              {folders.map((folder) => {
-                const look = folderLooks[folder.name]
-                const Glyph =
-                  native && look
-                    ? (FOLDER_ICON_GLYPHS[look.icon] ?? FolderIcon)
-                    : FolderIcon
-                return (
-                  <NavItem
+            {native ? (
+              <SidebarGroup
+                id="folders"
+                label={t('sidebar.groupFolders')}
+                compact={rail}
+                action={
+                  <IconButton
+                    label={t('sidebar.newFolder')}
+                    size="3xsmall"
+                    className={rowButtonHoverClass}
+                    disabled={!connectionId}
+                    data-new-folder=""
+                    icon={<FolderAddIconApp className="size-3.5" />}
+                    onClick={onNewFolder}
+                  />
+                }
+              >
+                {shownFolders.map((folder) => (
+                  <FolderRowItem
                     key={folder.id}
-                    size="small"
-                    icon={
-                      <Glyph
-                        className="size-3.5"
-                        style={
-                          native && look?.color
-                            ? { color: labelColor(look.color) }
-                            : undefined
-                        }
-                      />
-                    }
-                    label={folder.name}
-                    collapsed={rail}
+                    folder={folder}
+                    native
+                    rail={rail}
                     active={currentFolder === folder.id}
-                    badge={count(
-                      profiles.filter((profile) => profile.folderId === folder.id).length,
-                    )}
-                    onClick={() => onFolder(folder.id)}
-                    onContextMenu={
-                      native
-                        ? (event) =>
-                            folderMenu.open(
-                              event,
-                              [
-                                {
-                                  label: '编辑 Folder',
-                                  onSelect: () =>
-                                    useProfileUi.getState().setFolderDialog({
-                                      mode: 'edit',
-                                      name: folder.name,
-                                    }),
-                                },
-                                {
-                                  label: '删除 Folder',
-                                  danger: true,
-                                  onSelect: () => {
-                                    void useProfile.getState().deleteFolder(folder.name)
-                                  },
-                                },
-                              ],
-                              { heading: folder.name },
-                            )
-                        : undefined
+                    countValue={ready ? (folderCounts.get(folder.id) ?? 0) : undefined}
+                    onOpen={() => onFolder(folder.id)}
+                    onContextMenu={(event) =>
+                      folderMenu.open(
+                        event,
+                        menuItemsFor('rowMenu', 'folders', { ids: [folder.name] }),
+                        { heading: folder.name },
+                      )
                     }
                   />
-                )
-              })}
-              {rail && (
-                <NavItem
-                  size="small"
-                  icon={<FolderAddIconApp className="size-3.5" />}
-                  label="新建文件夹"
-                  collapsed
-                  onClick={onNewFolder}
-                />
-              )}
-            </Group>
-            <Group
-              title="视图"
-              open={viewsOpen}
-              onToggle={() => setViewsOpen(!viewsOpen)}
-              rail={rail}
-            >
-              {views.map((view) => (
-                <NavItem
-                  key={view.id}
-                  size="small"
-                  icon={view.icon}
-                  label={view.name}
-                  collapsed={rail}
-                  active={section === 'profiles' && viewId === view.id}
-                  badge={count(view.count)}
-                  onClick={() => onView(view.id)}
-                />
-              ))}
-              {customViews.map((view) => (
-                <NavItem
-                  key={view.id}
-                  size="small"
-                  icon={<NavBookmarksIcon className="size-3.5" />}
-                  label={view.name}
-                  collapsed={rail}
-                  active={section === 'profiles' && customViewId === view.id}
-                  onClick={() => onCustomView(view.id)}
-                />
-              ))}
-            </Group>
+                ))}
+                {(foldersExpanded ? folders.length > FOLDER_CAP : hiddenFolders > 0) && (
+                  <NavItem
+                    size="small"
+                    {...(foldersExpanded
+                      ? { 'data-show-less': '' }
+                      : { 'data-show-more': '' })}
+                    aria-expanded={foldersExpanded}
+                    icon={<MoreIcon className="size-3.5" />}
+                    label={
+                      foldersExpanded
+                        ? t('sidebar.showLess')
+                        : t('sidebar.showMore', { n: hiddenFolders })
+                    }
+                    collapsed={rail}
+                    onClick={() => setFoldersExpanded(!foldersExpanded)}
+                  />
+                )}
+                {rail && (
+                  <NavItem
+                    size="small"
+                    icon={<FolderAddIconApp className="size-3.5" />}
+                    label={t('sidebar.newFolder')}
+                    collapsed
+                    aria-disabled={!connectionId ? true : undefined}
+                    onClick={onNewFolder}
+                  />
+                )}
+              </SidebarGroup>
+            ) : (
+              <PreviewGroup
+                title={t('sidebar.groupFolders')}
+                open={previewFoldersOpen}
+                onToggle={() => setPreviewFoldersOpen(!previewFoldersOpen)}
+                rail={rail}
+                action={
+                  <IconButton
+                    label={t('sidebar.newFolder')}
+                    size="3xsmall"
+                    className={rowButtonHoverClass}
+                    icon={<FolderAddIconApp className="size-3.5" />}
+                    onClick={onNewFolder}
+                  />
+                }
+              >
+                {folders.map((folder) => (
+                  <FolderRowItem
+                    key={folder.id}
+                    folder={folder}
+                    native={false}
+                    rail={rail}
+                    active={currentFolder === folder.id}
+                    countValue={folderCounts.get(folder.id) ?? 0}
+                    onOpen={() => onFolder(folder.id)}
+                  />
+                ))}
+                {rail && (
+                  <NavItem
+                    size="small"
+                    icon={<FolderAddIconApp className="size-3.5" />}
+                    label={t('sidebar.newFolder')}
+                    collapsed
+                    onClick={onNewFolder}
+                  />
+                )}
+              </PreviewGroup>
+            )}
+            {native ? (
+              <NativeViewsGroup
+                rail={rail}
+                section={section}
+                viewId={viewId}
+                customViewId={customViewId}
+                onSection={onSection}
+                onView={onView}
+                onCustomView={onCustomView}
+              />
+            ) : (
+              <PreviewGroup
+                title={t('sidebar.groupViews')}
+                open={previewViewsOpen}
+                onToggle={() => setPreviewViewsOpen(!previewViewsOpen)}
+                rail={rail}
+              >
+                {previewViews.map((view) => (
+                  <NavItem
+                    key={view.id}
+                    size="small"
+                    icon={view.icon}
+                    label={view.name}
+                    collapsed={rail}
+                    active={section === 'profiles' && viewId === view.id}
+                    badge={count(view.count)}
+                    onClick={() => onView(view.id)}
+                  />
+                ))}
+                {customViews.map((view) => (
+                  <NavItem
+                    key={view.id}
+                    size="small"
+                    icon={<NavBookmarksIcon className="size-3.5" />}
+                    label={view.name}
+                    collapsed={rail}
+                    active={section === 'profiles' && customViewId === view.id}
+                    onClick={() => onCustomView(view.id)}
+                  />
+                ))}
+              </PreviewGroup>
+            )}
           </div>
         </ScrollArea>
       </nav>
       <div data-sidebar-footer className="flex shrink-0 flex-col gap-0.5 p-2">
-        <div className="relative">
-          <NavItem
-            size="small"
-            icon={<span className="text-[11px] font-semibold">{current.initial}</span>}
-            label={current.name}
-            collapsed={rail}
-            badge={<UnfoldMoreIcon className="size-3.5 text-icon-soft-400" />}
-            aria-haspopup="menu"
-            aria-expanded={workspaceOpen}
-            onClick={() => setWorkspaceOpen(!workspaceOpen)}
-          />
-          {workspaceOpen && (
-            <div
-              role="menu"
-              aria-label="切换 Workspace"
-              className={cn(
-                'absolute bottom-full z-30 mb-1 w-[232px] rounded-panel border border-stroke-soft-200 bg-bg-white-0 p-1 shadow-(--shadow-float)',
-                rail ? 'left-[48px]' : 'left-0',
-              )}
-            >
-              {native
-                ? workspaces?.map((entry) => (
-                    <NavItem
-                      size="small"
-                      role="menuitemradio"
-                      aria-checked={entry.id === connectionId}
-                      key={entry.id}
-                      onClick={() => {
-                        onConnection?.(entry.id)
-                        setWorkspaceOpen(false)
-                      }}
-                      icon={
-                        <span className="text-[11px] font-semibold">{entry.initial}</span>
-                      }
-                      label={entry.name}
-                      active={entry.id === connectionId}
-                    />
-                  ))
-                : providers.map((provider) => (
-                    <NavItem
-                      size="small"
-                      role="menuitemradio"
-                      aria-checked={provider.id === providerId}
-                      key={provider.id}
-                      onClick={() => {
-                        onProvider(provider.id)
-                        setWorkspaceOpen(false)
-                      }}
-                      icon={
-                        <span className="text-[11px] font-semibold">
-                          {provider.initial}
-                        </span>
-                      }
-                      label={provider.name}
-                      active={provider.id === providerId}
-                    />
-                  ))}
-              {native && (
-                <NavItem
-                  size="small"
-                  role="menuitem"
-                  label="浏览器接入设置"
-                  icon={<NavSettingsIcon className="size-3.5" />}
-                  onClick={() => {
-                    onSection('settings')
-                    setWorkspaceOpen(false)
-                  }}
-                />
-              )}
-            </div>
-          )}
-        </div>
-        {item('trash', '回收站', <NavTrashIcon className="size-3.5" />)}
-        {item('settings', '设置', <NavSettingsIcon className="size-3.5" />)}
+        <NavItem
+          size="small"
+          data-nav="workspace"
+          icon={<span className="text-micro font-semibold">{current.initial}</span>}
+          label={current.name}
+          collapsed={rail}
+          badge={
+            <UnfoldMoreIcon aria-hidden="true" className="size-3.5 text-icon-soft-400" />
+          }
+          aria-haspopup="menu"
+          aria-description={t('sidebar.switchWorkspace')}
+          onClick={(e) =>
+            workspaceMenu.openFrom(e.currentTarget, workspaceItems, {
+              heading: t('sidebar.switchWorkspace'),
+            })
+          }
+        />
+        {item('trash', t('sidebar.navTrash'), <NavTrashIcon className="size-3.5" />)}
+        {item(
+          'settings',
+          t('sidebar.navSettings'),
+          <NavSettingsIcon className="size-3.5" />,
+        )}
         {!rail && (
           <>
             <div
@@ -604,32 +1086,37 @@ export function PreviewSidebar({
               className="mx-2 my-1.5 border-t border-stroke-soft-200"
             />
             {updatePhase === 'checking' || updatePhase === 'downloading' ? (
-              <div className="flex h-9 min-w-0 items-center justify-center">
+              <div className="flex h-[36px] min-w-0 items-center justify-center">
                 <span
                   role="status"
                   aria-label={
                     updatePhase === 'checking'
-                      ? '正在检查应用更新'
-                      : `正在下载 Raccoon ${updateVersion ?? ''}，${updateProgress === null ? '进度未知' : `${Math.round(updateProgress * 100)}%`}，${formatDownloadRate(updateSpeed)}`
+                      ? t('sidebar.updateCheckingLabel')
+                      : t('sidebar.updateDownloadingLabel', {
+                          v: updateVersion ?? '',
+                          detail: `${updateProgress === null ? '' : `${Math.round(updateProgress * 100)}%, `}${formatDownloadRate(updateSpeed)}`,
+                        })
                   }
-                  className="flex h-8 max-w-full items-center gap-1.5 rounded-full border border-primary-base/20 bg-primary-tint px-2.5 text-ui text-primary-text"
+                  className="flex h-[32px] max-w-full items-center gap-1.5 rounded-full border border-primary-base/20 bg-primary-tint px-2.5 text-ui text-primary-text"
                 >
                   <UploadIcon className="size-3.5 shrink-0" />
                   <span className="min-w-0 truncate whitespace-nowrap">
                     {updatePhase === 'checking'
-                      ? '正在检查更新'
-                      : `正在下载… ${updateProgress === null ? '' : `${Math.round(updateProgress * 100)}% · `}${formatDownloadRate(updateSpeed)}`}
+                      ? t('sidebar.updateChecking')
+                      : t('sidebar.updateDownloading', {
+                          detail: `${updateProgress === null ? '' : `${Math.round(updateProgress * 100)}% / `}${formatDownloadRate(updateSpeed)}`,
+                        })}
                   </span>
                 </span>
               </div>
             ) : (
-              <div className="flex h-8 min-w-0 items-center justify-between gap-1.5 px-2 text-secondary text-text-sub-600">
+              <div className="flex h-[32px] min-w-0 items-center justify-between gap-1.5 px-2 text-secondary text-text-sub-600">
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className="size-[7px] shrink-0 rounded-full bg-success-base" />
                   <span className="truncate">{APP_NAME}</span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
-                  <Tooltip content="连续点击 6 次打开实验室" side="top">
+                  <Tooltip content={t('sidebar.labUnlockTip')} side="top">
                     <span
                       className="tabular-nums text-text-soft-400"
                       data-version
@@ -646,14 +1133,16 @@ export function PreviewSidebar({
                       size="3xsmall"
                       mode="lighter"
                       variant="neutral"
-                      aria-label={`Raccoon ${updateVersion ?? ''} 已下载，点击安装更新`}
+                      aria-label={t('sidebar.updateReadyLabel', {
+                        v: updateVersion ?? '',
+                      })}
                       className="rounded-full border border-primary-base/20 !bg-primary-tint !text-ui !text-primary-text"
                       isLoading={updatePhase === 'installing'}
                       onClick={() => void upgrade()}
                     >
                       {updatePhase === 'installing'
-                        ? '正在安装…'
-                        : `安装 v${updateVersion ?? '更新'}`}
+                        ? t('sidebar.updateInstalling')
+                        : t('sidebar.updateInstallVersion', { v: updateVersion ?? '' })}
                     </Button>
                   )}
                 </span>
@@ -663,6 +1152,7 @@ export function PreviewSidebar({
         )}
       </div>
       {folderMenu.node}
+      {workspaceMenu.node}
     </aside>
   )
 }

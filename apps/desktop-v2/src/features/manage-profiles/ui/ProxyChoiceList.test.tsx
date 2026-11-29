@@ -6,8 +6,15 @@ import { proxyPoolApi } from '../../../raccoon/plugins/proxy-pool/api'
 import { proxySiteApi } from '../../../raccoon/plugins/proxy-pool/providers'
 import type { ProxyRow } from '../../../raccoon/plugins/proxy-pool/model'
 import type { PluginView } from '../../../raccoon/plugins/types'
-import { poolProxyChoice } from '../../../raccoon/profile-proxy'
+import {
+  poolDefaultChoice,
+  poolProxyChoice,
+  poolProxyEndpoint,
+  profileProxyBinding,
+  profileProxyChoice,
+} from '../../../raccoon/profile-proxy'
 import { ProxyChoiceList, usePoolProxyLabel } from './ProxyChoiceList'
+import { loadLang, useLang } from '../../../shared/i18n'
 
 vi.mock('../../../raccoon/store', () => ({ useWorkspace: () => ({}) }))
 vi.mock('../../../raccoon/runtime', () => ({ isNativeRaccoon: () => true }))
@@ -55,6 +62,7 @@ const endpoint: ProxyRow = {
   enabled: true,
   udp: false,
   hasPassword: true,
+  password: 'fixture-pass',
   checkStatus: 'ok',
   checkedScheme: 'socks5',
   checkedAt: null,
@@ -67,6 +75,15 @@ const endpoint: ProxyRow = {
   geo: null,
   reputation: {
     status: 'ok',
+    source: 'proxycheck.io',
+    confidence: 90,
+    tor: false,
+    compromised: false,
+    scraper: false,
+    residential: null,
+    broadcast: null,
+    checkedAt: null,
+    cached: false,
     risk: 12,
     proxy: null,
     vpn: null,
@@ -81,9 +98,11 @@ const endpoint: ProxyRow = {
 let container: HTMLDivElement
 let root: Root
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.resetAllMocks()
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  await loadLang('zh')
+  useLang.getState().setLang('zh')
   usePluginCatalog.setState({ plugins: [plugin] })
   container = document.createElement('div')
   document.body.append(container)
@@ -143,7 +162,7 @@ it('keeps native entries at the top level and loads the pool only after drilling
   })
   await click('button', '代理池')
   expect(proxyPoolApi.list).toHaveBeenCalledTimes(2)
-  expect(container.textContent).toContain('欧洲组 · Decodo')
+  expect(container.textContent).toContain('欧洲组 / Decodo')
   expect(container.textContent).toContain('128 ms')
   expect(container.textContent).toContain('风险 12/100')
   await click('[role="option"]', '伦敦节点')
@@ -178,16 +197,51 @@ it('retries the pool independently of the native choices', async () => {
 })
 
 it('keeps the original binding label when the endpoint or plugin is unavailable', async () => {
-  function BoundProxy() {
-    return <span>{usePoolProxyLabel(poolProxyChoice(109))}</span>
+  function BoundProxy({ choice }: { choice: string }) {
+    return <span>{usePoolProxyLabel(choice)}</span>
   }
   vi.mocked(proxyPoolApi.get).mockRejectedValue(new Error('missing'))
-  await act(async () => root.render(<BoundProxy />))
+  await act(async () => root.render(<BoundProxy choice={poolProxyChoice(109)} />))
   expect(container.textContent).toBe('代理池 / #109（端点不可用）')
+  await act(async () => root.render(<BoundProxy choice={poolDefaultChoice} />))
+  expect(container.textContent).toBe('代理池 / 默认分配')
   await act(async () =>
     usePluginCatalog.setState({ plugins: [{ ...plugin, enabled: false }] }),
   )
+  expect(container.textContent).toBe('代理池 / 默认分配（插件不可用）')
+  await act(async () => root.render(<BoundProxy choice={poolProxyChoice(109)} />))
   expect(container.textContent).toBe('代理池 / #109（插件不可用）')
+})
+
+it('encodes plugin:studio.proxy-pool choices while still reading legacy nul-prefixed endpoints', () => {
+  expect(poolProxyChoice(42)).toBe('plugin:studio.proxy-pool:42')
+  expect(poolDefaultChoice).toBe('plugin:studio.proxy-pool:default')
+  expect(poolProxyEndpoint('plugin:studio.proxy-pool:42')).toBe(42)
+  expect(poolProxyEndpoint('\u0000proxy-pool:42')).toBe(42)
+  expect(poolProxyEndpoint(poolDefaultChoice)).toBeNull()
+  expect(profileProxyBinding(poolDefaultChoice)).toEqual({
+    proxyMode: 'plugin',
+    proxyId: null,
+    proxy: null,
+    proxyPlugin: 'studio.proxy-pool',
+    proxyEndpoint: null,
+  })
+  expect(
+    profileProxyChoice({
+      id: 'profile-1',
+      proxyMode: 'plugin',
+      proxyPlugin: 'studio.proxy-pool',
+      proxyEndpoint: null,
+    } as never),
+  ).toBe(poolDefaultChoice)
+  expect(
+    profileProxyChoice({
+      id: 'profile-1',
+      proxyMode: 'provider',
+      proxyPlugin: null,
+      proxyEndpoint: null,
+    } as never),
+  ).toBeNull()
 })
 
 it('does not show the submenu for an unsupported browser connection', async () => {
@@ -261,7 +315,7 @@ it('identifies Decodo manual-subscription endpoints in the Profile proxy picker'
       id: subscriptionId,
       accountId: '23d4283e-3867-445e-b54e-ba78240ab051',
       providerId: 'decodo',
-      name: 'Decodo ISP · Office',
+      name: 'Decodo ISP / Office',
       productType: 'isp',
       source: 'manual',
       expiresAt: '2026-12-22T00:00:00.000Z',
@@ -294,5 +348,5 @@ it('identifies Decodo manual-subscription endpoints in the Profile proxy picker'
     ),
   )
   await click('button', '代理池')
-  await vi.waitFor(() => expect(container.textContent).toContain('Decodo ISP · Office'))
+  await vi.waitFor(() => expect(container.textContent).toContain('Decodo ISP / Office'))
 })

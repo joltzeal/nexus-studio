@@ -1,14 +1,23 @@
 import { WindowSettingsSchema } from '@nexus/contracts/browser'
 import type { ProfileForm, ProfileMeta } from '../entities/profile/model/types'
 import { fromStored } from '../entities/profile/model/form'
+import { pickedPlatformVersion } from '../entities/profile/lib/phone'
 import { useProfile } from '../entities/profile/lib/useProfile'
+import { useProfileUi } from '../entities/profile/lib/useProfileUi'
+import { t } from '../shared/i18n'
 import { clip } from '../shared/lib/clipboard'
 import { confirmModal } from '../shared/lib/confirm'
 import { toast } from '../shared/model/toast'
 import { nativeProfileSetPin } from './profile-cookies-api'
 import { nativeApi } from './api'
 import { nativeFingerprintApi, shardConnectionId } from './fingerprint-api'
+import { useTags } from '../entities/tag'
 import { loadNativeProfileForm, saveNativeFormFields } from './profile-form-adapter'
+import {
+  normalizeProfileColor,
+  readProfileColor,
+  readProfileTagIds,
+} from './profile-metadata'
 import { workspace } from './store'
 
 function profile(id: string) {
@@ -27,20 +36,60 @@ async function configFor(id: string): Promise<Record<string, unknown>> {
   return value as Record<string, unknown>
 }
 
+function nextCloneName(sourceName: string): string {
+  const names = new Set(workspace.state.profiles.map((row) => row.name))
+  const chars = Array.from(sourceName)
+  const first = t('raccoon.copyDialog.copyNamePlaceholder', {
+    name: chars.slice(0, 30).join(''),
+  })
+  let candidate = Array.from(first).slice(0, 40).join('')
+  let suffix = 1
+  while (names.has(candidate)) {
+    suffix += 1
+    const base = t('raccoon.copyDialog.copyNamePlaceholder', {
+      name: chars.slice(0, 25).join(''),
+    })
+    candidate = Array.from(`${base} ${suffix}`).slice(0, 40).join('')
+  }
+  return candidate
+}
+
+function announceCloned(createdId: string) {
+  useProfile.setState((state) => ({
+    arrived: { ...state.arrived, [createdId]: Date.now() },
+  }))
+  toast.ok(t('raccoon.profileActions.clonedToast'), {
+    action: {
+      label: t('toast.showInList'),
+      run: () => {
+        const ui = useProfileUi.getState()
+        void ui.showInList(createdId).then((ok) => {
+          if (ok) ui.openPeek(createdId)
+        })
+      },
+    },
+  })
+}
+
 export async function cloneNativeProfile(id: string) {
   const source = profile(id)
-  if (source.state !== 'stopped') throw new Error('请先停止 Profile')
-  if (source.providerId === 'cloakbrowser' || source.providerId === 'bitbrowser') {
-    const names = new Set(workspace.state.profiles.map((row) => row.name))
-    let suffix = 1
-    const base = Array.from(source.name)
-    let name = `${base.slice(0, 32).join('')} 副本`
-    while (names.has(name)) name = `${base.slice(0, 28).join('')} 副本 ${++suffix}`
-    await workspace.create({
+  if (
+    source.state !== 'stopped' &&
+    !(source.providerId === 'shardbrowser' && source.state === 'running')
+  )
+    throw new Error(t('raccoon.commandPolicy.stopProfileFirst'))
+  const sourceColor = readProfileColor(source)
+  const sourceTagIds = readProfileTagIds(source, useTags.getState().byProfile) ?? []
+  if (source.providerId !== 'shardbrowser') {
+    const name = nextCloneName(source.name)
+    const created = await workspace.create({
       operationId: crypto.randomUUID(),
       connectionId: source.connectionId,
       name,
-      settings: { ...source.settings, fingerprintSeed: null },
+      color: sourceColor,
+      pinned: false,
+      tagIds: sourceTagIds,
+      settings: { ...source.settings, fingerprintSeed: null, shardbrowser: null },
       kernelVersion: source.kernelVersion,
       groupId: source.groupId,
       proxyId: source.proxyId,
@@ -49,7 +98,7 @@ export async function cloneNativeProfile(id: string) {
       proxyPlugin: source.proxyPlugin,
       proxyEndpoint: source.proxyEndpoint,
     })
-    toast.saved('Profile 已克隆')
+    announceCloned(created.id)
     return
   }
   const config = await configFor(id)
@@ -59,11 +108,7 @@ export async function cloneNativeProfile(id: string) {
     pinned: false,
     rev: 0,
   }
-  const names = new Set(workspace.state.profiles.map((row) => row.name))
-  let suffix = 1
-  const base = Array.from(source.name)
-  let name = `${base.slice(0, 32).join('')} 副本`
-  while (names.has(name)) name = `${base.slice(0, 28).join('')} 副本 ${++suffix}`
+  const name = nextCloneName(source.name)
   config.name = name
   const form = fromStored(config)
   if (form.gpu_preset_id) {
@@ -91,10 +136,13 @@ export async function cloneNativeProfile(id: string) {
     fingerprintSeed: null,
     shardbrowser: config,
   })
-  await workspace.create({
+  const created = await workspace.create({
     operationId: crypto.randomUUID(),
     connectionId: source.connectionId,
     name,
+    color: sourceColor,
+    pinned: false,
+    tagIds: sourceTagIds,
     settings,
     kernelVersion: source.kernelVersion,
     groupId: source.groupId,
@@ -104,17 +152,10 @@ export async function cloneNativeProfile(id: string) {
     proxyPlugin: source.proxyPlugin,
     proxyEndpoint: source.proxyEndpoint,
   })
-  toast.saved('Profile 已克隆')
+  announceCloned(created.id)
 }
 
 export async function pinNativeProfile(given: ProfileMeta) {
-  const current = workspace.state.connections.find(
-    (row) => row.id === workspace.state.connectionId,
-  )
-  if (current?.providerId === 'cloakbrowser' || current?.providerId === 'bitbrowser') {
-    toast.ok('当前浏览器暂不保存置顶')
-    return
-  }
   await nativeProfileSetPin(given.id, !given.pinned)
   await workspace.refresh()
 }
@@ -136,7 +177,11 @@ export async function exportNativeProfiles(ids: string[]) {
     }),
   )
   await clip.write(JSON.stringify(configs, null, 2))
-  toast.ok(`已复制 ${configs.length} 个 Profile 配置`)
+  toast.ok(
+    configs.length === 1
+      ? t('raccoon.profileActions.copiedConfigsOne')
+      : t('raccoon.profileActions.copiedConfigsMany', { n: configs.length }),
+  )
 }
 
 export async function importNativeProfiles() {
@@ -148,8 +193,15 @@ export async function importNativeProfiles() {
     throw new Error('每次导入 1 至 100 个 Profile')
   const connectionId = shardConnectionId()
   await workspace.loadKernels()
-  const kernelVersion = workspace.state.kernels?.installed[0]?.version
-  if (!kernelVersion) throw new Error('请先安装 ShardBrowser 内核')
+  let kernelVersion = workspace.state.kernels?.installed[0]?.version
+  if (!kernelVersion) {
+    toast.ok(t('raccoon.profileActions.preparingEngineForImport'))
+    const prepared = await nativeApi.call('shardbrowser_kernel_ensure', {
+      version: null,
+    })
+    if (typeof prepared !== 'string') throw new Error('内核准备回执无效')
+    kernelVersion = prepared
+  }
   for (const value of configs) {
     if (
       !value ||
@@ -190,6 +242,9 @@ export async function importNativeProfiles() {
       operationId: crypto.randomUUID(),
       connectionId,
       name,
+      color: normalizeProfileColor(form.color),
+      pinned: false,
+      tagIds: [],
       settings,
       kernelVersion,
       groupId: null,
@@ -200,15 +255,19 @@ export async function importNativeProfiles() {
       proxyEndpoint: null,
     })
   }
-  toast.saved(`已导入 ${configs.length} 个 Profile`)
+  toast.saved(
+    configs.length === 1
+      ? t('raccoon.profileActions.importedOne')
+      : t('raccoon.profileActions.importedMany', { n: configs.length }),
+  )
 }
 
 export async function regenerateNativeProfiles(ids: string[]) {
   if (
     !(await confirmModal({
-      title: '重新生成指纹',
-      message: '将为选中的已停止 Profile 选择其他指纹模板并保存。',
-      confirmLabel: '重新生成',
+      title: t('useProfile.regenerateConfirm'),
+      message: t('raccoon.profileActions.regenerateMessage'),
+      confirmLabel: t('commands.regenerate'),
     }))
   )
     return 0
@@ -218,7 +277,12 @@ export async function regenerateNativeProfiles(ids: string[]) {
   let changed = 0
   for (const id of ids) {
     try {
-      if (profile(id).state !== 'stopped') throw new Error('请先停止 Profile')
+      const target = profile(id)
+      if (
+        target.state !== 'stopped' &&
+        !(target.providerId === 'shardbrowser' && target.state === 'running')
+      )
+        throw new Error(t('raccoon.commandPolicy.stopProfileFirst'))
       const form = await loadNativeProfileForm(id)
       const current = entries.find((row) => row.id === form.gpu_preset_id)
       const sameOs = entries.filter(
@@ -240,14 +304,26 @@ export async function regenerateNativeProfiles(ids: string[]) {
         hardware_concurrency:
           picks.hardware_concurrency ?? templateForm.hardware_concurrency,
         device_memory: picks.device_memory ?? templateForm.device_memory,
-        platform_version: picks.platform_version ?? templateForm.platform_version,
+        platform_version: pickedPlatformVersion(
+          picks.platform_version,
+          selected.payload as {
+            navigator?: Record<string, unknown>
+            client_hints?: Record<string, unknown>
+          },
+        ),
       }
       await saveNativeFormFields(replacement)
       changed++
     } catch (error) {
-      toast.fail({ title: '重新生成指纹失败', detail: error })
+      toast.fail({ title: t('raccoon.profileActions.regenerateFailed'), detail: error })
     }
   }
-  if (changed) toast.saved(`已更新 ${changed} 个 Profile 指纹`)
+  if (changed) {
+    toast.saved(
+      changed === 1
+        ? t('raccoon.profileActions.regeneratedOne')
+        : t('raccoon.profileActions.regeneratedMany', { n: changed }),
+    )
+  }
   return changed
 }

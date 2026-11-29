@@ -46,7 +46,12 @@ export async function nativeProfileFocus(profileId: string): Promise<void> {
 }
 
 export async function nativeProfileSetPin(id: string, pinned: boolean): Promise<boolean> {
-  const value = await nativeApi.call("browser_window_set_pin", { connectionId: context(id), id, pinned });
+  const connectionId = workspace.state.connectionId;
+  const profile = workspace.state.profiles.find((row) => row.id === id);
+  if (!connectionId || !profile || profile.connectionId !== connectionId) {
+    throw new Error("Profile 不属于当前 Workspace");
+  }
+  const value = await nativeApi.call("browser_window_set_pin", { connectionId, id, pinned });
   if (typeof value !== "boolean" || value !== pinned) throw new Error("Profile 置顶返回格式无效");
   return value;
 }

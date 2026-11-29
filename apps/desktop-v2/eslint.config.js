@@ -2,10 +2,15 @@
 // native title= tooltips are banned in src/ so UI code uses kit components,
 // and the frozen old UI's kit alias stays out of the live app.
 // See docs/ui-redesign/spec.md.
+import { createRequire } from "node:module";
 import { defineConfig } from "eslint/config";
-import tseslint from "typescript-eslint";
 import reactHooks from "eslint-plugin-react-hooks";
 import allowlist from "./eslint.allowlist.json" with { type: "json" };
+
+const require = createRequire(import.meta.url);
+const tsParser = createRequire(require.resolve("typescript-eslint/package.json"))(
+  "@typescript-eslint/parser",
+);
 
 const RAW_CONTROLS = ["button", "input", "select", "textarea"].map((tag) => ({
   selector: `JSXOpeningElement[name.name="${tag}"]`,
@@ -44,7 +49,7 @@ export default defineConfig(
   },
   {
     files: ["src/**/*.{ts,tsx}"],
-    languageOptions: { parser: tseslint.parser },
+    languageOptions: { parser: tsParser },
     // Registered only so existing `eslint-disable … react-hooks/…` comments
     // resolve; none of its rules are switched on yet.
     plugins: { "react-hooks": reactHooks },

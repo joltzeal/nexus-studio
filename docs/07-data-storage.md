@@ -96,17 +96,18 @@ React、Node 适配器和插件不直接打开主程序业务库。
 `WindowRecord` 只接受 `schema_version: 2`，记录顶层与 `binding` 使用 snake_case；
 嵌套 `settings` 沿用当前 camelCase 序列化，例如 `fingerprintSeed`、`startUrl`：
 
-| 字段                                         | 含义与约束                                                               |
-| -------------------------------------------- | ------------------------------------------------------------------------ |
-| `id`、`name`                                 | Raccoon UUID 与窗口名称；插件关联使用该 UUID                             |
-| `binding`                                    | `BrowserBinding { provider_id, connection_id, profile_id }`              |
-| `binary_path`、`kernel_version`              | 可空；内置窗口保存本机二进制路径与完整包版本，外部窗口不据此使用内置内核 |
-| `proxy_mode`                                 | `direct` / `manual` / `plugin` / `provider`，受 Provider 能力约束        |
-| `proxy`、`proxy_plugin`、`proxy_endpoint`    | 手动地址、插件 ID、可空整数端点 ID；必须与代理模式一致                   |
-| `settings`                                   | 平台、备注、出口匹配、语言、时区、尺寸、起始地址与可空指纹种子           |
-| `origin`                                     | `created` 或 `attached`，区分创建和接管                                  |
-| `provider_config`                            | Provider 专有 JSON；内置 Chrome 显示版本可放在 `displayVersion`          |
-| `created_at`、`last_opened_at`、`sort_order` | 创建时间、可空最近打开时间与稳定排序值                                   |
+| 字段                                         | 含义与约束                                                                     |
+| -------------------------------------------- | ------------------------------------------------------------------------------ |
+| `id`、`name`                                 | Raccoon UUID 与窗口名称；插件关联使用该 UUID                                   |
+| `color`、`pinned`、`tag_ids`                 | 顶层一等公民元数据：颜色、置顶标志与当前连接标签 ID 列表（兼容读取旧 `_meta`） |
+| `binding`                                    | `BrowserBinding { provider_id, connection_id, profile_id }`                    |
+| `binary_path`、`kernel_version`              | 可空；内置窗口保存本机二进制路径与完整包版本，外部窗口不据此使用内置内核       |
+| `proxy_mode`                                 | `direct` / `manual` / `plugin` / `provider`，受 Provider 能力约束              |
+| `proxy`、`proxy_plugin`、`proxy_endpoint`    | 手动地址、插件 ID、可空整数端点 ID；必须与代理模式一致                         |
+| `settings`                                   | 平台、备注、出口匹配、语言、时区、尺寸、起始地址与可空指纹种子                 |
+| `origin`                                     | `created` 或 `attached`，区分创建和接管                                        |
+| `provider_config`                            | Provider 专有 JSON；内置 Chrome 显示版本可放在 `displayVersion`                |
+| `created_at`、`last_opened_at`、`sort_order` | 创建时间、可空最近打开时间与稳定排序值                                         |
 
 业务窗口 ID 与厂商环境 ID 分离。Provider、连接、环境绑定以及内置内核、指纹种子
 不能在普通编辑时修改。完整内核包修订号直接保存在 `kernel_version`，
@@ -189,8 +190,12 @@ SQLite 或 localStorage 实际写入成功后才能提示保存成功；失败�
 导入通过目录备份、SQLite 事务、持久日志和插件收据补偿协调，
 不能将文件复制与多进程写入描述为断电原子事务。
 
-本机 SQLite 未加密。激活码、连接 API Key、应用代理及手动代理中实际保存的凭据
-受本机文件权限保护，不等于系统凭据库。
+本机 SQLite 主库本身未做整库加密。激活码、连接 API Key、应用代理及手动代理中实际保存的凭据
+受本机文件权限保护，不等于系统凭据库。ShardBrowser Profile 若显式设置独立密码（`profile_vault`），
+其指纹、代理绑定、扩展、备注和起始地址密封于 `profile_secrets`（PBKDF2-HMAC-SHA256 + AES-256-GCM），
+浏览器目录密封于 `protected/<id>.data`；`profile_records` 仅保留列表与标签所需的最小元数据，
+并由 `profile_secret_refs` 维护全局代理与扩展的删除引用保护。数据目录可通过应用数据目录下的
+`data-root.json` 指针迁移至其他磁盘，迁移时先停写后台宿主、保留包内相对符号链接、再执行一致性快照并重基址受管内核路径。
 插件密码和 API Key 按各模块实现保存在插件私有明文文件中，例如 `secrets.json`。
 Unix 数据库权限限制为当前用户，Windows 仍依赖应用数据目录 ACL；
 不能把这些边界描述为 Keychain 或加密密钥保管已完成。

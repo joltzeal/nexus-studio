@@ -1,5 +1,19 @@
 # AI 生图插件 `studio.ai-image`
 
+## 2026-11-24 创建与编辑弹窗
+
+- 创建任务和测试生图弹窗改为约 1080px 的双栏布局，按“模型与输出、参考图片、
+  提示词与场景、图片增强”分组。窄窗口自动单栏，正文仍由同一 Dialog 壳层滚动。
+- 相机模板在创建弹窗中只保留启用开关、当前相机摘要和“配置模板”；完整 EXIF
+  字段移入独立嵌套弹窗，模板修改仍写回本次表单和同一 localStorage 偏好。
+- 参考图片使用带拖放能力的虚线选择区，只接受 JPEG/PNG/WebP。本地图片立即用
+  对象 URL 预览；Vinted 来源使用监控插件返回的同一份受控字节生成预览后上传；
+  共享货源等远程来源在插件完成受控下载后显示插件文件回显，WebView 不直接抓取
+  远程预览。
+- 生图与识图模型仍以插件返回的最近接受组合为准；插件未返回组合时，前端使用
+  独立 localStorage 记录的上次可用组合补齐。失效组合不会被其他配置静默替换。
+- 弹窗底部仅保留提交动作，不再重复主页面已有的“模型配置”入口。
+
 ## 2026-11-19 desktop-v2 页面
 
 0.2 页面源码已迁入 `apps/desktop-v2/src/pages/plugins/ai-image/`，领域逻辑和严格
@@ -38,7 +52,7 @@ ShardX UI Kit、应用主题和原生 `plugin_call`，不依赖 0.1 页面或其
 此能力需要包含 `product.catalog` 的新主程序及商品插件，尚未发布；
 完整规则见[商品管理插件](43-products-plugin.md)。
 
-本文说明 `plugins/ai-image` 与 `apps/desktop/src/features/ai-image` 的当前实现。
+本文说明本地插件 `plugins/ai-image` 与 `0.2` 桌面前端 `apps/desktop-v2/src/pages/plugins/ai-image/`（及领域适配层 `apps/desktop-v2/src/raccoon/plugins/ai-image/`）的当前实现；旧版 `0.1` 页面目录 `apps/desktop/src/features/ai-image` 已随 `apps/desktop/src` 退役。
 宿主边界见[插件对接规范](14-plugin-integration-guide.md)与[插件宿主](17-plugin-host.md)。
 当前工作区在已发布的上传格式校验、Vinted 原图本机 JPEG 转换及商品资料预填基础上，
 将模型配置收敛为识图、生图两项。当前本地插件清单版本为 `1.6.5`，最低主程序版本 `0.1.38`；
@@ -119,7 +133,7 @@ manifest 保持 `apiVersion: 1`、`studio.ai-image`，
 
 ## 商品来源、图库选图与历史
 
-前端共享类型从 `apps/desktop/src/lib/page-handoff.ts` 导出，也由 AI 页面类型模块转出：
+在 `0.2` 前端中，来源与跨页 handoff 类型定义于 `apps/desktop-v2/src/raccoon/plugins/ai-image/source.ts`（以及 `source-history.ts`、`types.ts`；旧版 `0.1` 的 `apps/desktop/src/lib/page-handoff.ts` 已退役）：
 
 ```ts
 interface GenerationSource {
@@ -189,9 +203,10 @@ Vinted 商品使用该模式，提交与关闭后继续停留在商品表格。�
 不兼容时阻止提交，不能删除来源后再次请求。若提交响应意外丢失来源，则提示任务已提交、
 先检查记录、不要重复生成，不假报关联成功。
 
-父页面直接使用以下导出，不需要管理 AI 插件状态或模型提供方：
+在 `0.2` 前端中，来源关联历史与详情复用 `apps/desktop-v2/src/pages/plugins/ai-image/`（`GenerateDialog.tsx`、`RecordDetail.tsx`、`HistoryFilters.tsx`）与 `apps/desktop-v2/src/raccoon/plugins/ai-image/source-history.ts`（以下 `@/features/ai-image/source-image-history-dialog` 示例保留为已退役 `0.1` 历史接口记录）：
 
 ```tsx
+// 0.1 已退役历史调用形式（0.2 已迁入 apps/desktop-v2/src/pages/plugins/ai-image/）
 import { SourceImageHistoryDialog } from '@/features/ai-image/source-image-history-dialog'
 import type { GenerationSource } from '@/lib/page-handoff'
 
@@ -199,15 +214,14 @@ import type { GenerationSource } from '@/lib/page-handoff'
 ;<SourceImageHistoryDialog source={source} onClose={closeHistory} />
 ```
 
-历史弹窗检查实际宿主目录，区分非桌面、未安装、已禁用、启动/重试中与运行状态；
+历史视图检查实际宿主目录，区分非桌面、未安装、已禁用、启动/重试中与运行状态；
 仅读取已安装、已启用且运行中的 AI 插件。提供分页、空状态、读取错误与重试，
 可见记录的生成或成片识图正在执行时轮询，完成后停止记录轮询。
-选择记录复用 `RecordDetailDialog` 并载入当前模型提供方。切换来源或分页时丢弃旧请求回调，
+选择记录复用 `RecordDetail` 并载入当前模型提供方。切换来源或分页时丢弃旧请求回调，
 删除最后一页记录后回到有效页码。
 
-当 `source.pluginId === 'studio.vinted-monitor'` 时，参考图必须通过父页面导出的
-`loadVintedImage(itemId, url, signal)`（`@/features/vinted-monitor/api`）下载，
-下载后的字节在本机通过 `prepareReference` 解码并转为 JPEG，
+当 `source.pluginId === 'studio.vinted-monitor'` 时，参考图必须通过监控插件前端适配层 `apps/desktop-v2/src/raccoon/plugins/vinted-monitor/image-transfer.ts`（及 `api.ts`；`0.1` 历史路径为 `@/features/vinted-monitor/api`）下载，
+下载后的字节在本机通过 `apps/desktop-v2/src/raccoon/plugins/ai-image/prepare-reference.ts`（及 `reference-transfer.ts`）解码并转为 JPEG，
 再由 `uploadImage` 分块写入 AI 插件私有 `images/` 目录。
 WebP、PNG、JPEG 统一为真实 JPEG 字节与 `.jpg` 文件，最长边不超过 1536 像素，
 保持宽高比，不放大小图；透明区域合成白底，并应用原图方向。

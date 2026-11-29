@@ -2,6 +2,7 @@ import type { DependencyList, EffectCallback, ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Button, LabeledSelect } from './controls'
 import { Checkbox, Input } from '@proxyshard/shardx-ui-kit'
+import { PluginBulkBar } from '../PluginControls'
 
 import {
   components,
@@ -10,7 +11,13 @@ import {
   KernelHookHarness,
   text,
 } from './test-support'
-import { listAgentTargets, type AgentTarget } from './api'
+import {
+  checkAgentPreflight,
+  createAgentBatch,
+  listAgentTargets,
+  type AgentTarget,
+} from './api'
+import { confirmModal } from '../../../shared/lib/confirm'
 import {
   addDraftProducts,
   assignDraftProducts,
@@ -19,7 +26,7 @@ import {
   type AgentDraft,
 } from './assignment'
 import { BatchComposer } from './batch-composer'
-import { product, target } from './test-data'
+import { batch, now, product, target } from './test-data'
 
 const state = vi.hoisted(() => ({ hooks: null as KernelHookHarness | null }))
 vi.mock('react', async (original) => {
@@ -34,7 +41,12 @@ vi.mock('react', async (original) => {
 })
 vi.mock('./api', async (original) => ({
   ...(await original<typeof import('./api')>()),
+  checkAgentPreflight: vi.fn(),
+  createAgentBatch: vi.fn(),
   listAgentTargets: vi.fn(),
+}))
+vi.mock('../../../shared/lib/confirm', () => ({
+  confirmModal: vi.fn(),
 }))
 
 function windowTarget(
@@ -90,9 +102,9 @@ describe('execution window account status filters', () => {
   const button = (label: string) =>
     components(render(), Button).find(
       (node) => node.props['aria-label'] === label || text(node.props.children) === label,
-    )!
+    )
   const click = (label: string) =>
-    button(label).props.onClick?.({} as React.MouseEvent<HTMLButtonElement>)
+    button(label)!.props.onClick?.({} as React.MouseEvent<HTMLButtonElement>)
   const visibleWindows = () =>
     components(render(), Checkbox)
       .filter((node) => node.props['aria-label']?.startsWith('选择Profile '))
@@ -137,7 +149,7 @@ describe('execution window account status filters', () => {
     },
   )
 
-  it('filters the full list before pagination and resets the page when status or search changes', async () => {
+  it('shows the full filtered list without pagination controls across status and search changes', async () => {
     vi.mocked(listAgentTargets).mockResolvedValue(
       Array.from({ length: 45 }, (_, index) =>
         windowTarget(
@@ -147,25 +159,23 @@ describe('execution window account status filters', () => {
       ),
     )
     await settle()
-    click('下一页执行Profile')
-    expect(visibleWindows()[0]).toBe('Window 20')
+    expect(visibleWindows()).toHaveLength(45)
+    expect(button('上一页执行Profile')).toBeUndefined()
+    expect(button('下一页执行Profile')).toBeUndefined()
     select('执行Profile账号状态筛选', 'blocked')
-    expect(visibleWindows()).toHaveLength(20)
+    expect(visibleWindows()).toHaveLength(22)
     expect(visibleWindows()[0]).toBe('Window 01')
-    expect(text(render())).toContain('共 22 个 · 1 / 2')
-    click('下一页执行Profile')
-    expect(visibleWindows()).toEqual(['Window 41', 'Window 43'])
+    expect(visibleWindows()[21]).toBe('Window 43')
+    expect(text(render())).toContain('共 22 个匹配 Profile')
     search('window 4')
     expect(visibleWindows()).toEqual(['Window 41', 'Window 43'])
-    expect(text(render())).toContain('共 2 个 · 1 / 1')
+    expect(text(render())).toContain('共 2 个匹配 Profile')
     search('no match')
     expect(text(render())).toContain('没有匹配Profile')
-    expect(text(render())).toContain('共 0 个 · 1 / 1')
-    expect(button('上一页执行Profile').props.disabled).toBe(true)
-    expect(button('下一页执行Profile').props.disabled).toBe(true)
+    expect(text(render())).toContain('共 0 个匹配 Profile')
   })
 
-  it('preserves assignments, messages and selections across combined filters and page bulk selection', async () => {
+  it('preserves assignments, messages, bulk bar state and selections across combined filters', async () => {
     const rows = Array.from({ length: 25 }, (_, index) =>
       windowTarget(`Window ${index}`, index === 1 ? 'blocked' : 'active'),
     )
@@ -180,25 +190,26 @@ describe('execution window account status filters', () => {
     }
     await settle()
     select('执行Profile账号状态筛选', 'active')
-    click('选择本页可用Profile')
-    expect(draft.windowIds).toHaveLength(21)
+    click('选择可用Profile')
+    expect(draft.windowIds).toHaveLength(24)
     expect(draft.windowIds).not.toContain('Window 1')
     expect(draft.windowIds).toContain('Window 24')
-    click('下一页执行Profile')
-    expect(visibleWindows()).toEqual(['Window 21', 'Window 22', 'Window 23', 'Window 24'])
-    click('选择本页可用Profile')
-    expect(draft.windowIds).toHaveLength(24)
     const selectedIds = [...draft.windowIds]
     select('执行Profile账号状态筛选', 'blocked')
     expect(visibleWindows()).toEqual(['Window 1'])
-    expect(button('选择本页可用Profile').props.disabled).toBe(true)
+    expect(button('选择可用Profile')!.props.disabled).toBe(true)
     select('执行Profile筛选', 'selected')
     expect(visibleWindows()).toEqual([])
     select('执行Profile账号状态筛选', 'active')
-    expect(visibleWindows()).toHaveLength(20)
+    expect(visibleWindows()).toHaveLength(24)
     search('Window 24')
     expect(visibleWindows()).toEqual(['Window 24'])
-    select('每页执行Profile数', '50')
+
+    components(render(), Checkbox)
+      .find((node) => node.props['aria-label'] === `勾选 ${product.name}`)!
+      .props.onCheckedChange?.(true)
+    expect(components(render(), PluginBulkBar)[0]?.props.count).toBe(1)
+
     expect(draft.windowIds).toEqual(selectedIds)
     expect(draft.assignments).toEqual({ [product.id]: 'Window 24' })
     expect(draft.messages).toEqual({
@@ -226,9 +237,9 @@ describe('execution window account status filters', () => {
     components(render(), Checkbox)
       .find((node) => node.props['aria-label'] === `勾选 ${product.name}`)!
       .props.onCheckedChange?.(true)
-    expect(button('分配到 Blocked').props.disabled).toBe(true)
-    expect(button('选择本页可用Profile').props.disabled).toBe(true)
-    expect(button('检查并创建批次').props.disabled).toBe(true)
+    expect(button('分配到 Blocked')!.props.disabled).toBe(true)
+    expect(button('选择可用Profile')!.props.disabled).toBe(true)
+    expect(button('检查并创建批次')!.props.disabled).toBe(true)
     expect(
       components(render(), Checkbox).find(
         (node) => node.props['aria-label'] === '选择Profile Other blocked',
@@ -246,6 +257,76 @@ describe('execution window account status filters', () => {
     expect(visibleWindows()).toEqual([])
     expect(draft.windowIds).toEqual(['Blocked'])
     expect(draft.assignments).toEqual({ [product.id]: 'Blocked' })
+  })
+
+  it('prompts for direct-launch confirmation only when the provider is shardbrowser', async () => {
+    vi.mocked(checkAgentPreflight).mockResolvedValue({
+      ready: true,
+      checkedAt: now,
+      checks: [],
+    })
+    vi.mocked(createAgentBatch).mockResolvedValue(batch)
+    vi.mocked(confirmModal).mockResolvedValue(true)
+
+    for (const provider of ['bitbrowser', 'cloakbrowser', 'adspower', 'aliasmode']) {
+      vi.clearAllMocks()
+      vi.mocked(checkAgentPreflight).mockResolvedValue({
+        ready: true,
+        checkedAt: now,
+        checks: [],
+      })
+      vi.mocked(createAgentBatch).mockResolvedValue(batch)
+      vi.mocked(confirmModal).mockResolvedValue(true)
+      const directOther = windowTarget(target.id, 'active', {
+        provider,
+        direct: true,
+      })
+      vi.mocked(listAgentTargets).mockResolvedValue([directOther])
+      draft = {
+        ...emptyAgentDraft(),
+        preset: 'inspect_accounts',
+        windowIds: [target.id],
+      }
+      hooks.dispose()
+      hooks = new KernelHookHarness(state)
+      await settle()
+      click('检查并创建批次')
+      await settle()
+      click('确认并创建')
+      await flushPromises()
+      expect(confirmModal).not.toHaveBeenCalled()
+      expect(createAgentBatch).toHaveBeenCalledOnce()
+      expect(vi.mocked(createAgentBatch).mock.calls[0]![0].confirmDirect).toBe(false)
+    }
+
+    vi.clearAllMocks()
+    vi.mocked(checkAgentPreflight).mockResolvedValue({
+      ready: true,
+      checkedAt: now,
+      checks: [],
+    })
+    vi.mocked(createAgentBatch).mockResolvedValue(batch)
+    vi.mocked(confirmModal).mockResolvedValue(true)
+    const directShard = windowTarget(target.id, 'active', {
+      provider: 'shardbrowser',
+      direct: true,
+    })
+    vi.mocked(listAgentTargets).mockResolvedValue([directShard])
+    draft = {
+      ...emptyAgentDraft(),
+      preset: 'inspect_accounts',
+      windowIds: [target.id],
+    }
+    hooks.dispose()
+    hooks = new KernelHookHarness(state)
+    await settle()
+    click('检查并创建批次')
+    await settle()
+    click('确认并创建')
+    await flushPromises()
+    expect(confirmModal).toHaveBeenCalledOnce()
+    expect(createAgentBatch).toHaveBeenCalledOnce()
+    expect(vi.mocked(createAgentBatch).mock.calls[0]![0].confirmDirect).toBe(true)
   })
 })
 

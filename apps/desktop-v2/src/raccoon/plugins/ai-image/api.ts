@@ -48,6 +48,7 @@ import {
   validateAgingLevel,
   type AgingLevel,
   type GenerationRecord,
+  type GenerationSummary,
   type ImageSize,
   type GenerationSource,
   type Provider,
@@ -420,6 +421,28 @@ export async function listRecords(
     if (sourceFilter !== undefined) throw sourceRequestError(error)
     throw error
   }
+}
+
+export async function listAllRecords(
+  status?: RecordStatus,
+  source?: SourceIdentity,
+  filters: RecordHistoryFilters = {},
+): Promise<{ items: GenerationSummary[]; total: number }> {
+  const size = 100
+  const first = await listRecords(0, size, status, source, filters)
+  const items = [...first.items]
+  const seen = new Set(items.map((item) => item.id))
+  const pages = Math.max(1, Math.ceil(first.total / first.pageSize))
+  for (let page = 1; page < pages; page += 1) {
+    const next = await listRecords(page, first.pageSize, status, source, filters)
+    for (const item of next.items) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id)
+        items.push(item)
+      }
+    }
+  }
+  return { items, total: Math.max(first.total, items.length) }
 }
 
 export function getRecord(id: string): Promise<{ record: GenerationRecord }> {

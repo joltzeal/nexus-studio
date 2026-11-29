@@ -2,13 +2,17 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { emailApi } from '../../../raccoon/plugins/email/api'
-import { graphReadMarks, markGraphMessages } from '../../../raccoon/plugins/email/graph-read-state'
+import {
+  graphReadMarks,
+  markGraphMessages,
+} from '../../../raccoon/plugins/email/graph-read-state'
 import { markAllMailboxRead } from '../../../raccoon/plugins/email/mark-all-read'
 import type {
   MailboxView,
   MailMessage,
   MailMessageDetail,
 } from '../../../raccoon/plugins/email/model'
+import { loadLang, useLang } from '../../../shared/i18n'
 import { MailReader } from './MailReader'
 
 vi.mock('../../../raccoon/plugins/email/api', () => ({
@@ -22,6 +26,7 @@ const mailbox: MailboxView = {
   transport: 'graph',
   clientId: 'client',
   note: '',
+  group: '',
   enabled: true,
   status: 'active',
   hasPassword: false,
@@ -69,10 +74,12 @@ const detail: MailMessageDetail = {
 let container: HTMLDivElement
 let root: Root
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.resetAllMocks()
   localStorage.clear()
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  await loadLang('zh')
+  useLang.getState().setLang('zh')
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -107,11 +114,20 @@ async function clickButton(label: string) {
   await act(async () => button!.click())
 }
 
+async function clickCheckbox(label: string) {
+  const checkbox = [
+    ...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+  ].find((item) => item.getAttribute('aria-label') === label)
+  expect(checkbox).toBeDefined()
+  await act(async () => checkbox!.click())
+}
+
 async function selectOption(label: string, option: string) {
   const field = [...document.querySelectorAll<HTMLElement>('[role="combobox"]')].find(
     (item) =>
+      item.getAttribute('aria-label') === label ||
       document.getElementById(item.getAttribute('aria-labelledby') ?? '')?.textContent ===
-      label,
+        label,
   )
   expect(field).toBeDefined()
   await act(async () => field!.click())
@@ -125,7 +141,7 @@ async function selectOption(label: string, option: string) {
 it('renders themed HTML elements in the reader and removes active content', async () => {
   vi.mocked(emailApi.getMessage).mockResolvedValue({
     ...detail,
-    html: `${detail.html}<p style="background: url(https://tracker.test); border: 1px solid #abc; padding: 10px 20px">样式边界</p><style>blocked</style><script>blocked</script><img src="https://tracker.test"><iframe src="https://tracker.test"></iframe>`,
+    html: `${detail.html}<p style="border: 1px solid #abc; padding: 10px 20px">样式边界</p><p style="position: fixed; background: url(https://tracker.test); padding: 8px">远程背景</p><style>blocked</style><script>blocked</script><img src="https://tracker.test"><iframe src="https://tracker.test"></iframe>`,
   })
   await renderReader()
   await clickButton(message.subject)
@@ -138,9 +154,11 @@ it('renders themed HTML elements in the reader and removes active content', asyn
   expect(body?.querySelector('table td')?.textContent).toBe('表格内容')
   expect(body?.textContent).toContain('链接文字')
   expect(body?.textContent).not.toContain('blocked')
-  expect(body?.querySelector('p')?.getAttribute('style')).toBe('color: red;')
+  expect(body?.querySelector('p')?.style.color).toBe('red')
   expect(body?.querySelectorAll('p')[1]?.style.padding).toBe('10px 20px')
-  expect(body?.querySelectorAll('p')[1]?.style.background).toBe('')
+  expect(body?.querySelectorAll('p')[2]?.style.position).toBe('')
+  expect(body?.querySelectorAll('p')[2]?.style.background).toBe('')
+  expect(body?.querySelectorAll('p')[2]?.style.padding).toBe('8px')
   expect(
     body?.querySelector('a, iframe, img, script, style, [onclick], [href], [src]'),
   ).toBeNull()
@@ -156,12 +174,31 @@ it('marks messages based on their effective Graph state without writing to Outlo
   markGraphMessages(mailbox, 'inbox', [locallyRead], true)
   markGraphMessages(mailbox, 'inbox', [locallyUnread], false)
   vi.mocked(emailApi.listMessages)
-    .mockResolvedValueOnce({ items: [locallyRead], total: 3, unread: 2, nextCursor: 'next' })
-    .mockResolvedValueOnce({ items: [locallyUnread, message], total: 3, unread: 2, nextCursor: null })
+    .mockResolvedValueOnce({
+      items: [locallyRead],
+      total: 3,
+      unread: 2,
+      nextCursor: 'next',
+    })
+    .mockResolvedValueOnce({
+      items: [locallyUnread, message],
+      total: 3,
+      unread: 2,
+      nextCursor: null,
+    })
     .mockResolvedValueOnce({ items: [], total: 0, unread: 0, nextCursor: null })
 
-  await expect(markAllMailboxRead(mailbox, emailApi, () => true)).resolves.toEqual({ updated: 2, failed: 0, incomplete: [] })
-  expect(graphReadMarks(mailbox, 'inbox')).toEqual(new Map([[locallyRead.id, true], [message.id, true]]))
+  await expect(markAllMailboxRead(mailbox, emailApi, () => true)).resolves.toEqual({
+    updated: 2,
+    failed: 0,
+    incomplete: [],
+  })
+  expect(graphReadMarks(mailbox, 'inbox')).toEqual(
+    new Map([
+      [locallyRead.id, true],
+      [message.id, true],
+    ]),
+  )
   expect(emailApi.setMessagesRead).not.toHaveBeenCalled()
 })
 
@@ -169,15 +206,24 @@ it('reports confirmed IMAP writes and incomplete pagination separately', async (
   const imap = { ...mailbox, transport: 'imap' } as const
   const failed = { ...message, id: 'second' }
   vi.mocked(emailApi.listMessages)
-    .mockResolvedValueOnce({ items: [message, failed], total: 2, unread: 2, nextCursor: 'next' })
+    .mockResolvedValueOnce({
+      items: [message, failed],
+      total: 2,
+      unread: 2,
+      nextCursor: 'next',
+    })
     .mockResolvedValueOnce({ items: [message], total: 2, unread: 2, nextCursor: 'next' })
     .mockResolvedValueOnce({ items: [], total: 0, unread: 0, nextCursor: null })
   vi.mocked(emailApi.setMessagesRead).mockResolvedValueOnce({
-    updatedIds: [message.id], failures: [{ messageId: failed.id, code: 'TIMEOUT' }], isRead: true,
+    updatedIds: [message.id],
+    failures: [{ messageId: failed.id, code: 'TIMEOUT' }],
+    isRead: true,
   })
 
   await expect(markAllMailboxRead(imap, emailApi, () => true)).resolves.toEqual({
-    updated: 1, failed: 1, incomplete: ['收件箱 · 邮箱服务返回了重复分页位置'],
+    updated: 1,
+    failed: 1,
+    incomplete: ['收件箱 / 邮箱服务返回了重复分页位置'],
   })
   expect(emailApi.setMessagesRead).toHaveBeenCalledOnce()
 })
@@ -245,10 +291,10 @@ it('keeps Graph marks on this device across reopening and never asks Graph to wr
   await act(async () => root.render(null))
   await renderReader()
   expect(document.body.textContent).toContain('未读 0')
-  await clickButton('选择')
+  await clickCheckbox(`选择邮件 ${message.subject}`)
   await clickButton('标记未读')
   expect(document.body.textContent).toContain('未读 1')
-  await clickButton('选择')
+  await clickCheckbox(`选择邮件 ${message.subject}`)
   await clickButton('标记已读')
   expect(document.body.textContent).toContain('未读 0')
   expect(emailApi.setMessagesRead).not.toHaveBeenCalled()
@@ -267,7 +313,7 @@ it('filters Graph pages using local state and isolates marks by folder', async (
     nextCursor: query.folder === 'inbox' && !query.cursor ? 'next-page' : null,
   }))
   await renderReader()
-  await clickButton('下一页')
+  await clickButton('加载更多')
   await clickButton(message.subject)
   await selectOption('已读状态', '已读')
   expect(document.body.textContent).toContain(message.subject)

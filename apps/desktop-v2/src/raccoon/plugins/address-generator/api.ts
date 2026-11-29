@@ -51,6 +51,30 @@ export function createAddressApi(call: Rpc) {
           throw invalid()
         return result
       }),
+    async listAll(query = '') {
+      const first = await this.list(query, 1)
+      const items = [...first.items]
+      const seen = new Set(items.map((item) => item.id))
+      const pages = Math.max(1, Math.ceil(first.total / first.pageSize))
+      for (let page = 2; page <= pages; page += 1) {
+        const next = await this.list(query, page)
+        if (
+          next.total !== first.total ||
+          next.storageDurable !== first.storageDurable
+        )
+          throw new Error('已保存地址在读取期间发生变化，请刷新重试')
+        for (const item of next.items) {
+          if (seen.has(item.id)) throw invalid()
+          seen.add(item.id)
+          items.push(item)
+        }
+      }
+      return {
+        items,
+        total: first.total,
+        storageDurable: first.storageDurable,
+      }
+    },
     save: (profile: Profile | SavedProfile) => {
       const input = parseProfile(profile)
       return request('address.saved.save', { profile: input }, (value) => {

@@ -1,6 +1,13 @@
-# 页面与交互边界
+# 页面与交互边界（0.1 历史页面参考）
 
-## 当前页面
+> [!NOTE]
+> **历史归档说明（0.2 已退役 `apps/desktop/src`）**：本文大部分章节记录的是 `0.1` 桌面前端（`apps/desktop/src`，基于 shadcn/ui 的“窗口管理 / 分组管理”四页面壳层）的页面路径与交互细节。
+> 在 `0.2` 中，`apps/desktop/src` 已正式退役，**`apps/desktop-v2`**（ShardX UI Kit、按 `connectionId` 隔离的 Workspace / Profile / Folder 模型、`PluginPageLayout` 与右侧 `PeekPanel`）已成为唯一桌面前端。
+>
+> - **当前 `0.2` 工作台与插件页面事实**：请查阅 [`apps/desktop-v2/README.md`](../apps/desktop-v2/README.md)、[01 · 产品范围](01-product-scope.md)、[02 · 系统架构](02-architecture.md) 与 [04 · 主题与交互](04-theme.md)。
+> - **跨版本沿用的插件后台 RPC 业务规则**：请以对应插件模块文档（如 `15`、`19`、`21`–`24`、`30`、`38`、`41`、`43`、`44`）的最新 `desktop-v2` 章节为准；下文中出现的 `src/features/*` 路径仅作 `0.1` 历史对照。
+
+## 0.1 历史页面概览
 
 固定主导航为窗口管理、分组管理、插件中心和设置；插件二级导航根据已启用目录动态显示，
 SIM8 与已有插件专用页面接入规则见[插件系统](06-plugin-system.md)。

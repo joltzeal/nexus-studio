@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Card, EmptyState, IconButton } from '@proxyshard/shardx-ui-kit'
+import {
+  Button,
+  Card,
+  Checkbox,
+  EmptyState,
+  IconButton,
+  cn,
+} from '@proxyshard/shardx-ui-kit'
 import { BuildingIcon, StarOutlineIcon } from '../../../shared/icons'
 import {
   supplyPublishedText,
@@ -75,7 +82,9 @@ export function ProductImage({
           }
         />
       ) : compact ? (
-        <span className="grid size-full place-items-center text-text-soft-400"><BuildingIcon className="size-3.5" /></span>
+        <span className="grid size-full place-items-center text-text-soft-400">
+          <BuildingIcon className="size-3.5" />
+        </span>
       ) : (
         <span className="flex size-full items-center justify-center p-3 text-center text-secondary text-text-soft-400">
           {current?.error ?? '正在加载图片…'}
@@ -91,6 +100,9 @@ export function ProductGrid({
   imagesAvailable,
   favorites,
   favoritesAvailable,
+  selectedIds,
+  currentId,
+  onToggleSelect,
   onOpen,
   onFavorite,
 }: {
@@ -99,6 +111,9 @@ export function ProductGrid({
   imagesAvailable: boolean
   favorites: ReadonlySet<string>
   favoritesAvailable: boolean
+  selectedIds?: ReadonlySet<string>
+  currentId?: string | null
+  onToggleSelect?: (product: SupplyProduct, checked: boolean) => void
   onOpen: (product: SupplyProduct) => void
   onFavorite: (product: SupplyProduct) => void
 }) {
@@ -107,13 +122,35 @@ export function ProductGrid({
     <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
       {products.map((product) => {
         const title = product.title.trim() || '未命名商品'
+        const isCurrent = currentId === product.id
+        const isSelected = selectedIds?.has(product.id) ?? false
         return (
           <Card
             key={product.id}
+            data-row-id={product.id}
+            aria-current={isCurrent || undefined}
             variant="surface"
             padding="none"
-            className="overflow-hidden"
+            className={cn(
+              'relative overflow-hidden transition-hover',
+              (isCurrent || isSelected) && 'bg-bg-active',
+            )}
           >
+            {onToggleSelect && (
+              <div
+                className="absolute top-2 left-2 z-(--layer-raised) rounded-control bg-bg-raised/90 p-1 shadow-(--shadow-xs)"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <Checkbox
+                  aria-label={`选择 ${title}`}
+                  checked={isSelected}
+                  hitArea={false}
+                  onCheckedChange={(checked) =>
+                    onToggleSelect(product, checked === true)
+                  }
+                />
+              </div>
+            )}
             <Button
               type="button"
               mode="ghost"
@@ -131,20 +168,21 @@ export function ProductGrid({
                 )}
               </span>
               <span className="flex flex-col gap-1 px-3 py-2">
-                <strong className="line-clamp-2 text-body text-text-strong-950">
+                <strong className="line-clamp-2 text-ui font-medium text-text-strong-950">
                   {title}
                 </strong>
-                <span className="text-ui text-text-sub-600">
+                <span className="text-secondary font-medium tabular-nums text-text-sub-600">
                   ¥ {product.price || '—'}
                 </span>
-                <span className="text-secondary text-text-soft-400">
-                  {product.images.length} 张图片 · {supplyPublishedText(product)}
+                <span className="text-micro text-text-soft-400">
+                  {product.images.length} 张图片 / {supplyPublishedText(product)}
                 </span>
               </span>
             </Button>
             <div className="flex items-center justify-end px-2 pb-2">
               {favoritesAvailable && (
                 <IconButton
+                  size="3xsmall"
                   label={favorites.has(product.id) ? '更新收藏' : '收藏商品'}
                   icon={<StarOutlineIcon className="size-3.5" />}
                   variant={favorites.has(product.id) ? 'primary' : 'neutral'}

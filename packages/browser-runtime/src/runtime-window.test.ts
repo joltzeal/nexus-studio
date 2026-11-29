@@ -94,14 +94,28 @@ describe('version 2 built-in runtime window', () => {
     expect(parseRuntimeWindow(record)).toEqual(record)
   })
 
+  it('accepts optional operator extraLaunchArgs while rejecting control bytes', () => {
+    const record = runtimeWindow()
+    record.settings.extraLaunchArgs =
+      '--disable-http2\n--enable-blink-features=FakeShadowRoot'
+    expect(parseRuntimeWindow(record)).toEqual(record)
+
+    const bad = runtimeWindow()
+    bad.settings.extraLaunchArgs = '--disable-http2\x00'
+    expect(() => parseRuntimeWindow(bad)).toThrow('PROFILE_RECORD_INVALID')
+  })
+
   it.each([
     ['unknown platform', { platform: 'android' }],
     ['out-of-range screen', { screenWidth: 799 }],
     ['unknown override field', { brand: 'Acme' }],
   ])('rejects a malformed CloakBrowser override: %s', (_label, cloakbrowser) => {
     const record = runtimeWindow()
-    record.settings.cloakbrowser = cloakbrowser
-    expect(() => parseRuntimeWindow(record)).toThrow('PROFILE_RECORD_INVALID')
+    const malformed: unknown = {
+      ...record,
+      settings: { ...record.settings, cloakbrowser },
+    }
+    expect(() => parseRuntimeWindow(malformed)).toThrow('PROFILE_RECORD_INVALID')
   })
 
   it('accepts an unresolved plugin proxy for offline snapshots without resolving or rewriting it', () => {

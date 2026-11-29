@@ -311,13 +311,13 @@ export function LabelExtractor() {
           add(event.dataTransfer.files)
         }}
       >
-        <UploadIcon className="size-5 shrink-0 text-text-soft-400" />
+        <UploadIcon className="size-[20px] shrink-0 text-text-soft-400" />
         <div className="min-w-0 flex-1">
           <p className="m-0 text-body text-text-strong-950">
             拖入 PDF 面单，自动提取为 A6
           </p>
           <p className="m-0 mt-1 text-help text-text-soft-400">
-            支持多选 · 每个文件不超过 10 MiB
+            支持多选 / 每个文件不超过 10 MiB
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -376,14 +376,14 @@ export function LabelExtractor() {
                 key={item.id}
                 className="flex items-start gap-3 rounded-control px-3 py-3 hover:bg-bg-hover"
               >
-                <DocsIcon className="mt-0.5 size-4 shrink-0 text-text-soft-400" />
+                <DocsIcon className="mt-0.5 size-[16px] shrink-0 text-text-soft-400" />
                 <div className="min-w-0 flex-1">
                   <p className="m-0 truncate text-body text-text-strong-950">
                     {item.file.name}
                   </p>
                   {item.result && (
                     <p className="m-0 mt-1 text-help text-text-soft-400 tabular-nums">
-                      A6 · {item.result.job.pageCount} 页 ·{' '}
+                      A6 / {item.result.job.pageCount} 页 /{' '}
                       {(item.result.bytes.length / 1024).toFixed(1)} KiB
                     </p>
                   )}

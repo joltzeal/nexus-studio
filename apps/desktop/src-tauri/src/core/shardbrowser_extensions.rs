@@ -946,7 +946,7 @@ fn read_live(library: &Path, id: &str, stored: StoredExtension) -> BrowserResult
     })
 }
 
-fn list_internal(
+pub(crate) fn list_internal(
     service: &WindowService,
     connection_id: &str,
 ) -> BrowserResult<Vec<ExtensionEntry>> {
@@ -1104,7 +1104,7 @@ fn unzip_archive(archive: &[u8], destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn install_from_path(
+pub(crate) fn install_from_path(
     service: &WindowService,
     connection_id: &str,
     source: &Path,
@@ -2396,7 +2396,7 @@ fn update_view(
     Ok(output)
 }
 
-fn updates_internal(
+pub(crate) fn updates_internal(
     service: &WindowService,
     connection_id: &str,
 ) -> BrowserResult<Vec<ExtensionUpdate>> {
@@ -2418,7 +2418,7 @@ fn updates_internal(
         .collect()
 }
 
-async fn check_updates_internal(
+pub(crate) async fn check_updates_internal(
     service: Arc<WindowService>,
     connection_id: String,
 ) -> BrowserResult<(Vec<ExtensionUpdate>, UpdateNews)> {
@@ -2539,7 +2539,11 @@ fn remove_profile_references(
     Ok(())
 }
 
-fn delete_internal(service: &WindowService, connection_id: &str, id: &str) -> BrowserResult<()> {
+pub(crate) fn delete_internal(
+    service: &WindowService,
+    connection_id: &str,
+    id: &str,
+) -> BrowserResult<()> {
     if !valid_id(id) {
         return Err(invalid("扩展标识无效"));
     }
@@ -2563,6 +2567,32 @@ fn delete_internal(service: &WindowService, connection_id: &str, id: &str) -> Br
         let db_path = service.store.database_path();
         let mut db = open_database(&db_path).map_err(storage)?;
         stored_extension(&db, connection_id, id)?;
+        let sealed_holders: Vec<String> = {
+            let mut stmt = db
+                .prepare(
+                    "SELECT COALESCE(json_extract(profile.record_json,'$.name'), profile.id)
+                     FROM profile_secret_refs AS secret_ref
+                     JOIN profile_records AS profile ON profile.id=secret_ref.profile_id
+                     WHERE secret_ref.kind='extension'
+                       AND secret_ref.ref_id=?1
+                       AND profile.connection_id=?2
+                     ORDER BY 1",
+                )
+                .map_err(storage)?;
+            let rows = stmt
+                .query_map(params![id, connection_id], |row| row.get::<_, String>(0))
+                .map_err(storage)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(storage)?
+        };
+        if !sealed_holders.is_empty() {
+            return Err(BrowserError::new(
+                "profile_busy",
+                format!(
+                    "扩展仍被已设置密码的 Profile 引用：{}。请先解除密码或解锁编辑移除后再删除",
+                    sealed_holders.join("、")
+                ),
+            ));
+        }
         let live = library.join(id);
         let metadata = fs::symlink_metadata(&live).map_err(storage)?;
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
@@ -2592,7 +2622,7 @@ fn delete_internal(service: &WindowService, connection_id: &str, id: &str) -> Br
     })
 }
 
-async fn import_url_internal(
+pub(crate) async fn import_url_internal(
     app: AppHandle,
     service: Arc<WindowService>,
     connection_id: String,
@@ -3105,7 +3135,7 @@ fn apply_staged_update(
     })
 }
 
-async fn update_internal(
+pub(crate) async fn update_internal(
     app: AppHandle,
     service: Arc<WindowService>,
     connection_id: String,

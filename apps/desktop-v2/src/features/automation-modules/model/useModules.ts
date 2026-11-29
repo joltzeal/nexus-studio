@@ -26,9 +26,9 @@ export function useModules() {
   const reload = useCallback(() => {
     const scope = captureScope();
     automationModules().then((value) => { if (scope.current()) setModules(value); })
-      .catch((error) => { if (scope.current()) toast.fail({ title: "读取自动化模块失败", detail: error }); })
+      .catch((error) => { if (scope.current()) toast.fail({ title: t("raccoon.automation.loadModulesFailed"), detail: error }); })
       .finally(() => { if (scope.current()) setLoaded(true); });
-  }, [captureScope]);
+  }, [captureScope, t]);
   useEffect(() => { reload(); }, [reload]);
 
   const add = async () => {

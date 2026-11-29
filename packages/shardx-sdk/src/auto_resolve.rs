@@ -173,6 +173,14 @@ fn host_locale() -> String {
 /// or `None` when both proxy + direct probes failed and the host fallback was
 /// used (or there was nothing to resolve).
 pub async fn resolve_auto_fields(cfg: &mut Value, proxy: Option<&ParsedProxy>) -> Option<GeoInfo> {
+    resolve_auto_fields_with(cfg, proxy, None).await
+}
+
+pub async fn resolve_auto_fields_with(
+    cfg: &mut Value,
+    proxy: Option<&ParsedProxy>,
+    geo_provider: Option<&str>,
+) -> Option<GeoInfo> {
     let want_tz = cfg.get("timezone").and_then(|v| v.as_str()) == Some("auto");
     let want_lang = cfg
         .get("navigator")
@@ -188,12 +196,15 @@ pub async fn resolve_auto_fields(cfg: &mut Value, proxy: Option<&ParsedProxy>) -
         return None;
     }
 
+    let chosen = geo_provider
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("ip-api.com");
     let mut geo: Option<GeoInfo> = None;
     if let Some(p) = proxy {
-        geo = geo_check_via(Some(p), "ip-api.com").await.ok();
+        geo = geo_check_via(Some(p), chosen).await.ok();
     }
     if geo.is_none() && proxy.is_none() {
-        geo = geo_check_via(None, "ip-api.com").await.ok();
+        geo = geo_check_via(None, chosen).await.ok();
     }
 
     let (resolved_tz, resolved_locale, lat, lng) = match &geo {

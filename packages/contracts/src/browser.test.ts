@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   BrowserConnectionSchema,
   BrowserErrorSchema,
+  BrowserPluginProxyUsageSchema,
+  BrowserProfileTemplateSettingsSchema,
   BrowserWindowSchema,
+  CopyPlanSchema,
   CreateBrowserWindowInputSchema,
   MoveBrowserWindowsGroupInputSchema,
+  PrepareCopyProfileInputSchema,
   RemoteProfileSchema,
   ResolveBrowserOperationInputSchema,
   UpdateBrowserWindowInputSchema,
@@ -22,10 +26,13 @@ const settings = {
   operatingSystem: 'host',
   cpuCores: null,
   startUrl: '',
+  extraLaunchArgs: '',
 }
 const window = {
   id: 'window-1',
   name: 'attached',
+  protected: false,
+  temporary: false,
   providerId: 'adspower',
   connectionId: 'ads-1',
   providerProfileId: 'remote-1',
@@ -57,6 +64,75 @@ const input = {
 }
 
 describe('browser boundary contracts', () => {
+  const copyPlan = {
+    planId: '7a9f2f18-4c78-4c4a-9f80-8d3a1a0a2d11',
+    expiresAt: 1_800_000_000,
+    source: {
+      id: 'source-profile',
+      name: 'Source profile',
+      providerId: 'cloakbrowser',
+      connectionId: 'builtin-cloakbrowser',
+      connectionName: 'CloakBrowser',
+      state: 'stopped',
+    },
+    target: {
+      connectionId: 'builtin-shardbrowser',
+      providerId: 'shardbrowser',
+      connectionName: 'ShardBrowser',
+      kernelVersion: '141.0.0.0',
+      fingerprintId: 'win-nvidia',
+      fingerprintLabel: 'Windows NVIDIA',
+      fingerprintPlatform: 'Windows',
+      fingerprintGpu: 'NVIDIA RTX 3060',
+    },
+    name: 'Source profile 副本',
+    notes: '',
+    folder: { mode: 'recreate', sourceName: 'Shop' },
+    tags: [{ id: 'tag-1', name: 'Priority', color: 'blue' }],
+    proxy: { mode: 'manual', label: '代理库 · Exit 1' },
+    includeCookies: false,
+    fields: [
+      {
+        key: 'userAgent',
+        label: 'UA / Client Hints',
+        disposition: 'regenerated',
+        detail: '由目标模板与已安装内核重新生成',
+      },
+    ],
+    deferred: [{ key: 'cookies', label: 'Cookie', reason: '接口尚未接入' }],
+    warnings: ['噪声种子将按新 Profile 重新生成。'],
+  }
+
+  it('round-trips a cross-workspace copy plan', () => {
+    expect(CopyPlanSchema.parse(copyPlan)).toEqual(copyPlan)
+    expect(
+      PrepareCopyProfileInputSchema.parse({
+        sourceId: 'source-profile',
+        targetConnectionId: 'builtin-shardbrowser',
+        options: {
+          name: null,
+          folderId: null,
+          recreateFolder: true,
+          includeCookies: false,
+          kernelVersion: '141.0.0.0',
+        },
+      }).options.recreateFolder,
+    ).toBe(true)
+  })
+
+  it('rejects an unknown or malformed copy plan field', () => {
+    expect(CopyPlanSchema.safeParse({ ...copyPlan, extra: true }).success).toBe(false)
+    expect(
+      CopyPlanSchema.safeParse({
+        ...copyPlan,
+        fields: [{ ...copyPlan.fields[0], disposition: 'copied' }],
+      }).success,
+    ).toBe(false)
+    expect(CopyPlanSchema.safeParse({ ...copyPlan, includeCookies: 'no' }).success).toBe(
+      false,
+    )
+  })
+
   it('accepts bounded CloakBrowser fingerprint overrides and rejects foreign keys', () => {
     const cloak = {
       platform: 'macos',
@@ -72,6 +148,18 @@ describe('browser boundary contracts', () => {
         settings: { ...settings, cloakbrowser: cloak },
       }).settings.cloakbrowser,
     ).toEqual(cloak)
+    expect(
+      BrowserWindowSchema.parse({
+        ...window,
+        providerId: 'shardbrowser',
+        connectionId: 'builtin-shardbrowser',
+        settings: { ...settings, shardbrowserCamera: 'obs' },
+      }).settings.shardbrowserCamera,
+    ).toBe('obs')
+    expect(
+      BrowserProfileTemplateSettingsSchema.parse({ shardbrowserCamera: 'obs' })
+        .shardbrowserCamera,
+    ).toBe('obs')
     expect(
       BrowserWindowSchema.safeParse({
         ...window,
@@ -286,5 +374,133 @@ describe('browser boundary contracts', () => {
     expect(
       BrowserErrorSchema.safeParse({ code: 'unavailable', message: 'offline' }).success,
     ).toBe(false)
+  })
+
+  it('accepts printable plugin proxy IDs in template settings and rejects control characters', () => {
+    for (const proxyId of [
+      'plugin:studio.proxy-pool:default',
+      'plugin:studio.proxy-pool:exit-node-1',
+    ]) {
+      expect(BrowserProfileTemplateSettingsSchema.parse({ proxyId }).proxyId).toBe(
+        proxyId,
+      )
+    }
+    for (const proxyId of [
+      'plugin:studio.proxy-pool:bad\n',
+      'plugin:studio.proxy-pool:\u0000',
+      'plugin:studio.proxy-pool:\u001f',
+      'plugin:studio.proxy-pool:\u007f',
+      'x'.repeat(129),
+    ]) {
+      expect(BrowserProfileTemplateSettingsSchema.safeParse({ proxyId }).success).toBe(
+        false,
+      )
+    }
+  })
+
+  it('validates optional first-class color, pinned, and tagIds across window schemas', () => {
+    const edit = {
+      id: 'window-1',
+      name: input.name,
+      proxyMode: input.proxyMode,
+      proxy: input.proxy,
+      proxyPlugin: input.proxyPlugin,
+      proxyEndpoint: input.proxyEndpoint,
+      settings: input.settings,
+      groupId: input.groupId,
+    }
+
+    for (const color of ['#abc', '#A1b2C3', null]) {
+      expect(BrowserWindowSchema.parse({ ...window, color }).color).toBe(color)
+      expect(CreateBrowserWindowInputSchema.parse({ ...input, color }).color).toBe(color)
+      expect(UpdateBrowserWindowInputSchema.parse({ ...edit, color }).color).toBe(color)
+    }
+    for (const badColor of ['', '#12', '#1234', '#12345', '#1234567', '#ggg', 'red']) {
+      expect(BrowserWindowSchema.safeParse({ ...window, color: badColor }).success).toBe(
+        false,
+      )
+      expect(
+        CreateBrowserWindowInputSchema.safeParse({ ...input, color: badColor }).success,
+      ).toBe(false)
+      expect(
+        UpdateBrowserWindowInputSchema.safeParse({ ...edit, color: badColor }).success,
+      ).toBe(false)
+    }
+
+    for (const pinned of [true, false]) {
+      expect(BrowserWindowSchema.parse({ ...window, pinned }).pinned).toBe(pinned)
+      expect(CreateBrowserWindowInputSchema.parse({ ...input, pinned }).pinned).toBe(
+        pinned,
+      )
+      expect(UpdateBrowserWindowInputSchema.parse({ ...edit, pinned }).pinned).toBe(
+        pinned,
+      )
+    }
+    expect(BrowserWindowSchema.safeParse({ ...window, pinned: 'yes' }).success).toBe(
+      false,
+    )
+
+    const validTags = ['tag-1', 'Priority_2', 'x'.repeat(128)]
+    expect(BrowserWindowSchema.parse({ ...window, tagIds: validTags }).tagIds).toEqual(
+      validTags,
+    )
+    expect(CreateBrowserWindowInputSchema.parse({ ...input, tagIds: [] }).tagIds).toEqual(
+      [],
+    )
+    expect(
+      UpdateBrowserWindowInputSchema.parse({ ...edit, tagIds: validTags }).tagIds,
+    ).toEqual(validTags)
+
+    for (const badTagIds of [
+      [''],
+      ['x'.repeat(129)],
+      ['bad\ntag'],
+      ['bad\u0000tag'],
+      ['bad\u001ftag'],
+      ['bad\u007ftag'],
+      Array.from({ length: 65 }, (_, index) => `tag-${index}`),
+    ]) {
+      expect(
+        BrowserWindowSchema.safeParse({ ...window, tagIds: badTagIds }).success,
+      ).toBe(false)
+      expect(
+        CreateBrowserWindowInputSchema.safeParse({ ...input, tagIds: badTagIds }).success,
+      ).toBe(false)
+      expect(
+        UpdateBrowserWindowInputSchema.safeParse({ ...edit, tagIds: badTagIds }).success,
+      ).toBe(false)
+    }
+  })
+
+  it('validates plugin proxy usage entries', () => {
+    const explicitEndpoint = {
+      id: 'window-1',
+      name: 'Shop 1',
+      connectionId: 'ads-1',
+      endpoint: 7,
+      followsDefault: false,
+    }
+    const defaultEndpoint = {
+      id: 'window-2',
+      name: 'Shop 2',
+      connectionId: 'ads-1',
+      endpoint: null,
+      followsDefault: true,
+    }
+    expect(BrowserPluginProxyUsageSchema.parse(explicitEndpoint)).toEqual(
+      explicitEndpoint,
+    )
+    expect(BrowserPluginProxyUsageSchema.parse(defaultEndpoint)).toEqual(defaultEndpoint)
+    for (const invalid of [
+      { ...explicitEndpoint, id: '' },
+      { ...explicitEndpoint, connectionId: '' },
+      { ...explicitEndpoint, endpoint: 0 },
+      { ...explicitEndpoint, endpoint: -1 },
+      { ...explicitEndpoint, endpoint: 1.5 },
+      { ...explicitEndpoint, followsDefault: 'false' },
+      { ...explicitEndpoint, extra: true },
+    ]) {
+      expect(BrowserPluginProxyUsageSchema.safeParse(invalid).success).toBe(false)
+    }
   })
 })

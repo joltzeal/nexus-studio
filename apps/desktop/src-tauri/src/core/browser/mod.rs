@@ -6,6 +6,10 @@ pub mod provider;
 pub mod proxy_library;
 pub mod registry;
 pub mod session_store;
+pub mod shardbrowser_icon;
+pub mod shardbrowser_obs_camera;
+pub mod sync;
+pub mod widevine;
 pub mod providers {
     pub mod adspower;
     pub mod aliasmode;

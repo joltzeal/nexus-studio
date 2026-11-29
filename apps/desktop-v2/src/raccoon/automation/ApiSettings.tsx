@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiSection } from "../../pages/settings/sections/Api";
 import { SaveBar } from "../../pages/settings/SaveBar";
+import { useT } from "../../shared/i18n";
 import { useUnsaved } from "../../shared/model/unsaved";
 import type { ApiInfo, Settings } from "../../entities/settings";
 import { nativeApi, nativeError } from "../api";
@@ -21,6 +22,7 @@ function token(value: unknown): string {
 }
 
 export function NativeAutomationApiSettings() {
+  const t = useT();
   const [saved, setSaved] = useState<Settings>({ browser_path: null, theme: "system", api_enabled: false, api_port: 40325 });
   const [draft, setDraft] = useState<Settings | null>(null);
   const [api, setApi] = useState<ApiInfo | null>(null);
@@ -68,24 +70,24 @@ export function NativeAutomationApiSettings() {
   };
   const discard = () => { if (!gate.current) { setDraft(null); setInvalidPort(false); setError(null); } };
   const dirty = !!draft && (draft.api_enabled !== saved.api_enabled || draft.api_port !== saved.api_port);
-  useUnsaved(dirty ? { id: "native-automation-api", label: "自动化 API", save, discard } : null);
+  useUnsaved(dirty ? { id: "native-automation-api", label: t("settings.apiTitle"), save, discard } : null);
   return <>
     <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
       <ApiSection s={draft ?? saved} saved={saved} setS={setDraft} api={api} setApi={setApi} apiError={error}
         retryApi={() => { void read().catch((cause) => setError(nativeError(cause).message)); }}
         actions={{ running: api ? { enabled: api.enabled, port: api.port } : null,
-          apiHelp: "保存后立即启动或停止本机服务，仅监听 127.0.0.1。应用重启后需重新启用。自动化请求需携带 connectionId 和下方访问令牌。",
-          mcpHelp: "导出 Raccoon 自动化 MCP 源码，在导出目录安装依赖后按 README 配置客户端。工具通过当前本机 API 调用工作台内的自动化项目。",
+          apiHelp: t("raccoon.automation.localApiHelp"),
+          mcpHelp: t("raccoon.automation.mcpHelp"),
           onInvalidPort: setInvalidPort,
           regenerate: async () => {
             const secret = token(await nativeApi.call("browser_automation_http_rotate_token"));
-            if (!api) throw new Error("请先读取自动化 API 状态");
+            if (!api) throw new Error(t("raccoon.automation.readStatusFirst"));
             return { ...api, token: secret };
           },
           downloadMcp: async (dir) => token(await nativeApi.call("browser_automation_mcp_download", { dir })),
         }} />
     </fieldset>
-    <SaveBar dirty={dirty} saving={saving} error={error} held={invalidPort ? "端口需在 1024–65535 之间" : null}
+    <SaveBar dirty={dirty} saving={saving} error={error} held={invalidPort ? t("raccoon.automation.portRange") : null}
       onSave={() => { void save(); }} onDiscard={discard} />
   </>;
 }

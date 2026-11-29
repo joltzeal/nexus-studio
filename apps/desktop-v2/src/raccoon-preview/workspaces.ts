@@ -32,10 +32,10 @@ function initialWorkspaces(): Record<ProviderId, WorkspaceData> {
   const data = Object.fromEntries(IDS.map((id) => [id, blank()])) as Record<ProviderId, WorkspaceData>;
   const example = seed();
   const entries: { provider: ProviderId; folder: string; name: string }[] = [
-    { provider: "adspower", folder: "Vinted US", name: "Vinted US · Studio 01" },
-    { provider: "adspower", folder: "Vinted US", name: "Vinted US · Studio 02" },
-    { provider: "adspower", folder: "Poshmark", name: "Poshmark · Archive" },
-    { provider: "bitbrowser", folder: "Vinted", name: "Vinted · Account 01" },
+    { provider: "adspower", folder: "Vinted US", name: "Vinted US / Studio 01" },
+    { provider: "adspower", folder: "Vinted US", name: "Vinted US / Studio 02" },
+    { provider: "adspower", folder: "Poshmark", name: "Poshmark / Archive" },
+    { provider: "bitbrowser", folder: "Vinted", name: "Vinted / Account 01" },
     { provider: "shardbrowser", folder: "Daily work", name: "Daily listing" },
   ];
   for (const [index, entry] of entries.entries()) {

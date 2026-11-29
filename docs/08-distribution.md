@@ -98,13 +98,14 @@ Tauri updater 使用独立签名密钥；0.2 启动后静默检查并在后台�
 不能只放在 release 覆盖配置中；本地打包也必须叠加 release 和对应平台配置，
 否则安装包可能缺少插件宿主的 Node helper 与 runtime。未提供签名私钥的本地
 打包可仅关闭更新产物生成，应用内更新仍使用相同的公钥和地址。
-安装前要求停止所有运行中的窗口。发行工作流当前用 `tauri.v2.conf.json` 与
-`tauri.release.v2.conf.json` 构建 0.2，并生成 updater 清单与签名产物。
-工作流暂只构建 macOS arm64 与 x64，Windows 矩阵在恢复 Windows 验收前不运行。
+安装前要求停止所有运行中的窗口。发行工作流当前用 `tauri.v2.conf.json` 与 `tauri.release.v2.conf.json` 构建 0.2，
+矩阵覆盖 macOS arm64、macOS x64 与 Windows x64（`x86_64-pc-windows-msvc`），并生成 updater 清单与签名产物。
 GitHub Actions 打包时使用 ThinLTO 和 16 个 Rust 代码生成单元，以减少正式编译耗时。
-两种架构各自执行原生回归、Clippy 和包内签名运行时验证，完成后才公开 Release。
-新 v2 updater 读取 GitHub Latest Release 中的 `latest.json`。完整打包成功后，发布工作流
-将版本化 0.2 Release 标记为 Latest，并把同一份清单同步到已安装的早期 0.2 客户端使用的 `raccoon-v2` 地址。
+各目标执行原生回归、Clippy 和包内运行时验证，完成后才公开 Release。
+新 v2 updater 使用独立 `raccoon-v2` 通道地址
+（`releases/download/raccoon-v2/latest.json`）、独立 `raccoon://` Deep Link scheme
+及独立 Windows 升级标识（`windows.v2.nsi`）。完整打包成功后，发布工作流公开版本化 0.2
+Release（`--latest`）并将更新清单同步至 `raccoon-v2` 通道。
 地址生成器的浏览器 Key 由仓库 Secret `VITE_GOOGLE_MAPS_API_KEY` 注入前端构建；
 Secret 未配置时构建仍可完成，但地图选点会提示未配置。
 版本化 v2 Release 与 updater 通道均位于公开 GitHub 仓库。

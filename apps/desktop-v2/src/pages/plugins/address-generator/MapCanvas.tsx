@@ -77,7 +77,7 @@ export function MapCanvas({
         let position: InstanceType<typeof maps.LatLng> | null = null
         const pin = document.createElement('div')
         pin.className =
-          'absolute size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-bg-white-0 bg-primary-base shadow-(--shadow-sm) pointer-events-none'
+          'absolute size-[16px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-bg-white-0 bg-primary-base shadow-(--shadow-sm) pointer-events-none'
         const overlay = new maps.OverlayView()
         overlay.onAdd = () => {
           overlay.getPanes()?.overlayLayer.appendChild(pin)

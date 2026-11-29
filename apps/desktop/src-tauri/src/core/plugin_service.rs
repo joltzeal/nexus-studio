@@ -8,6 +8,7 @@ use super::plugin_host::manifest::Capability;
 use super::plugin_host::process::PluginErrorPayload;
 use super::plugin_host::{HostError, MarketStatusView, PluginHost, PluginView};
 use super::runtime_paths::RuntimePaths;
+use super::window_service::{PluginProxyUsage, WindowService};
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -162,16 +163,210 @@ pub struct CallInput {
     pub expected_identity: Option<String>,
 }
 
+fn parse_endpoint_id(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| {
+            value
+                .as_str()
+                .and_then(|raw| raw.trim().parse::<i64>().ok())
+        })
+        .filter(|&id| id > 0)
+}
+
+fn extract_target_endpoint_ids(payload: &Value) -> Vec<i64> {
+    let mut ids = Vec::new();
+    let mut push = |id: i64| {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
+    for key in ["id", "endpointId"] {
+        if let Some(id) = payload.get(key).and_then(parse_endpoint_id) {
+            push(id);
+        }
+    }
+    for key in ["ids", "endpointIds"] {
+        if let Some(items) = payload.get(key).and_then(Value::as_array) {
+            for item in items {
+                if let Some(id) = parse_endpoint_id(item) {
+                    push(id);
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn proxy_in_use_error(usages: &[PluginProxyUsage]) -> PluginErrorPayload {
+    let mut distinct_profiles = Vec::new();
+    for usage in usages {
+        if !distinct_profiles.iter().any(|(id, _)| id == &usage.id) {
+            distinct_profiles.push((usage.id.clone(), usage.name.clone()));
+        }
+    }
+    PluginErrorPayload::new(
+        "PROXY_IN_USE",
+        &format!(
+            "代理池节点仍被 {} 个 Profile 绑定（如「{}」），请先修改或解绑相关 Profile 后再删除",
+            distinct_profiles.len(),
+            distinct_profiles[0].1
+        ),
+        false,
+    )
+}
+
+fn collect_picker_endpoint_ids(
+    host: &PluginHost,
+    plugin_id: &str,
+    account_id: &str,
+    subscription_id: Option<&str>,
+) -> Vec<i64> {
+    let mut ids = Vec::new();
+    let mut offset = 0usize;
+    const LIMIT: usize = 500;
+    loop {
+        let payload = serde_json::json!({
+            "accountId": account_id,
+            "subscriptionId": subscription_id,
+            "keyword": "",
+            "offset": offset,
+            "limit": LIMIT,
+        });
+        let Ok(page) = host.call(
+            plugin_id,
+            Capability::ProxyProvider,
+            "proxy.picker.list",
+            payload,
+            Duration::from_secs(10),
+        ) else {
+            break;
+        };
+        let Some(items) = page.get("items").and_then(Value::as_array) else {
+            break;
+        };
+        if items.is_empty() {
+            break;
+        }
+        for item in items {
+            if let Some(id) = item.get("id").and_then(parse_endpoint_id)
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+        offset += items.len();
+        let total = page.get("total").and_then(Value::as_u64).unwrap_or(0) as usize;
+        if offset >= total || items.len() < LIMIT {
+            break;
+        }
+    }
+    ids
+}
+
+pub(crate) fn guard_proxy_pool_delete(
+    windows: &WindowService,
+    host: Option<&PluginHost>,
+    input: &CallInput,
+) -> Result<(), PluginErrorPayload> {
+    if input.id != "studio.proxy-pool"
+        && Capability::parse(&input.capability) != Some(Capability::ProxyProvider)
+    {
+        return Ok(());
+    }
+    if matches!(
+        input.method.as_str(),
+        "proxy.delete" | "proxy.deleteMany" | "proxy.batchDelete" | "proxy.remove"
+    ) {
+        let ids = extract_target_endpoint_ids(&input.payload);
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let usages = windows
+            .plugin_proxy_usage(&input.id, Some(&ids))
+            .map_err(|error| PluginErrorPayload::new("UNAVAILABLE", &error.message, false))?;
+        if !usages.is_empty() {
+            return Err(proxy_in_use_error(&usages));
+        }
+        return Ok(());
+    }
+    if matches!(
+        input.method.as_str(),
+        "proxy.providerAccounts.delete" | "proxy.providerSubscriptions.delete"
+    ) && let Some(target_id) = input
+        .payload
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        let all_usages = windows
+            .plugin_proxy_usage(&input.id, None)
+            .map_err(|error| PluginErrorPayload::new("UNAVAILABLE", &error.message, false))?;
+        if !all_usages.iter().any(|usage| usage.endpoint.is_some()) {
+            return Ok(());
+        }
+        let Some(host) = host else {
+            return Ok(());
+        };
+        let member_ids = if input.method == "proxy.providerAccounts.delete" {
+            collect_picker_endpoint_ids(host, &input.id, target_id, None)
+        } else {
+            let subs = host
+                .call(
+                    &input.id,
+                    Capability::ProxyProvider,
+                    "proxy.providerSubscriptions.list",
+                    serde_json::json!({}),
+                    Duration::from_secs(10),
+                )
+                .ok();
+            let account_id = subs
+                .as_ref()
+                .and_then(|value| {
+                    value
+                        .as_array()
+                        .or_else(|| value.get("items").and_then(Value::as_array))
+                })
+                .and_then(|list| {
+                    list.iter().find_map(|sub| {
+                        (sub.get("id").and_then(Value::as_str) == Some(target_id))
+                            .then(|| sub.get("accountId").and_then(Value::as_str))
+                            .flatten()
+                    })
+                });
+            match account_id {
+                Some(account_id) => {
+                    collect_picker_endpoint_ids(host, &input.id, account_id, Some(target_id))
+                }
+                None => Vec::new(),
+            }
+        };
+        if !member_ids.is_empty() {
+            let usages = windows
+                .plugin_proxy_usage(&input.id, Some(&member_ids))
+                .map_err(|error| PluginErrorPayload::new("UNAVAILABLE", &error.message, false))?;
+            if !usages.is_empty() {
+                return Err(proxy_in_use_error(&usages));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn plugin_call(
     state: State<'_, Arc<PluginHost>>,
+    windows: State<'_, Arc<WindowService>>,
     input: CallInput,
 ) -> Result<Value, PluginErrorPayload> {
     let capability = webview_capability(&input)
         .map_err(|message| PluginErrorPayload::new("PERMISSION_DENIED", &message, false))?;
     let deadline = Duration::from_millis(input.deadline_ms.unwrap_or(30_000).clamp(1_000, 120_000));
     let state = Arc::clone(&state);
+    let windows = Arc::clone(&windows);
     tauri::async_runtime::spawn_blocking(move || {
+        guard_proxy_pool_delete(&windows, Some(&state), &input)?;
         match input.expected_identity.as_deref() {
             Some(identity) => state.call_generation(
                 &input.id,
@@ -248,7 +443,8 @@ pub(crate) fn webview_method_capability(
 /// Creates the host and the window service, sharing one plugin host so window
 /// launches are gated by the same process that the plugin page talks to.
 pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let app_data = super::workspace_paths::workspace_root(&app.path().app_data_dir()?);
+    let app_data = super::workspace_paths::workspace_root(&app.path().app_data_dir()?)
+        .map_err(std::io::Error::other)?;
     std::fs::create_dir_all(&app_data)?;
     let database = super::workspace_paths::database_path(&app_data);
     let instance_lock = std::fs::OpenOptions::new()
@@ -316,6 +512,17 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     .map_err(std::io::Error::other)?
     .with_network(network);
     let windows = Arc::new(windows);
+    let startup_cleanup_windows = Arc::clone(&windows);
+    tauri::async_runtime::spawn_blocking(move || {
+        let swept = startup_cleanup_windows.purge_temporary_profiles();
+        if swept > 0 {
+            eprintln!("[raccoon] purged {swept} stale temporary profile(s)");
+        }
+        let expired = super::workbench_trash::purge_expired(&startup_cleanup_windows);
+        if expired > 0 {
+            eprintln!("[raccoon] purged {expired} expired trash profile(s)");
+        }
+    });
     let agent = super::agent::AgentService::new(
         database,
         app_data.join("agent").join("artifacts"),

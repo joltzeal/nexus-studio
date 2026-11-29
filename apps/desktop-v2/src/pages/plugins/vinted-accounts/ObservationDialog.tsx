@@ -27,7 +27,7 @@ export function ObservationDialog({
     <Modal
       footer={<AgentHistoryAction kind="account" id={accountId} beforeOpen={onClose} />}
       open
-      title={`账号观察 · ${name}`}
+      title={`账号观察 / ${name}`}
       size="lg"
       onOpenChange={(open) => {
         if (!open) onClose()
@@ -63,7 +63,7 @@ export function ObservationDialog({
                     <p className="mb-0 mt-1 text-micro text-text-soft-400">
                       {amount.source ?? '尚无采集来源'}
                       {amount.observedAt
-                        ? ` · ${new Date(amount.observedAt).toLocaleString()}`
+                        ? ` / ${new Date(amount.observedAt).toLocaleString()}`
                         : ''}
                     </p>
                     {amount.failed && (
@@ -82,7 +82,7 @@ export function ObservationDialog({
               {observation.bankAccounts ? (
                 <>
                   <p className="text-secondary text-text-soft-400">
-                    官方接口 ·{' '}
+                    官方接口 /{' '}
                     {new Date(observation.bankAccounts.observedAt).toLocaleString()}
                   </p>
                   {!observation.bankAccounts.records.length && (
@@ -131,7 +131,7 @@ export function ObservationDialog({
                   key={session.profileId}
                   className="break-all text-secondary text-text-sub-600"
                 >
-                  {session.profileId} · {session.label}
+                  {session.profileId} / {session.label}
                   {session.observedAt
                     ? `（${new Date(session.observedAt).toLocaleString()}）`
                     : ''}

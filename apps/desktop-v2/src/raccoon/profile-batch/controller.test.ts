@@ -70,6 +70,7 @@ function config(
         operatingSystem: 'host',
         cpuCores: null,
         startUrl: '',
+        extraLaunchArgs: '',
       },
     },
   }
@@ -83,6 +84,8 @@ function record(
   return {
     ...fields,
     id: crypto.randomUUID(),
+    protected: false,
+    temporary: false,
     providerId: 'cloakbrowser',
     providerProfileId: 'remote',
     origin: 'created',

@@ -284,8 +284,8 @@ describe('partial multi-view records', () => {
   it('reports retained progress and preserves legacy status and media selection', () => {
     const record = makeSceneRecord()
     expect(sceneProgress(record)).toEqual({ completed: 2, total: 3 })
-    expect(statusText(record)).toBe('部分完成 · 2/3')
-    expect(statusText({ ...record, status: 'running' })).toBe('正在生成视角 · 2/3')
+    expect(statusText(record)).toBe('部分完成 / 2/3')
+    expect(statusText({ ...record, status: 'running' })).toBe('正在生成视角 / 2/3')
     const legacy = { ...record }
     delete legacy.scenePlan
     expect(sceneProgress(legacy)).toBeNull()

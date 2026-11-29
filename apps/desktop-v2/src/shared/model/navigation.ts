@@ -28,6 +28,7 @@ type NavState = {
 // The section lives in `?section=` too, so a reload or a test opens the same
 // page. Unknown values fall back to Profiles.
 function sectionFromUrl(): Section {
+  if (typeof window === "undefined") return "profiles";
   const value = new URLSearchParams(window.location.search).get("section");
   return (SECTIONS as readonly string[]).includes(value ?? "") ? (value as Section) : "profiles";
 }
@@ -39,11 +40,13 @@ const SETTINGS_TABS: Record<SettingsTab, true> = {
 };
 
 function tabFromUrl(): SettingsTab {
+  if (typeof window === "undefined") return "general";
   const value = new URLSearchParams(window.location.search).get("tab") ?? "";
   return (Object.keys(SETTINGS_TABS) as string[]).includes(value) ? (value as SettingsTab) : "general";
 }
 
 function writeToUrl(section: Section, tab?: SettingsTab) {
+  if (typeof window === "undefined" || typeof history === "undefined") return;
   const url = new URL(window.location.href);
   url.searchParams.set("section", section);
   if (section === "settings" && tab) url.searchParams.set("tab", tab);

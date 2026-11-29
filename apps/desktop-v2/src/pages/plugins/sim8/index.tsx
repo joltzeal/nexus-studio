@@ -10,13 +10,26 @@ import {
   SegmentControl,
   Select,
   Textarea,
+  Tooltip,
   type DataListColumn,
+  type MenuItem,
 } from '@proxyshard/shardx-ui-kit'
-import { PageHeader } from '../../../widgets/PageHeader'
+import { PageBody, PageHeader } from '../../../widgets/PageHeader'
 import { PluginFilterRow, PluginSearch } from '../PluginFilterRow'
-import { PluginWorkspace } from '../PluginWorkspace'
-import { ListColumn } from '../../../shared/ui/ListColumn'
-import { AddIcon, AssignAccountIcon, CopyIcon, DeleteIcon, ExtendTimeIcon, EyeIcon, MessageIcon, RefreshIcon, ReplaceLinkIcon } from '../../../shared/icons'
+import { ListColumn, useListEndRoom } from '../../../shared/ui/ListColumn'
+import { LoadingRows } from '../../../shared/ui/ListStates'
+import {
+  AddIcon,
+  AssignAccountIcon,
+  CopyIcon,
+  DeleteIcon,
+  ExtendTimeIcon,
+  EyeIcon,
+  MessageIcon,
+  RefreshIcon,
+  ReplaceLinkIcon,
+} from '../../../shared/icons'
+import { useT } from '../../../shared/i18n'
 import { PluginRowAction } from '../PluginRowAction'
 import { clip } from '../../../shared/lib/clipboard'
 import { toast } from '../../../shared/model/toast'
@@ -54,6 +67,14 @@ import {
   type SmsRead,
   type SmsRecord,
 } from '../../../raccoon/plugins/sim8/types'
+import {
+  LoadMoreSentinel,
+  PluginBulkAction,
+  PluginBulkBar,
+  PluginUnavailableView,
+  focusPluginRow,
+} from '../PluginLayout'
+import { Sim8OrderPeek, Sim8RecordPeek } from './Sim8Peek'
 
 type Tab = 'records' | 'buy' | 'orders' | 'filter' | 'expiry' | 'settings'
 const TAB_ITEMS: { value: Tab; label: string }[] = [
@@ -64,7 +85,7 @@ const TAB_ITEMS: { value: Tab; label: string }[] = [
   { value: 'expiry', label: '到期提醒' },
   { value: 'settings', label: '设置' },
 ]
-const PAGE_SIZE = 20
+const ORDER_PAGE_LIMIT = 200
 const ACCOUNT_CAPABILITY = 'account.pool'
 const ACCOUNT_METHODS = ['vinted.accounts.list', 'vinted.accounts.save']
 
@@ -111,12 +132,16 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
   const [tab, setTab] = useState<Tab>('records')
   const [config, setConfig] = useState<Sim8Config | null>(null)
   const [records, setRecords] = useState<RecordList | null>(null)
+  const [projectNames, setProjectNames] = useState<Record<string, string>>({})
+  const appCatalogs = useRef(new Map<string, AppItem[]>())
   const [query, setQuery] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [otp, setOtp] = useState<{ tel: string; result: SmsRead } | null>(null)
+  const [openedTel, setOpenedTel] = useState<string | null>(null)
+  const [latestSmsByTel, setLatestSmsByTel] = useState<Record<string, SmsRead>>({})
+  const [otpModal, setOtpModal] = useState<{ tel: string; result: SmsRead } | null>(null)
   const [link, setLink] = useState<SmsRecord | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<SmsRecord | 'all' | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<SmsRecord[] | 'all' | null>(null)
   const [dismissTarget, setDismissTarget] = useState<ExpiryReminder | null>(null)
   const [paidAction, setPaidAction] = useState<{
     kind: 'renew' | 'change-link'
@@ -151,6 +176,45 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
     void refresh()
   }, [refresh])
 
+  useEffect(() => {
+    if (!compatible || !config?.hasToken || !records) return
+    const pairs = new Map<string, { cateId: number; type: number }>()
+    for (const row of records.items) {
+      if (row.appId === null) continue
+      const cateId = row.cateId ?? 2
+      const type = row.type ?? 1
+      pairs.set(`${cateId}:${type}`, { cateId, type })
+    }
+    const missing = [...pairs].filter(([key]) => !appCatalogs.current.has(key))
+    if (missing.length === 0) return
+    let cancelled = false
+    void Promise.all(
+      missing.map(async ([key, pair]) => {
+        try {
+          return { key, items: (await sim8Api.apps(pair)).items, ok: true } as const
+        } catch {
+          return { key, items: [] as AppItem[], ok: false } as const
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled) return
+      for (const entry of entries) {
+        if (entry.ok) appCatalogs.current.set(entry.key, entry.items)
+      }
+      const names: Record<string, string> = {}
+      for (const [catalogKey, items] of appCatalogs.current) {
+        for (const item of items) {
+          names[`${catalogKey}:${item.id}`] = item.name
+          if (!(String(item.id) in names)) names[String(item.id)] = item.name
+        }
+      }
+      setProjectNames(names)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [compatible, config?.hasToken, records])
+
   async function reloadRecords() {
     try {
       const next = await sim8Api.records(query)
@@ -160,12 +224,23 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
     }
   }
 
-  async function readCode(record: SmsRecord) {
+  async function readCode(record: SmsRecord, fromRecordsTab = false) {
     setBusy(true)
     setError(null)
     try {
       const result = await sim8Api.readSms(record.tel)
-      setOtp({ tel: result.tel, result: result.result })
+      setLatestSmsByTel((prev) => ({ ...prev, [result.tel]: result.result }))
+      if (fromRecordsTab) {
+        setOpenedTel(result.tel)
+      } else {
+        setOtpModal({ tel: result.tel, result: result.result })
+      }
+      if (result.result.code) {
+        void clip.write(result.result.code).then(
+          () => toast.ok(`验证码 ${result.result.code} 已复制`),
+          () => {},
+        )
+      }
       await reloadRecords()
     } catch (cause) {
       setError(message(cause))
@@ -192,10 +267,24 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
     if (deleteTarget === null) return
     setBusy(true)
     try {
-      if (deleteTarget === 'all') await sim8Api.clearRecords()
-      else await sim8Api.removeRecord(deleteTarget.tel)
+      if (deleteTarget === 'all') {
+        await sim8Api.clearRecords()
+        setOpenedTel(null)
+        toast.ok('本机号码记录已清空')
+      } else {
+        for (const row of deleteTarget) {
+          await sim8Api.removeRecord(row.tel)
+        }
+        if (openedTel && deleteTarget.some((row) => row.tel === openedTel)) {
+          setOpenedTel(null)
+        }
+        toast.ok(
+          deleteTarget.length === 1
+            ? '本机号码记录已删除'
+            : `已删除 ${deleteTarget.length} 条本机号码记录`,
+        )
+      }
       setDeleteTarget(null)
-      toast.ok(deleteTarget === 'all' ? '本机号码记录已清空' : '本机号码记录已删除')
       await reloadRecords()
     } catch (cause) {
       setError(message(cause))
@@ -211,36 +300,28 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
 
   useEffect(() => {
     if (!tabs.some((item) => item.value === tab)) setTab('records')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasExpiry, hasFilter, hasOrders, tab])
 
   if (!compatible || !isNativeRaccoon()) {
     const heading = !isNativeRaccoon()
-      ? '桌面应用中使用 SIM8'
+      ? '请在桌面应用中使用 SIM8'
       : plugin?.state === 'unlicensed'
         ? 'SIM8 插件需要激活'
         : plugin?.state === 'running'
           ? 'SIM8 插件接口需要更新'
           : 'SIM8 插件尚未就绪'
     return (
-      <>
-        <PageHeader
-          title="SIM8 接码"
-          actions={
-            <Button size="xsmall" mode="stroke" variant="neutral" onClick={onManage}>
-              管理插件
-            </Button>
-          }
-        />
-        <PluginWorkspace>
-          <EmptyState
-            title={heading}
-            hint="请在插件中心检查安装、授权和运行状态"
-            action={{ label: '前往插件中心', onClick: onManage }}
-          />
-        </PluginWorkspace>
-      </>
+      <PluginUnavailableView
+        title="SIM8 接码"
+        heading={heading}
+        hint="请在插件中心检查安装、授权和运行状态。"
+        onManage={onManage}
+      />
     )
   }
+
+  const isListTab = tab === 'records' || tab === 'orders'
 
   return (
     <>
@@ -275,28 +356,9 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
           </>
         }
       />
-      <PluginWorkspace scroll={tab !== 'records' && tab !== 'orders'}>
-        <div className="flex min-h-0 flex-1 flex-col gap-3">
-          {!isNativeRaccoon() && (
-            <p className="m-0 text-secondary text-text-soft-400">
-              网页预览不可调用桌面插件；安装、取码和写入保持不可用
-            </p>
-          )}
-          {error && (
-            <Alert status="error" variant="lighter" onClose={() => setError(null)}>
-              {error}
-              <Button
-                size="xsmall"
-                mode="ghost"
-                variant="neutral"
-                disabled={busy}
-                onClick={() => void refresh()}
-              >
-                重试
-              </Button>
-            </Alert>
-          )}
-          <div className="flex flex-wrap items-center justify-between gap-3">
+      <PageBody scroll={!isListTab} className="relative">
+        <div className={isListTab ? 'flex min-h-0 flex-1 flex-col' : 'flex flex-col gap-3'}>
+          <div className="mb-2.5 flex shrink-0 flex-wrap items-center justify-between gap-3">
             <SegmentControl
               fit
               size="xsmall"
@@ -310,24 +372,48 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
               <span className="text-secondary text-text-soft-400">插件数据未持久化</span>
             )}
           </div>
-          {!config?.hasToken && tab !== 'settings' ? (
-            <Alert status="information" variant="lighter">
+          {error && (
+            <Alert
+              status="error"
+              variant="lighter"
+              className="mb-2 shrink-0"
+              onClose={() => setError(null)}
+            >
+              {error}
+              <Button
+                size="xsmall"
+                mode="ghost"
+                variant="neutral"
+                disabled={busy}
+                onClick={() => void refresh()}
+              >
+                重试
+              </Button>
+            </Alert>
+          )}
+          {!config?.hasToken && tab !== 'settings' && (
+            <Alert status="information" variant="lighter" className="mb-2 shrink-0">
               填写接口地址和 API Token 后即可使用 SIM8。Token 由插件保存在自己的私有目录。
             </Alert>
-          ) : null}
+          )}
           {tab === 'records' && (
             <RecordsTab
               records={visible}
               total={records?.total ?? 0}
+              loaded={records !== null}
+              projectNames={projectNames}
               query={query}
               setQuery={setQuery}
               busy={busy}
-              onRead={(row) => void readCode(row)}
+              openedTel={openedTel}
+              setOpenedTel={setOpenedTel}
+              latestSmsByTel={latestSmsByTel}
+              onRead={(row) => void readCode(row, true)}
               onLink={canLink ? setLink : undefined}
               onDelete={setDeleteTarget}
-              onRenew={
+              onRenewMany={
                 hasRenewals
-                  ? (row) => setPaidAction({ kind: 'renew', records: [row] })
+                  ? (rows) => setPaidAction({ kind: 'renew', records: rows })
                   : undefined
               }
               onChangeLink={
@@ -341,7 +427,7 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
             <BuyTab
               disabled={!config?.hasToken || !isNativeRaccoon()}
               onPurchased={reloadRecords}
-              onRead={(row) => void readCode(row)}
+              onRead={(row) => void readCode(row, false)}
               onLink={canLink ? setLink : undefined}
             />
           )}
@@ -350,7 +436,7 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
               renewals={hasRenewals}
               disabled={!config?.hasToken || !isNativeRaccoon()}
               onSynced={reloadRecords}
-              onRead={(row) => void readCode(row)}
+              onRead={(row) => void readCode(row, false)}
               onLink={canLink ? setLink : undefined}
               onRenew={(rows) => setPaidAction({ kind: 'renew', records: rows })}
             />
@@ -373,45 +459,46 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
               disabled={!isNativeRaccoon()}
             />
           )}
-          {canLink ? null : (
+          {!canLink && !isListTab && (
             <p className="m-0 text-secondary text-text-soft-400">
               Vinted 账号池插件未运行或缺少必要接口；其余 SIM8 功能可单独使用
             </p>
           )}
         </div>
-      </PluginWorkspace>
+      </PageBody>
+
       <Modal
-        open={otp !== null}
-        title={otp?.tel ?? '短信内容'}
+        open={otpModal !== null}
+        title={otpModal?.tel ?? '短信内容'}
         size="md"
         onOpenChange={(open) => {
-          if (!open) setOtp(null)
+          if (!open) setOtpModal(null)
         }}
         footer={
           <Button
             size="xsmall"
             mode="stroke"
             variant="neutral"
-            onClick={() => setOtp(null)}
+            onClick={() => setOtpModal(null)}
           >
             关闭
           </Button>
         }
       >
-        {otp && (
+        {otpModal && (
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <strong className="text-panel-title text-text-strong-950">
-                {otp.result.code ?? '尚未提取到验证码'}
+                {otpModal.result.code ?? '尚未提取到验证码'}
               </strong>
-              {otp.result.code && (
+              {otpModal.result.code && (
                 <Button
                   size="xsmall"
                   mode="ghost"
                   variant="neutral"
                   leftIcon={<CopyIcon className="size-3.5" />}
                   onClick={() =>
-                    void clip.write(otp.result.code ?? '').then(
+                    void clip.write(otpModal.result.code ?? '').then(
                       () => toast.ok('验证码已复制'),
                       () => toast.err('剪贴板写入失败'),
                     )
@@ -426,15 +513,16 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
               label="短信原文"
               rows={8}
               readOnly
-              value={otp.result.body}
+              value={otpModal.result.body}
             />
             <p className="m-0 text-secondary text-text-soft-400">
-              {otp.result.truncated ? '原文已截断 · ' : ''}
-              {otp.result.contentType} · {shortTime(otp.result.fetchedAt)}
+              {otpModal.result.truncated ? '原文已截断 / ' : ''}
+              {otpModal.result.contentType} / {shortTime(otpModal.result.fetchedAt)}
             </p>
           </div>
         )}
       </Modal>
+
       <Modal
         open={link !== null}
         title="写入 Vinted 账号"
@@ -455,13 +543,16 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
       >
         {link && <AccountLinkDialog record={link} busy={busy} save={saveContact} />}
       </Modal>
+
       <AlertModal
         open={deleteTarget !== null}
         status="error"
         title={
           deleteTarget === 'all'
             ? '清空本机号码记录'
-            : `删除 ${deleteTarget?.tel ?? '号码'} 的本机记录`
+            : deleteTarget?.length === 1
+              ? `删除 ${deleteTarget[0]?.tel ?? '号码'} 的本机记录`
+              : `删除 ${deleteTarget?.length ?? 0} 条本机号码记录`
         }
         description="此操作只移除插件在本机保存的记录，不会退号或修改上游订单。"
         confirmLabel="删除记录"
@@ -471,6 +562,7 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
         }}
         onConfirm={() => void confirmDelete()}
       />
+
       <AlertModal
         open={paidAction !== null}
         status="warning"
@@ -517,6 +609,7 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
             .finally(() => setBusy(false))
         }}
       />
+
       <Modal
         open={dismissTarget !== null}
         title="今天不再提醒"
@@ -556,8 +649,8 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
         }
       >
         {dismissTarget && (
-          <p className="m-0 font-mono text-body text-text-strong-950">
-            {dismissTarget.tel} · {shortTime(dismissTarget.expiresAt)}
+          <p className="mono m-0 text-body text-text-strong-950">
+            {dismissTarget.tel} / {shortTime(dismissTarget.expiresAt)}
           </p>
         )}
       </Modal>
@@ -565,39 +658,103 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
   )
 }
 
+function resolveProjectName(
+  row: SmsRecord,
+  projectNames: Record<string, string>,
+): string {
+  const name =
+    row.appId === null
+      ? ''
+      : (projectNames[`${row.cateId ?? 2}:${row.type ?? 1}:${row.appId}`] ??
+        projectNames[String(row.appId)])
+  return name || (row.appId === null ? '未记录项目' : `项目 #${row.appId}`)
+}
+
 function RecordsTab({
   records,
   total,
+  loaded,
+  projectNames,
   query,
   setQuery,
   busy,
+  openedTel,
+  setOpenedTel,
+  latestSmsByTel,
   onRead,
   onLink,
   onDelete,
-  onRenew,
+  onRenewMany,
   onChangeLink,
 }: {
   records: SmsRecord[]
   total: number
+  loaded: boolean
+  projectNames: Record<string, string>
   query: string
   setQuery: (value: string) => void
   busy: boolean
+  openedTel: string | null
+  setOpenedTel: (value: string | null) => void
+  latestSmsByTel: Record<string, SmsRead>
   onRead: (record: SmsRecord) => void
   onLink?: (record: SmsRecord) => void
-  onDelete: (record: SmsRecord | 'all') => void
-  onRenew?: (record: SmsRecord) => void
+  onDelete: (records: SmsRecord[] | 'all') => void
+  onRenewMany?: (records: SmsRecord[]) => void
   onChangeLink?: (record: SmsRecord) => void
 }) {
+  const t = useT()
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+
+  useEffect(() => {
+    const available = new Set(records.map((row) => row.tel))
+    setSelected((prev) => {
+      const next = new Set([...prev].filter((tel) => available.has(tel)))
+      return next.size === prev.size ? prev : next
+    })
+  }, [records])
+
+  const selectedRows = useMemo(
+    () => records.filter((row) => selected.has(row.tel)),
+    [records, selected],
+  )
+  const renewableRows = useMemo(
+    () => selectedRows.filter((row) => row.apiId !== null),
+    [selectedRows],
+  )
+  const activeRecord = useMemo(
+    () => records.find((row) => row.tel === openedTel) ?? null,
+    [openedTel, records],
+  )
+  const bottomInset = useListEndRoom(selectedRows.length > 0)
+
   const columns: DataListColumn<SmsRecord>[] = [
     {
       id: 'tel',
       header: '号码',
       width: 'minmax(140px,1fr)',
       cell: (row) => (
-        <span className="flex min-w-0 flex-col gap-1">
-          <strong className="truncate font-medium text-text-strong-950">{row.tel}</strong>
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <strong className="mono truncate text-ui font-medium text-text-strong-950">
+            {row.tel}
+          </strong>
+          <span className="truncate text-micro text-text-soft-400">
+            {row.remark || '—'}
+          </span>
+        </span>
+      ),
+    },
+    {
+      id: 'project',
+      header: '项目',
+      width: 'minmax(130px,.9fr)',
+      cell: (row) => (
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="truncate text-secondary text-text-strong-950">
+            {resolveProjectName(row, projectNames)}
+          </span>
           <span className="text-micro text-text-soft-400">
-            {row.remark || appTypeLabel(row.type)}
+            {appTypeLabel(row.type)}
           </span>
         </span>
       ),
@@ -617,7 +774,11 @@ function RecordsTab({
       header: '到期',
       width: 'minmax(125px,.8fr)',
       cell: (row) => (
-        <span className={recordExpired(row) ? 'text-error-text' : 'text-text-sub-600'}>
+        <span
+          className={`text-secondary tabular-nums ${
+            recordExpired(row) ? 'text-error-text' : 'text-text-sub-600'
+          }`}
+        >
           {shortTime(row.endTime)}
         </span>
       ),
@@ -625,108 +786,257 @@ function RecordsTab({
     {
       id: 'otp',
       header: '最近验证码',
-      width: 'minmax(125px,.8fr)',
+      width: 'minmax(112px,.75fr)',
       cell: (row) => (
-        <span className="font-mono tabular-nums text-text-sub-600">
+        <span className="mono text-secondary tabular-nums text-text-sub-600">
           {row.lastRead?.code ?? '—'}
         </span>
       ),
     },
     {
-      id: 'operations',
-      header: '操作',
-      width: '152px',
-      cell: (row) => (
-        <div className="flex items-center gap-1">
-          <PluginRowAction
-            label="读取短信验证码"
-            icon={<MessageIcon className="size-3.5" />}
-            disabled={busy || !row.api}
-            onClick={() => onRead(row)}
-          />
-          {onRenew && (
+      id: 'api',
+      header: '接码 API',
+      width: 'minmax(190px,1.25fr)',
+      cell: (row) =>
+        row.api ? (
+          <span className="flex min-w-0 items-center gap-1">
+            <Tooltip content={row.api} whenTruncated>
+              <code className="block min-w-0 flex-1 truncate text-mono text-text-sub-600">
+                {row.api}
+              </code>
+            </Tooltip>
             <PluginRowAction
-              label="续费号码"
-              icon={<ExtendTimeIcon className="size-3.5" />}
-              disabled={busy || row.apiId === null}
-              onClick={() => onRenew(row)}
+              label="复制接码链接"
+              icon={<CopyIcon className="size-3.5" />}
+              onClick={() =>
+                void clip.write(row.api).then(
+                  () => toast.ok('接码链接已复制'),
+                  () => toast.err('剪贴板写入失败'),
+                )
+              }
             />
-          )}
-          {onChangeLink && (
-            <PluginRowAction
-              label="更换接码链接"
-              icon={<ReplaceLinkIcon className="size-3.5" />}
-              disabled={busy || row.apiId === null}
-              onClick={() => onChangeLink(row)}
-            />
-          )}
-          {onLink && (
-            <PluginRowAction
-              label="写入 Vinted 账号"
-              icon={<AssignAccountIcon className="size-3.5" />}
-              disabled={busy || !row.api}
-              onClick={() => onLink(row)}
-            />
-          )}
-          <PluginRowAction
-            label="删除号码"
-            icon={<DeleteIcon className="size-3.5" />}
-            variant="error"
-            disabled={busy}
-            onClick={() => onDelete(row)}
-          />
-        </div>
-      ),
+          </span>
+        ) : (
+          <span className="text-text-soft-400">—</span>
+        ),
     },
   ]
+
+  function rowMenu(row: SmsRecord): MenuItem[] {
+    return [
+      {
+        label: '读取短信验证码',
+        icon: <MessageIcon className="size-3.5" />,
+        disabled: busy || !row.api,
+        onSelect: () => onRead(row),
+      },
+      {
+        label: '复制号码',
+        icon: <CopyIcon className="size-3.5" />,
+        onSelect: () => void clip.write(row.tel).then(() => toast.ok('号码已复制')),
+      },
+      ...(onRenewMany
+        ? [
+            {
+              label: '续费号码',
+              icon: <ExtendTimeIcon className="size-3.5" />,
+              disabled: busy || row.apiId === null,
+              onSelect: () => onRenewMany([row]),
+            },
+          ]
+        : []),
+      ...(onChangeLink
+        ? [
+            {
+              label: '更换接码链接',
+              icon: <ReplaceLinkIcon className="size-3.5" />,
+              disabled: busy || row.apiId === null,
+              onSelect: () => onChangeLink(row),
+            },
+          ]
+        : []),
+      ...(onLink
+        ? [
+            {
+              label: '写入 Vinted 账号',
+              icon: <AssignAccountIcon className="size-3.5" />,
+              disabled: busy || !row.api,
+              onSelect: () => onLink(row),
+            },
+          ]
+        : []),
+      { type: 'separator' },
+      {
+        label: '删除号码',
+        icon: <DeleteIcon className="size-3.5" />,
+        danger: true,
+        disabled: busy,
+        onSelect: () => onDelete([row]),
+      },
+    ]
+  }
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <PluginFilterRow label="号码池筛选">
-        <PluginSearch
-          pageShortcut
-          className="border border-stroke-soft-200"
-          label="搜索号码"
-          aria-label="搜索号码"
-          placeholder="搜索号码、订单号或备注"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        <Button
-          size="xsmall"
-          mode="ghost"
-          variant="error"
-          disabled={busy || total === 0}
-          onClick={() => onDelete('all')}
-        >
-          清空号码池
-        </Button>
-        <span className="text-secondary tabular-nums text-text-soft-400">
-          {records.length} / {total}
-        </span>
-      </PluginFilterRow>
-      <ListColumn>
-        <DataList<SmsRecord>
-          aria-label="SIM8 本机号码池"
-          items={records}
-          columns={columns}
-          rowHeight={52}
-          getId={(row) => row.tel}
-          getName={(row) => row.tel}
-          labels={{
-            selectAll: '选择全部号码',
-            select: (tel) => `选择 ${tel}`,
-            more: '更多号码操作',
-            actions: '操作',
-          }}
-          status={busy ? 'loading' : 'ready'}
-          empty={
-            <EmptyState
-              title="号码池为空"
-              hint="购买号码或从订单同步后，会保存在插件自己的号码池里。"
-            />
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="mb-2.5 shrink-0">
+        <PluginFilterRow label="号码池筛选">
+          <PluginSearch
+            pageShortcut
+            label="搜索号码"
+            aria-label="搜索号码"
+            placeholder="搜索号码、订单号或备注"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <Button
+            size="xsmall"
+            mode="ghost"
+            variant="error"
+            disabled={busy || total === 0}
+            onClick={() => onDelete('all')}
+          >
+            清空号码池
+          </Button>
+          <span className="text-secondary tabular-nums text-text-soft-400">
+            {records.length} / {total}
+          </span>
+        </PluginFilterRow>
+      </div>
+      <div className="relative flex min-h-0 flex-1 gap-panel">
+        <ListColumn>
+          <PluginBulkBar
+            count={selectedRows.length}
+            onClear={() => setSelected(new Set())}
+            onClosedWithFocus={() => focusPluginRow()}
+          >
+            {(narrow) => (
+              <>
+                {onRenewMany && (
+                  <PluginBulkAction
+                    label="续费选中"
+                    icon={<ExtendTimeIcon className="size-3.5" />}
+                    narrow={narrow}
+                    keepLabel
+                    disabled={busy || renewableRows.length === 0}
+                    onClick={() => onRenewMany(renewableRows)}
+                  />
+                )}
+                <PluginBulkAction
+                  label="复制号码"
+                  icon={<CopyIcon className="size-3.5" />}
+                  narrow={narrow}
+                  onClick={() =>
+                    void clip
+                      .write(selectedRows.map((row) => row.tel).join('\n'))
+                      .then(() => toast.ok('已复制选中号码'))
+                  }
+                />
+                <PluginBulkAction
+                  label="复制接码链接"
+                  icon={<CopyIcon className="size-3.5" />}
+                  narrow={narrow}
+                  disabled={!selectedRows.some((row) => Boolean(row.api))}
+                  onClick={() =>
+                    void clip
+                      .write(
+                        selectedRows
+                          .filter((row) => Boolean(row.api))
+                          .map((row) => row.api)
+                          .join('\n'),
+                      )
+                      .then(() => toast.ok('已复制接码链接'))
+                  }
+                />
+                <PluginBulkAction
+                  label="删除记录"
+                  icon={<DeleteIcon className="size-3.5" />}
+                  narrow={narrow}
+                  danger
+                  keepLabel
+                  disabled={busy}
+                  onClick={() => onDelete(selectedRows)}
+                />
+              </>
+            )}
+          </PluginBulkBar>
+          <DataList<SmsRecord>
+            aria-label="SIM8 本机号码池"
+            items={records}
+            columns={columns}
+            rowHeight={52}
+            getId={(row) => row.tel}
+            getName={(row) => row.tel}
+            selected={selected}
+            currentId={activeRecord?.tel}
+            bottomInset={bottomInset}
+            openOnClick
+            onOpen={(row) => setOpenedTel(row.tel)}
+            onSelectedChange={(next) => {
+              if (!busy) setSelected(next)
+            }}
+            onDelete={(ids) => {
+              if (busy) return
+              const targets = records.filter((row) => ids.includes(row.tel))
+              if (targets.length > 0) onDelete(targets)
+            }}
+            rowActions={(row) => (
+              <div className="flex items-center gap-1">
+                <PluginRowAction
+                  label="读取短信验证码"
+                  icon={<MessageIcon className="size-3.5" />}
+                  disabled={busy || !row.api}
+                  onClick={() => onRead(row)}
+                />
+                {onLink && (
+                  <PluginRowAction
+                    label="写入 Vinted 账号"
+                    icon={<AssignAccountIcon className="size-3.5" />}
+                    disabled={busy || !row.api}
+                    onClick={() => onLink(row)}
+                  />
+                )}
+              </div>
+            )}
+            menuItems={rowMenu}
+            labels={{
+              selectAll: '选择全部号码',
+              select: (tel) => `选择 ${tel}`,
+              more: '更多号码操作',
+              actions: '操作',
+              selectedCount: (n) => t('bulkActionsBar.selectedCount', { n }),
+              selectionCleared: '已取消选择',
+            }}
+            status={!loaded && busy ? 'loading' : 'ready'}
+            loading={<LoadingRows rowHeight={52} inGrid />}
+            empty={
+              <EmptyState
+                title="号码池为空"
+                hint="购买号码或从订单同步后，会保存在插件自己的号码池里。"
+              />
+            }
+          />
+        </ListColumn>
+        <Sim8RecordPeek
+          record={activeRecord}
+          projectName={
+            activeRecord ? resolveProjectName(activeRecord, projectNames) : '—'
           }
+          latestSms={
+            activeRecord ? (latestSmsByTel[activeRecord.tel] ?? null) : null
+          }
+          busy={busy}
+          onClose={() => {
+            const prev = activeRecord?.tel
+            setOpenedTel(null)
+            focusPluginRow(prev)
+          }}
+          onRead={onRead}
+          onLink={onLink}
+          onRenew={onRenewMany ? (row) => onRenewMany([row]) : undefined}
+          onChangeLink={onChangeLink}
+          onDelete={(row) => onDelete([row])}
         />
-      </ListColumn>
+      </div>
     </div>
   )
 }
@@ -757,6 +1067,7 @@ function BuyTab({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
+  const [confirming, setConfirming] = useState<'buy' | 'deferred' | null>(null)
 
   const loadApps = useCallback(async () => {
     try {
@@ -790,10 +1101,25 @@ function BuyTab({
   const app = apps.find((item) => String(item.id) === appId) ?? null
   const amount = Number(count)
   const valid = Number.isSafeInteger(amount) && amount >= 1 && amount <= 50_000
+  const total = (app?.price ?? 0) * (valid ? amount : 0)
+  const typeLabel = APP_TYPES.find((item) => item.value === type)?.label ?? '—'
+  const expiryLabel =
+    EXPIRY_OPTIONS.find((item) => item.value === expiry)?.label ?? '随机'
 
-  async function buy(deferred: boolean) {
+  function requestBuy(mode: 'buy' | 'deferred') {
     if (!app || !valid) {
       setError('选择有效项目，并将购买数量设为 1 到 50000 之间的整数')
+      return
+    }
+    setError(null)
+    setConfirming(mode)
+  }
+
+  async function buy(deferred: boolean) {
+    if (busy) return
+    if (!app || !valid) {
+      setError('选择有效项目，并将购买数量设为 1 到 50000 之间的整数')
+      setConfirming(null)
       return
     }
     setBusy(true)
@@ -813,152 +1139,222 @@ function BuyTab({
         setQueued(await sim8Api.deferredBuy(input))
         toast.ok('后分配订单已提交')
       } else {
-        setResult(await sim8Api.buy(input))
-        toast.ok('购买结果已由插件记录确认')
+        const purchased = await sim8Api.buy(input)
+        setResult(purchased)
+        toast.ok(
+          purchased.total === 0
+            ? '订单已创建，接口没有返回号码'
+            : `已购买 ${purchased.total} 个号码`,
+        )
       }
       await onPurchased()
     } catch (cause) {
       setError(message(cause))
     } finally {
       setBusy(false)
+      setConfirming(null)
     }
   }
 
   return (
-    <div className="grid min-w-0 gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(280px,.75fr)]">
+    <div className="grid min-w-0 items-start gap-3 xl:grid-cols-[minmax(0,1.15fr)_minmax(300px,.85fr)]">
       <section className="flex min-w-0 flex-col gap-3">
-        <PluginFilterRow label="购买项目筛选">
-          <Select
-            className="w-[112px]! [&>[role=combobox]]:border [&>[role=combobox]]:border-stroke-soft-200"
-            label="项目分类"
-            size="xsmall"
-            value={category}
-            onChange={setCategory}
-            options={categories.map((item) => ({
-              value: String(item.id),
-              label: item.name,
-            }))}
-          />
-          <Select
-            className="w-[96px]! [&>[role=combobox]]:border [&>[role=combobox]]:border-stroke-soft-200"
-            label="卡类型"
-            size="xsmall"
-            value={type}
-            onChange={setType}
-            options={APP_TYPES.map((item) => ({ value: item.value, label: item.label }))}
-          />
-          <PluginSearch
-            className="border border-stroke-soft-200"
-            label="搜索项目"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="按项目名搜索"
-          />
-          <Select
-            className="w-[144px]! [&>[role=combobox]]:border [&>[role=combobox]]:border-stroke-soft-200"
-            label="项目"
-            size="xsmall"
-            value={appId}
-            onChange={setAppId}
-            options={apps.map((item) => ({
-              value: String(item.id),
-              label: `${item.name} · ${formatMoney(item.price)}`,
-            }))}
-          />
-        </PluginFilterRow>
-        {app && (
-          <p className="m-0 text-secondary text-text-sub-600">
-            单价 {formatMoney(app.price)}
-            {app.stock === null ? '' : ` · 剩余 ${app.stock} 个`}
-          </p>
-        )}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Select
-            className="[&>[role=combobox]]:border [&>[role=combobox]]:border-stroke-soft-200"
-            label="有效期"
-            size="xsmall"
-            value={expiry}
-            onChange={setExpiry}
-            options={EXPIRY_OPTIONS.map((item) => ({
-              value: item.value,
-              label: item.label,
-            }))}
-          />
-          <Input
-            className="border border-stroke-soft-200"
-            inputSize="xsmall"
-            label="数量"
-            inputMode="numeric"
-            value={count}
-            onChange={(event) => setCount(event.target.value)}
-          />
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Input
-            className="border border-stroke-soft-200"
-            inputSize="xsmall"
-            label="指定前缀"
-            placeholder="1415,1416"
-            value={prefix}
-            onChange={(event) => setPrefix(event.target.value)}
-          />
-          <Input
-            className="border border-stroke-soft-200"
-            inputSize="xsmall"
-            label="排除前缀"
-            placeholder="1417"
-            value={excludePrefix}
-            onChange={(event) => setExcludePrefix(event.target.value)}
-          />
-        </div>
-        {error && (
-          <Alert status="error" variant="lighter">
-            {error}
-          </Alert>
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="xsmall"
-            mode="ghost"
-            variant="neutral"
-            disabled={disabled || busy || !app}
-            onClick={() => {
-              setBusy(true)
-              void sim8Api
-                .prefixes({ appId: app!.id, type: Number(type), expiry: Number(expiry) })
-                .then(setPrefixes)
-                .catch((cause) => setError(message(cause)))
-                .finally(() => setBusy(false))
-            }}
-          >
-            查看可用前缀
-          </Button>
-          <Button
-            size="xsmall"
-            mode="stroke"
-            variant="neutral"
-            disabled={disabled || busy || !app || !valid}
-            onClick={() => void buy(true)}
-          >
-            后分配下单
-          </Button>
-          <Button
-            size="xsmall"
-            disabled={disabled || busy || !app || !valid}
-            leftIcon={<AddIcon className="size-3.5" />}
-            onClick={() => void buy(false)}
-          >
-            购买 · {formatMoney((app?.price ?? 0) * (valid ? amount : 0))}
-          </Button>
-        </div>
+        <section className="flex min-w-0 flex-col gap-4 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+          <div className="flex flex-col gap-0.5">
+            <h2 className="m-0 text-panel-title text-text-strong-950">选择项目</h2>
+            <p className="m-0 text-help text-text-sub-600">
+              先确定分类和卡类型，再筛选具体项目。下单前会再次确认金额。
+            </p>
+          </div>
+          <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+            <Select
+              label="项目分类"
+              size="xsmall"
+              value={category}
+              onChange={setCategory}
+              options={categories.map((item) => ({
+                value: String(item.id),
+                label: item.name,
+              }))}
+            />
+            <Select
+              label="卡类型"
+              size="xsmall"
+              value={type}
+              onChange={setType}
+              options={APP_TYPES.map((item) => ({ value: item.value, label: item.label }))}
+            />
+            <PluginSearch
+              wrapperClassName="sm:col-span-2"
+              label="搜索项目"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="按项目名搜索"
+            />
+            <Select
+              className="sm:col-span-2"
+              label="项目"
+              size="xsmall"
+              value={appId}
+              onChange={setAppId}
+              options={apps.map((item) => ({
+                value: String(item.id),
+                label: `${item.name} / ${formatMoney(item.price)}`,
+              }))}
+            />
+          </div>
+          {app ? (
+            <div className="grid gap-3 rounded-control bg-bg-weak-50 p-3 sm:grid-cols-3">
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-micro text-text-soft-400">当前项目</span>
+                <strong className="truncate text-text-strong-950">{app.name}</strong>
+              </span>
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-micro text-text-soft-400">单价</span>
+                <strong className="tabular-nums text-text-strong-950">
+                  {formatMoney(app.price)}
+                </strong>
+              </span>
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-micro text-text-soft-400">剩余号源</span>
+                <strong className="tabular-nums text-text-strong-950">
+                  {app.stock === null ? '未知' : app.stock}
+                </strong>
+              </span>
+            </div>
+          ) : (
+            <p className="m-0 text-secondary text-text-sub-600">
+              当前筛选下没有可用项目，请调整分类、卡类型或搜索词。
+            </p>
+          )}
+        </section>
+        <section className="flex min-w-0 flex-col gap-4 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+          <div className="flex flex-col gap-0.5">
+            <h2 className="m-0 text-panel-title text-text-strong-950">数量与号源</h2>
+            <p className="m-0 text-help text-text-sub-600">
+              一次最多购买 50000 个号码；本机只保留最近 2000 条记录。
+            </p>
+          </div>
+          <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+            <Select
+              label="有效期"
+              size="xsmall"
+              value={expiry}
+              onChange={setExpiry}
+              options={EXPIRY_OPTIONS.map((item) => ({
+                value: item.value,
+                label: item.label,
+              }))}
+            />
+            <Input
+              inputSize="xsmall"
+              label="购买数量"
+              inputMode="numeric"
+              value={count}
+              onChange={(event) => setCount(event.target.value)}
+              hint={valid ? '一次最多 50000 个' : '请输入 1 到 50000 之间的整数'}
+            />
+            <Input
+              inputSize="xsmall"
+              label="指定前缀"
+              placeholder="1415,1416"
+              value={prefix}
+              onChange={(event) => setPrefix(event.target.value)}
+            />
+            <Input
+              inputSize="xsmall"
+              label="排除前缀"
+              placeholder="1417"
+              value={excludePrefix}
+              onChange={(event) => setExcludePrefix(event.target.value)}
+            />
+          </div>
+          {error && (
+            <Alert status="error" variant="lighter">
+              {error}
+            </Alert>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stroke-soft-200 pt-3">
+            <span className="flex items-baseline gap-2 text-secondary text-text-sub-600">
+              预计支付
+              <strong className="text-panel-title tabular-nums text-text-strong-950">
+                {formatMoney(total)}
+              </strong>
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="xsmall"
+                mode="ghost"
+                variant="neutral"
+                disabled={disabled || busy || !app}
+                onClick={() => {
+                  if (!app) return
+                  setBusy(true)
+                  setError(null)
+                  void sim8Api
+                    .prefixes({ appId: app.id, type: Number(type), expiry: Number(expiry) })
+                    .then(setPrefixes)
+                    .catch((cause) => setError(message(cause)))
+                    .finally(() => setBusy(false))
+                }}
+              >
+                查看可用前缀
+              </Button>
+              <Button
+                size="xsmall"
+                mode="stroke"
+                variant="neutral"
+                disabled={disabled || busy || !app || !valid}
+                onClick={() => requestBuy('deferred')}
+              >
+                后分配下单
+              </Button>
+              <Button
+                size="xsmall"
+                disabled={disabled || busy || !app || !valid}
+                leftIcon={<AddIcon className="size-3.5" />}
+                onClick={() => requestBuy('buy')}
+              >
+                购买
+              </Button>
+            </div>
+          </div>
+        </section>
       </section>
-      <div className="flex min-h-0 flex-col gap-3">
+      <aside className="flex min-h-0 min-w-0 flex-col gap-3">
+        <section className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+          <h2 className="m-0 text-panel-title text-text-strong-950">订单摘要</h2>
+          <dl className="m-0 mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-secondary">
+            <dt className="m-0 text-text-soft-400">项目</dt>
+            <dd className="m-0 truncate text-right text-text-strong-950">
+              {app?.name ?? '未选择'}
+            </dd>
+            <dt className="m-0 text-text-soft-400">卡类型</dt>
+            <dd className="m-0 text-right text-text-strong-950">{typeLabel}</dd>
+            <dt className="m-0 text-text-soft-400">有效期</dt>
+            <dd className="m-0 text-right text-text-strong-950">{expiryLabel}</dd>
+            <dt className="m-0 text-text-soft-400">数量</dt>
+            <dd className="m-0 text-right tabular-nums text-text-strong-950">
+              {valid ? amount : '—'} 个
+            </dd>
+            <dt className="m-0 text-text-soft-400">单价</dt>
+            <dd className="m-0 text-right tabular-nums text-text-strong-950">
+              {formatMoney(app?.price ?? 0)}
+            </dd>
+          </dl>
+          <div className="mt-3 flex items-center justify-between border-t border-stroke-soft-200 pt-3">
+            <span className="text-secondary text-text-sub-600">预计支付</span>
+            <strong className="text-panel-title tabular-nums text-text-strong-950">
+              {formatMoney(total)}
+            </strong>
+          </div>
+        </section>
         {prefixes && (
-          <section className="rounded-control bg-bg-weak-50 p-3">
+          <section className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
             <h2 className="m-0 text-panel-title text-text-strong-950">
-              可用前缀 · {prefixes.num} 个号源
+              可用前缀 / {prefixes.num} 个号源
             </h2>
-            <div className="mt-3 flex max-h-36 flex-wrap gap-2 overflow-y-auto">
+            <div className="mt-3 flex max-h-[144px] flex-wrap gap-2 overflow-y-auto">
               {prefixes.items.map((item) => (
                 <Button
                   key={item.prefix}
@@ -967,7 +1363,7 @@ function BuyTab({
                   variant="neutral"
                   onClick={() => setPrefix(item.prefix)}
                 >
-                  {item.prefix} · {item.num}
+                  {item.prefix} / {item.num}
                 </Button>
               ))}
             </div>
@@ -975,16 +1371,16 @@ function BuyTab({
         )}
         {queued && (
           <Alert status="information" variant="lighter">
-            订单 {queued.ordernum} · {allocationLabel(queued.allocationStatus)} · 申请{' '}
+            订单 {queued.ordernum} / {allocationLabel(queued.allocationStatus)} / 申请{' '}
             {queued.requestedNum ?? '—'} / 已分配 {queued.allocatedNum ?? '—'}
             <p className="mb-0 mt-2">号码分配后到订单页同步号码。</p>
           </Alert>
         )}
         {result && (
-          <section className="min-h-0 rounded-control bg-bg-weak-50 p-3">
+          <section className="min-h-0 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="m-0 text-panel-title text-text-strong-950">
-                购买结果 · {result.total} 个
+                购买结果 / {result.total} 个
               </h2>
               <code className="text-mono text-text-sub-600">{result.ordernum}</code>
             </div>
@@ -1006,7 +1402,35 @@ function BuyTab({
             )}
           </section>
         )}
-      </div>
+      </aside>
+      <AlertModal
+        open={confirming !== null}
+        status="warning"
+        title={
+          confirming === 'deferred'
+            ? `确认提交后分配订单 / ${valid ? amount : 0} 个`
+            : `确认购买 ${valid ? amount : 0} 个号码`
+        }
+        description={
+          app
+            ? `项目：${app.name} / 卡类型：${typeLabel} / 有效期：${expiryLabel} / 单价：${formatMoney(app.price)} / 预计支付：${formatMoney(total)}${
+                prefix.trim() ? ` / 指定前缀：${prefix.trim()}` : ''
+              }${excludePrefix.trim() ? ` / 排除前缀：${excludePrefix.trim()}` : ''}。${
+                confirming === 'deferred'
+                  ? '确认后提交后分配订单，号码分配后需到订单页同步。'
+                  : '确认后会立即向 SIM8 下单，并产生账户消费。'
+              }`
+            : ''
+        }
+        confirmLabel={confirming === 'deferred' ? '确认提交' : '确认购买'}
+        isLoading={busy}
+        onOpenChange={(open) => {
+          if (!open && !busy) setConfirming(null)
+        }}
+        onConfirm={() => {
+          if (confirming !== null) void buy(confirming === 'deferred')
+        }}
+      />
     </div>
   )
 }
@@ -1025,17 +1449,39 @@ function RecordResultList({
   onLink?: (record: SmsRecord) => void
 }) {
   return (
-    <ul className="m-0 mt-3 flex max-h-72 list-none flex-col gap-1 overflow-auto p-0">
+    <ul className="m-0 mt-3 flex max-h-[288px] list-none flex-col gap-1 overflow-auto p-0">
       {records.map((record) => (
         <li
           key={record.tel}
           className="flex flex-wrap items-center justify-between gap-2 border-b border-stroke-soft-200 py-2"
         >
           <span className="flex min-w-0 flex-col">
-            <strong className="font-mono text-text-strong-950">{record.tel}</strong>
+            <strong className="mono text-text-strong-950">{record.tel}</strong>
             <span className="text-micro text-text-soft-400">
               {shortTime(record.endTime)} 到期
             </span>
+            {record.api && (
+              <span className="flex min-w-0 items-center gap-1">
+                <Tooltip content={record.api} whenTruncated>
+                  <code className="block min-w-0 max-w-[360px] truncate text-micro text-text-sub-600">
+                    {record.api}
+                  </code>
+                </Tooltip>
+                <Button
+                  size="3xsmall"
+                  mode="ghost"
+                  variant="neutral"
+                  onClick={() =>
+                    void clip.write(record.api).then(
+                      () => toast.ok('接码链接已复制'),
+                      () => toast.err('剪贴板写入失败'),
+                    )
+                  }
+                >
+                  复制链接
+                </Button>
+              </span>
+            )}
           </span>
           <span className="flex items-center gap-1">
             <Button
@@ -1064,6 +1510,10 @@ function RecordResultList({
   )
 }
 
+function orderRowKey(row: OrderItem) {
+  return `${row.ordernum}:${row.allocationStatus}`
+}
+
 function OrdersTab({
   disabled,
   renewals,
@@ -1079,29 +1529,40 @@ function OrdersTab({
   onLink?: (record: SmsRecord) => void
   onRenew: (records: SmsRecord[]) => void
 }) {
+  const t = useT()
   const [rows, setRows] = useState<OrderItem[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
+  const [loaded, setLoaded] = useState(false)
   const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [openedOrderKey, setOpenedOrderKey] = useState<string | null>(null)
   const [detail, setDetail] = useState<Awaited<
     ReturnType<typeof sim8Api.orderApis>
   > | null>(null)
   const [single, setSingle] = useState<SmsRecord | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
   const load = useCallback(
-    async (next: number) => {
+    async (next: number, append = false) => {
       setBusy(true)
       setError(null)
       try {
         const result = await sim8Api.orders({
           page: next,
-          limit: PAGE_SIZE,
+          limit: ORDER_PAGE_LIMIT,
           ...(query.trim() ? { ordernum: query.trim() } : {}),
         })
-        setRows(result.items)
+        setRows((prev) => {
+          if (!append) return result.items
+          const seen = new Set(prev.map(orderRowKey))
+          return [...prev, ...result.items.filter((item) => !seen.has(orderRowKey(item)))]
+        })
         setTotal(result.total)
         setPage(next)
+        setLoaded(true)
+        if (!append) setSelected(new Set())
       } catch (cause) {
         setError(message(cause))
       } finally {
@@ -1110,14 +1571,17 @@ function OrdersTab({
     },
     [query],
   )
+
   useEffect(() => {
-    if (!disabled && isNativeRaccoon()) void load(1)
+    if (!disabled && isNativeRaccoon()) void load(1, false)
   }, [disabled, load])
-  async function sync(ordernum: string) {
+
+  async function sync(row: OrderItem) {
     setBusy(true)
     setError(null)
     try {
-      setDetail(await sim8Api.orderApis(ordernum))
+      setOpenedOrderKey(orderRowKey(row))
+      setDetail(await sim8Api.orderApis(row.ordernum))
       await onSynced()
       toast.ok('订单同步已由插件确认')
     } catch (cause) {
@@ -1126,11 +1590,58 @@ function OrdersTab({
       setBusy(false)
     }
   }
+
+  async function syncMany(targets: OrderItem[]) {
+    if (targets.length === 0) return
+    setBusy(true)
+    setError(null)
+    try {
+      let lastDetail: Awaited<ReturnType<typeof sim8Api.orderApis>> | null = null
+      for (const item of targets) {
+        if (!item.ordernum) continue
+        lastDetail = await sim8Api.orderApis(item.ordernum)
+      }
+      if (lastDetail && targets.length === 1) {
+        setOpenedOrderKey(orderRowKey(targets[0]!))
+        setDetail(lastDetail)
+      }
+      await onSynced()
+      setSelected(new Set())
+      toast.ok(`已同步 ${targets.length} 个订单`)
+    } catch (cause) {
+      setError(message(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function queryOne(row: OrderItem) {
+    setBusy(true)
+    setOpenedOrderKey(orderRowKey(row))
+    void sim8Api
+      .orderOne(row.ordernum)
+      .then(
+        (value) => setSingle(value.record),
+        (cause) => setError(message(cause)),
+      )
+      .finally(() => setBusy(false))
+  }
+
+  const selectedOrders = useMemo(
+    () => rows.filter((row) => selected.has(orderRowKey(row))),
+    [rows, selected],
+  )
+  const activeOrder = useMemo(
+    () => rows.find((row) => orderRowKey(row) === openedOrderKey) ?? null,
+    [openedOrderKey, rows],
+  )
+  const bottomInset = useListEndRoom(selectedOrders.length > 0)
+
   const columns: DataListColumn<OrderItem>[] = [
     {
       id: 'id',
       header: '订单号',
-      width: 'minmax(140px,1fr)',
+      width: 'minmax(140px,1.2fr)',
       cell: (row) => (
         <code className="text-mono text-text-strong-950">{row.ordernum || '—'}</code>
       ),
@@ -1138,7 +1649,7 @@ function OrdersTab({
     {
       id: 'state',
       header: '分配状态',
-      width: '100px',
+      width: '108px',
       cell: (row) => (
         <span className="text-secondary text-text-sub-600">
           {allocationLabel(row.allocationStatus)}
@@ -1148,9 +1659,9 @@ function OrdersTab({
     {
       id: 'amount',
       header: '申请 / 已分配',
-      width: '76px',
+      width: '104px',
       cell: (row) => (
-        <span className="tabular-nums text-text-sub-600">
+        <span className="text-secondary tabular-nums text-text-sub-600">
           {row.requestedNum ?? '—'} / {row.allocatedNum ?? '—'}
         </span>
       ),
@@ -1158,178 +1669,185 @@ function OrdersTab({
     {
       id: 'expires',
       header: '队列到期',
-      width: '140px',
-      cell: (row) => <span className="text-text-sub-600">{shortTime(row.expireAt)}</span>,
-    },
-    {
-      id: 'actions',
-      header: '操作',
-      width: '130px',
+      width: '148px',
       cell: (row) => (
-        <div className="flex gap-1">
-          <PluginRowAction
-            label="同步订单号码"
-            icon={<RefreshIcon className="size-3.5" />}
-            disabled={busy || !row.ordernum}
-            onClick={() => void sync(row.ordernum)}
-          />
-          <PluginRowAction
-            label="查询订单详情"
-            icon={<EyeIcon className="size-3.5" />}
-            disabled={busy || !row.ordernum}
-            onClick={() => {
-              setBusy(true)
-              void sim8Api
-                .orderOne(row.ordernum)
-                .then(
-                  (value) => setSingle(value.record),
-                  (cause) => setError(message(cause)),
-                )
-                .finally(() => setBusy(false))
-            }}
-          />
-        </div>
+        <span className="text-secondary tabular-nums text-text-sub-600">
+          {shortTime(row.expireAt)}
+        </span>
       ),
     },
   ]
+
+  function rowMenu(row: OrderItem): MenuItem[] {
+    return [
+      {
+        label: '同步订单号码',
+        icon: <RefreshIcon className="size-3.5" />,
+        disabled: busy || !row.ordernum,
+        onSelect: () => void sync(row),
+      },
+      {
+        label: '查询单条详情',
+        icon: <EyeIcon className="size-3.5" />,
+        disabled: busy || !row.ordernum,
+        onSelect: () => queryOne(row),
+      },
+      {
+        label: '复制订单号',
+        icon: <CopyIcon className="size-3.5" />,
+        disabled: !row.ordernum,
+        onSelect: () =>
+          void clip.write(row.ordernum).then(() => toast.ok('订单号已复制')),
+      },
+    ]
+  }
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <PluginFilterRow
-        label="订单筛选"
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (!busy) void load(1)
-        }}
-      >
-        <PluginSearch
-          pageShortcut
-          className="border border-stroke-soft-200"
-          label="订单号"
-          placeholder="留空查看最近订单"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        <Button
-          type="submit"
-          size="xsmall"
-          mode="ghost"
-          variant="neutral"
-          disabled={busy}
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="mb-2.5 shrink-0">
+        <PluginFilterRow
+          label="订单筛选"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!busy) void load(1, false)
+          }}
         >
-          查询
-        </Button>
-        <span className="text-secondary text-text-soft-400">
-          {total} 个订单 · 第 {page} / {Math.max(1, Math.ceil(total / PAGE_SIZE))} 页
-        </span>
-      </PluginFilterRow>
+          <PluginSearch
+            pageShortcut
+            label="订单号"
+            placeholder="留空查看最近订单"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <Button
+            type="submit"
+            size="xsmall"
+            mode="stroke"
+            variant="neutral"
+            disabled={busy}
+          >
+            查询
+          </Button>
+          <span className="text-secondary tabular-nums text-text-soft-400">
+            {rows.length} / {total} 个订单
+          </span>
+        </PluginFilterRow>
+      </div>
       {error && (
-        <Alert status="error" variant="lighter">
+        <Alert status="error" variant="lighter" className="mb-2 shrink-0">
           {error}
         </Alert>
       )}
-      <ListColumn>
-        <DataList<OrderItem>
-          aria-label="SIM8 订单"
-          items={rows}
-          columns={columns}
-          rowHeight={48}
-          getId={(row) => `${row.ordernum}:${row.allocationStatus}`}
-          getName={(row) => row.ordernum}
-          labels={{
-            selectAll: '选择全部订单',
-            select: (ordernum) => `选择订单 ${ordernum}`,
-            more: '更多订单操作',
-            actions: '操作',
+      <div className="relative flex min-h-0 flex-1 gap-panel">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <ListColumn>
+            <PluginBulkBar
+              count={selectedOrders.length}
+              onClear={() => setSelected(new Set())}
+              onClosedWithFocus={() => focusPluginRow()}
+            >
+              {(narrow) => (
+                <>
+                  <PluginBulkAction
+                    label="同步选中"
+                    icon={<RefreshIcon className="size-3.5" />}
+                    narrow={narrow}
+                    keepLabel
+                    disabled={busy || selectedOrders.length === 0}
+                    onClick={() => void syncMany(selectedOrders)}
+                  />
+                  <PluginBulkAction
+                    label="复制订单号"
+                    icon={<CopyIcon className="size-3.5" />}
+                    narrow={narrow}
+                    onClick={() =>
+                      void clip
+                        .write(selectedOrders.map((row) => row.ordernum).join('\n'))
+                        .then(() => toast.ok('订单号已复制'))
+                    }
+                  />
+                </>
+              )}
+            </PluginBulkBar>
+            <DataList<OrderItem>
+              aria-label="SIM8 订单"
+              items={rows}
+              columns={columns}
+              rowHeight={48}
+              getId={orderRowKey}
+              getName={(row) => row.ordernum}
+              selected={selected}
+              currentId={activeOrder ? orderRowKey(activeOrder) : undefined}
+              bottomInset={bottomInset}
+              openOnClick
+              onOpen={(row) => setOpenedOrderKey(orderRowKey(row))}
+              onSelectedChange={(next) => {
+                if (!busy) setSelected(next)
+              }}
+              rowActions={(row) => (
+                <div className="flex gap-1">
+                  <PluginRowAction
+                    label="同步订单号码"
+                    icon={<RefreshIcon className="size-3.5" />}
+                    disabled={busy || !row.ordernum}
+                    onClick={() => void sync(row)}
+                  />
+                  <PluginRowAction
+                    label="查询订单详情"
+                    icon={<EyeIcon className="size-3.5" />}
+                    disabled={busy || !row.ordernum}
+                    onClick={() => queryOne(row)}
+                  />
+                </div>
+              )}
+              menuItems={rowMenu}
+              labels={{
+                selectAll: '选择全部订单',
+                select: (ordernum) => `选择订单 ${ordernum}`,
+                more: '更多订单操作',
+                actions: '操作',
+                selectedCount: (n) => t('bulkActionsBar.selectedCount', { n }),
+                selectionCleared: '已取消选择',
+              }}
+              status={!loaded && busy ? 'loading' : 'ready'}
+              loading={<LoadingRows rowHeight={48} inGrid />}
+              empty={
+                <EmptyState
+                  title="没有查到订单"
+                  hint="按订单号搜索，或留空查看最近订单。"
+                />
+              }
+            />
+          </ListColumn>
+          <LoadMoreSentinel
+            hasMore={rows.length < total}
+            loading={busy}
+            disabled={busy}
+            onLoadMore={() => void load(page + 1, true)}
+          />
+        </div>
+        <Sim8OrderPeek
+          order={activeOrder}
+          detail={detail}
+          single={single}
+          renewals={renewals}
+          busy={busy}
+          onClose={() => {
+            const prev = activeOrder ? orderRowKey(activeOrder) : null
+            setOpenedOrderKey(null)
+            focusPluginRow(prev)
           }}
-          status={busy ? 'loading' : 'ready'}
-          empty={
-            <EmptyState title="没有查到订单" hint="按订单号搜索，或留空查看最近订单。" />
-          }
+          onSync={() => {
+            if (activeOrder) void sync(activeOrder)
+          }}
+          onQueryOne={() => {
+            if (activeOrder) queryOne(activeOrder)
+          }}
+          onRead={onRead}
+          onLink={onLink}
+          onRenew={onRenew}
         />
-      </ListColumn>
-      <div className="flex justify-end gap-2">
-        <Button
-          size="xsmall"
-          mode="stroke"
-          variant="neutral"
-          disabled={busy || page <= 1}
-          onClick={() => void load(page - 1)}
-        >
-          上一页
-        </Button>
-        <Button
-          size="xsmall"
-          mode="stroke"
-          variant="neutral"
-          disabled={busy || page >= Math.ceil(total / PAGE_SIZE)}
-          onClick={() => void load(page + 1)}
-        >
-          下一页
-        </Button>
       </div>
-      {detail && (
-        <section className="max-h-72 overflow-auto rounded-control bg-bg-weak-50 p-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="m-0 text-panel-title text-text-strong-950">
-              订单 {detail.ordernum} · {detail.total} 个号码
-            </h2>
-            {renewals && (
-              <Button
-                size="3xsmall"
-                mode="ghost"
-                variant="neutral"
-                disabled={detail.records.length === 0 || busy}
-                onClick={() => onRenew(detail.records)}
-              >
-                全部续费
-              </Button>
-            )}
-          </div>
-          {detail.records.length ? (
-            <RecordResultList records={detail.records} onRead={onRead} onLink={onLink} />
-          ) : (
-            <p className="text-secondary text-text-sub-600">
-              尚未分配号码 · {allocationLabel(detail.allocation.allocationStatus)}
-            </p>
-          )}
-        </section>
-      )}
-      {single && (
-        <Modal
-          open
-          title={`订单单条号码 · ${single.tel}`}
-          onOpenChange={(open) => {
-            if (!open) setSingle(null)
-          }}
-          footer={
-            <div className="flex gap-2">
-              <Button
-                size="xsmall"
-                mode="ghost"
-                variant="neutral"
-                onClick={() =>
-                  void navigator.clipboard
-                    .writeText(single.tel)
-                    .then(() => toast.ok('号码已复制'))
-                }
-              >
-                复制号码
-              </Button>
-              <Button
-                size="xsmall"
-                onClick={() => {
-                  setSingle(null)
-                  onRead(single)
-                }}
-              >
-                读取短信
-              </Button>
-            </div>
-          }
-        >
-          {shortTime(single.endTime)} 到期
-        </Modal>
-      )}
     </div>
   )
 }
@@ -1385,7 +1903,7 @@ function FilterTab({ disabled }: { disabled: boolean }) {
         numbers: list,
       })
       setOrderId(String(result.orderId))
-      toast.ok(`筛选订单已提交 · ${result.count} 个号码`)
+      toast.ok(`筛选订单已提交 / ${result.count} 个号码`)
       await inspect(result.orderId)
     } catch (cause) {
       setError(message(cause))
@@ -1396,21 +1914,19 @@ function FilterTab({ disabled }: { disabled: boolean }) {
   const id = Number(orderId.trim())
   return (
     <div className="grid min-h-0 gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(280px,.75fr)]">
-      <section className="flex min-w-0 flex-col gap-3">
+      <section className="flex min-w-0 flex-col gap-3 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
         <div className="grid gap-3 sm:grid-cols-2">
           <Select
-            className="[&>[role=combobox]]:border [&>[role=combobox]]:border-stroke-soft-200"
             label="检测项目"
             size="xsmall"
             value={appId}
             onChange={setAppId}
             options={apps.map((item) => ({
               value: String(item.id),
-              label: `${item.name} · ${formatMoney(item.price)}`,
+              label: `${item.name} / ${formatMoney(item.price)}`,
             }))}
           />
           <Input
-            className="border border-stroke-soft-200"
             inputSize="xsmall"
             label="地区代码"
             value={code}
@@ -1419,12 +1935,11 @@ function FilterTab({ disabled }: { disabled: boolean }) {
         </div>
         {app && (
           <p className="m-0 text-secondary text-text-sub-600">
-            数量范围 {app.min ?? '—'} – {app.max ?? '—'} · 每个号码{' '}
+            数量范围 {app.min ?? '—'} – {app.max ?? '—'} / 每个号码{' '}
             {formatMoney(app.price)}
           </p>
         )}
         <Textarea
-          className="border border-stroke-soft-200"
           label="号码列表"
           rows={8}
           placeholder="每行一个号码，需包含国家区号"
@@ -1439,6 +1954,7 @@ function FilterTab({ disabled }: { disabled: boolean }) {
         )}
         <Button
           size="xsmall"
+          className="self-start"
           disabled={busy || disabled || !app || !list.length}
           onClick={() => void submit()}
         >
@@ -1446,27 +1962,28 @@ function FilterTab({ disabled }: { disabled: boolean }) {
         </Button>
       </section>
       <div className="flex min-w-0 flex-col gap-3">
-        <PluginFilterRow label="查找检测订单">
-          <Input
-            className="border border-stroke-soft-200"
-            inputSize="xsmall"
-            wrapperClassName="min-w-[144px] flex-1"
-            label="检测订单 ID"
-            value={orderId}
-            onChange={(event) => setOrderId(event.target.value)}
-          />
-          <Button
-            size="xsmall"
-            mode="stroke"
-            variant="neutral"
-            disabled={busy || !Number.isSafeInteger(id) || id < 1}
-            onClick={() => void inspect(id)}
-          >
-            查详情
-          </Button>
-        </PluginFilterRow>
+        <div className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+          <PluginFilterRow label="查找检测订单">
+            <Input
+              inputSize="xsmall"
+              wrapperClassName="min-w-[144px] flex-1"
+              label="检测订单 ID"
+              value={orderId}
+              onChange={(event) => setOrderId(event.target.value)}
+            />
+            <Button
+              size="xsmall"
+              mode="stroke"
+              variant="neutral"
+              disabled={busy || !Number.isSafeInteger(id) || id < 1}
+              onClick={() => void inspect(id)}
+            >
+              查详情
+            </Button>
+          </PluginFilterRow>
+        </div>
         {detail && (
-          <section className="rounded-control bg-bg-weak-50 p-3">
+          <section className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
             <div className="flex items-center justify-between gap-2">
               <h2 className="m-0 text-panel-title text-text-strong-950">
                 检测订单 {detail.orderId}
@@ -1492,7 +2009,7 @@ function FilterTab({ disabled }: { disabled: boolean }) {
               </dd>
               <dt>时间</dt>
               <dd className="m-0 text-text-strong-950">
-                {shortTime(detail.createTime)} · {shortTime(detail.updateTime)}
+                {shortTime(detail.createTime)} / {shortTime(detail.updateTime)}
               </dd>
             </dl>
             {detail.taskRemark && (
@@ -1500,7 +2017,7 @@ function FilterTab({ disabled }: { disabled: boolean }) {
             )}
             {detail.taskFileUrl && (
               <p className="break-all text-secondary text-text-sub-600">
-                结果文件 · {detail.taskFileUrl}
+                结果文件 / {detail.taskFileUrl}
               </p>
             )}
           </section>
@@ -1554,7 +2071,7 @@ function ExpiryTab({
     if (!disabled && isNativeRaccoon()) void refresh()
   }, [disabled, refresh])
   return (
-    <section className="flex min-h-0 flex-1 flex-col gap-3">
+    <section className="flex min-h-0 flex-1 flex-col gap-3 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="m-0 text-panel-title text-text-strong-950">号码到期提醒</h2>
@@ -1600,9 +2117,9 @@ function ExpiryTab({
             className="flex flex-wrap items-center justify-between gap-2 border-b border-stroke-soft-200 py-3"
           >
             <span className="flex min-w-0 flex-col gap-1">
-              <strong className="font-mono text-text-strong-950">{item.tel}</strong>
+              <strong className="mono text-text-strong-950">{item.tel}</strong>
               <span className="text-secondary text-text-sub-600">
-                {shortTime(item.expiresAt)} 到期 ·{' '}
+                {shortTime(item.expiresAt)} 到期 /{' '}
                 {Math.max(
                   1,
                   Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 86_400_000),
@@ -1683,10 +2200,9 @@ function SettingsTab({
   return (
     <>
       <div className="grid min-h-0 gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(280px,.75fr)]">
-        <section className="flex min-w-0 flex-col gap-3">
+        <section className="flex min-w-0 flex-col gap-3 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
           <h2 className="m-0 text-panel-title text-text-strong-950">SIM8 接口</h2>
           <Input
-            className="border border-stroke-soft-200"
             inputSize="xsmall"
             label="接口地址"
             technical
@@ -1695,7 +2211,6 @@ function SettingsTab({
             placeholder="https://api.cc"
           />
           <Input
-            className="border border-stroke-soft-200"
             inputSize="xsmall"
             label="API Token"
             secret
@@ -1743,7 +2258,7 @@ function SettingsTab({
             )}
           </div>
         </section>
-        <section className="rounded-control bg-bg-weak-50 p-3">
+        <section className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
           <h2 className="m-0 text-panel-title text-text-strong-950">账号状态</h2>
           {config?.profile ? (
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-secondary">
@@ -1766,7 +2281,7 @@ function SettingsTab({
             </p>
           )}
           <p className="text-secondary text-text-soft-400">
-            本机号码记录 {config?.records ?? 0} 个 ·{' '}
+            本机号码记录 {config?.records ?? 0} 个 /{' '}
             {config?.storageDurable ? '插件存储已持久化' : '插件存储不持久化'}
           </p>
         </section>
@@ -1827,7 +2342,7 @@ function AccountLinkDialog({
       ) : items.length === 0 ? (
         <EmptyState title="账号池为空" hint="先在 Vinted 账号池创建账号。" />
       ) : (
-        <ul className="m-0 flex max-h-72 list-none flex-col overflow-auto p-0">
+        <ul className="m-0 flex max-h-[288px] list-none flex-col overflow-auto p-0">
           {items.map((account) => (
             <li
               key={account.id}
@@ -1838,7 +2353,7 @@ function AccountLinkDialog({
                   {account.account}
                 </strong>
                 <span className="text-micro text-text-soft-400">
-                  {account.phone ? `原号码 ${account.phone}` : '尚未填写手机号'} ·{' '}
+                  {account.phone ? `原号码 ${account.phone}` : '尚未填写手机号'} /{' '}
                   {account.smsOtpUrl ? '已有接码链接' : '无接码链接'}
                 </span>
               </span>
@@ -1854,7 +2369,7 @@ function AccountLinkDialog({
         </ul>
       )}
       <p className="m-0 break-all text-secondary text-text-soft-400">
-        写入 {record.tel} · 链接 {record.api ? '已包含' : '不可用'}
+        写入 {record.tel} / 链接 {record.api ? '已包含' : '不可用'}
       </p>
     </div>
   )

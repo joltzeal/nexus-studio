@@ -160,11 +160,17 @@ pub async fn browser_automation_launch(
     connection_id: String,
     profile_id: String,
     restart: Option<bool>,
+    confirm_direct: Option<bool>,
 ) -> BrowserResult<u32> {
     state
         .inner()
         .clone()
-        .launch(connection_id, profile_id, restart.unwrap_or(false))
+        .launch(
+            connection_id,
+            profile_id,
+            restart.unwrap_or(false),
+            confirm_direct.unwrap_or(false),
+        )
         .await
 }
 
@@ -192,11 +198,17 @@ pub async fn browser_automation_run(
     connection_id: String,
     project_id: String,
     operation_id: String,
+    confirm_direct: Option<bool>,
 ) -> BrowserResult<Value> {
     state
         .inner()
         .clone()
-        .run(connection_id, project_id, operation_id)
+        .run(
+            connection_id,
+            project_id,
+            operation_id,
+            confirm_direct.unwrap_or(false),
+        )
         .await
 }
 

@@ -1,10 +1,10 @@
 import { nativeCookiesImport } from './profile-cookies-api'
 import { profileProxyBinding, profileProxyChoice } from './profile-proxy'
-import { create } from 'zustand'
 import { WindowSettingsSchema, type WindowSettings } from '@nexus/contracts/browser'
 import type { ProfileForm } from '../entities/profile/model/types'
-import { rememberForm } from '../entities/profile/lib/formCache'
-import { fromStored, toStored } from '../entities/profile/model/form'
+import { forgetForm, rememberForm } from '../entities/profile/lib/formCache'
+import { fromStored, pickedPlatformVersion, toStored } from '../entities/profile'
+import { matchesOs } from '../shared/constants'
 import { useProfile } from '../entities/profile/lib/useProfile'
 import { useTags, nextTagColor, clean, settleNativeTagWrites } from '../entities/tag'
 import { nativeTagApi } from './tag-api'
@@ -14,6 +14,8 @@ import { useFingerprint } from '../entities/fingerprint/lib/useFingerprint'
 import {
   closeProfileForm,
   openPreparedProfileForm,
+  patchDraft,
+  patchForm,
   useProfileForm,
   type openProfileForm,
 } from '../features/profile-form/model/useProfileForm'
@@ -22,26 +24,46 @@ import { nativeFingerprintApi, shardConnectionId } from './fingerprint-api'
 import { workspace } from './store'
 import { cancelCloakProfileFormOpen, openCloakProfileForm } from './cloak-form-adapter'
 import { cancelBitProfileFormOpen, openBitProfileForm } from './bit-form-adapter'
+import {
+  cancelOtherProfileFormOpen,
+  openOtherProviderProfileForm,
+} from './other-provider-form-adapter'
+import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
+import {
+  settleNativeExtraLaunchArgs,
+  settleNativeStartUrl,
+  useNativeForm,
+} from './native-form-state'
+import type { BrowserWindow } from '@nexus/contracts/browser'
+import { nativeProfileProtect, nativeProfileUnlock } from './profile-lock-api'
+import { nativeProfileTemplateApi } from './profile-template-api'
+import {
+  templateExtraLaunchArgs,
+  templatePreset,
+  templateSettingsFromForm,
+  templateSourceOsFromUserAgent,
+} from './profile-template-preset'
+import { launchArgsProblem } from './launch-args'
+import { useNativeSettings } from './settings-store'
+import {
+  normalizeProfileColor,
+  readProfileColor,
+  readProfilePinned,
+  readProfileTagIds,
+} from './profile-metadata'
 
-export const useNativeForm = create<{
-  connectionId: string | null
-  operationId: string
-  kernelVersion: string
-  loading: boolean
-  error: string | null
-}>(() => ({
-  connectionId: null,
-  operationId: '',
-  kernelVersion: '',
-  loading: false,
-  error: null,
-}))
+export { useNativeForm } from './native-form-state'
 
 let openingRequest = 0
 
 export function cancelNativeProfileFormOpen() {
   openingRequest++
+}
+
+function requireShardBrowserProfile(profile: BrowserWindow) {
+  if (profile.providerId !== 'shardbrowser')
+    throw new Error('指纹与模板表单仅适用于 ShardBrowser Profile')
 }
 
 export async function openNativeProfileForm(opts: Parameters<typeof openProfileForm>[0]) {
@@ -51,21 +73,59 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
   if (provider === 'cloakbrowser') {
     await openCloakProfileForm(
       opts.mode === 'edit'
-        ? { mode: 'edit', id: opts.id }
-        : { mode: 'create', proxyId: opts.proxyId ?? null },
+        ? { mode: 'edit', id: opts.id, tab: opts.tab }
+        : { mode: 'create', proxyId: opts.proxyId ?? null, tab: opts.tab },
     )
     return
   }
   if (provider === 'bitbrowser') {
     await openBitProfileForm(
       opts.mode === 'edit'
-        ? { mode: 'edit', id: opts.id }
-        : { mode: 'create', proxyId: opts.proxyId ?? null },
+        ? { mode: 'edit', id: opts.id, tab: opts.tab }
+        : { mode: 'create', proxyId: opts.proxyId ?? null, tab: opts.tab },
     )
+    return
+  }
+  if (provider === 'adspower' || provider === 'aliasmode') {
+    await openOtherProviderProfileForm(
+      provider,
+      opts.mode === 'edit'
+        ? { mode: 'edit', id: opts.id, tab: opts.tab }
+        : { mode: 'create', proxyId: opts.proxyId ?? null, tab: opts.tab },
+    )
+    return
+  }
+  if (provider !== 'shardbrowser') {
+    cancelCloakProfileFormOpen()
+    cancelBitProfileFormOpen()
+    cancelOtherProfileFormOpen()
+    toast.fail({
+      title: t('raccoon.formAdapter.openFailed'),
+      detail: t('raccoon.formAdapter.shardOnlyWorkspaceDetail'),
+    })
+    return
+  }
+  const editing =
+    opts.mode === 'edit'
+      ? workspace.state.profiles.find((row) => row.id === opts.id)
+      : null
+  if (opts.mode === 'edit' && !editing) {
+    toast.fail({
+      title: t('raccoon.formAdapter.openFailed'),
+      detail: t('profileForm.gone'),
+    })
+    return
+  }
+  if (editing && editing.providerId !== 'shardbrowser') {
+    toast.fail({
+      title: t('raccoon.formAdapter.openFailed'),
+      detail: t('raccoon.formAdapter.notShardProfileDetail'),
+    })
     return
   }
   cancelCloakProfileFormOpen()
   cancelBitProfileFormOpen()
+  cancelOtherProfileFormOpen()
   const request = ++openingRequest
   try {
     const connectionId = shardConnectionId()
@@ -74,6 +134,13 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
     useNativeForm.setState({
       connectionId,
       operationId: crypto.randomUUID(),
+      startUrl: '',
+      initialStartUrl: '',
+      extraLaunchArgs: '',
+      initialExtraLaunchArgs: '',
+      templates: [],
+      selectedTemplateId: '',
+      kernelPreparing: false,
       loading: true,
       error: null,
     })
@@ -87,8 +154,13 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
       status: 'idle',
       error: null,
     })
-    const [fingerprints] = await Promise.all([
+    const templatesPromise =
+      opts.mode === 'create'
+        ? nativeProfileTemplateApi.list(connectionId).catch(() => [])
+        : Promise.resolve([])
+    const [fingerprints, templates] = await Promise.all([
       nativeFingerprintApi.list(),
+      templatesPromise,
       workspace.loadKernels(),
       useProxy.getState().reload(),
       useTags.getState().reload(),
@@ -109,9 +181,60 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
     useNativeForm.setState({
       kernelVersion:
         profile?.kernelVersion ?? workspace.state.kernels?.installed[0]?.version ?? '',
+      startUrl: profile?.settings.startUrl ?? '',
+      initialStartUrl: profile?.settings.startUrl ?? '',
+      extraLaunchArgs:
+        profile?.settings.extraLaunchArgs ??
+        (opts.mode === 'create'
+          ? (templates.find((template) => template.isDefault)?.settings.extraLaunchArgs ??
+            '')
+          : ''),
+      initialExtraLaunchArgs:
+        profile?.settings.extraLaunchArgs ??
+        (opts.mode === 'create'
+          ? (templates.find((template) => template.isDefault)?.settings.extraLaunchArgs ??
+            '')
+          : ''),
+      templates,
+      selectedTemplateId:
+        opts.mode === 'create'
+          ? (templates.find((template) => template.isDefault)?.id ?? '')
+          : '',
       loading: false,
     })
-    openPreparedProfileForm({ ...opts, provider: 'shardbrowser' })
+    const defaultTemplate =
+      opts.mode === 'create'
+        ? (templates.find((template) => template.isDefault) ?? null)
+        : null
+    const preset =
+      opts.mode === 'create'
+        ? {
+            ...(defaultTemplate ? templatePreset(defaultTemplate) : {}),
+            ...(opts.preset ?? {}),
+          }
+        : undefined
+    // A caller that chose a proxy (including direct) owns that field; a
+    // template only supplies its proxy when the caller left the choice open.
+    if (preset && opts.mode === 'create' && opts.proxyId !== undefined)
+      delete preset.proxy_id
+    const setup =
+      opts.mode === 'create' && defaultTemplate
+        ? {
+            folder: defaultTemplate.folderId
+              ? workspace.state.folders.find(
+                  (folder) => folder.id === defaultTemplate.folderId,
+                )?.name
+              : undefined,
+            tagIds: defaultTemplate.tagIds,
+            sourceOs: defaultTemplate.sourcePresetId ? null : defaultTemplate.sourceOs,
+          }
+        : undefined
+    openPreparedProfileForm({
+      ...opts,
+      provider: 'shardbrowser',
+      ...(preset ? { preset } : {}),
+      ...(setup ? { setup } : {}),
+    })
   } catch (cause) {
     if (request !== openingRequest) return
     const error = nativeError(cause).message
@@ -123,20 +246,76 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
 export function nativeFormProblem(): string | null {
   const context = useNativeForm.getState()
   const form = useProfileForm.getState().draft?.form
-  if (context.loading) return '正在读取 ShardBrowser 指纹库和已安装内核'
+  if (context.loading) return t('raccoon.formCommon.loadingShardFingerprints')
   if (context.connectionId !== workspace.state.connectionId)
-    return 'Workspace 已切换，请重新打开表单'
-  if (!context.kernelVersion) return '请先在实验室下载 ShardBrowser 内核'
-  if (form && Array.from(form.name).length > 40) return 'Profile 名称最多 40 个字符'
-  if (form && Array.from(form.notes).length > 120) return '备注最多 120 个字符'
+    return t('raccoon.formCommon.workspaceSwitched')
+  const connection = workspace.state.connections.find(
+    (row) => row.id === context.connectionId,
+  )
+  if (connection?.providerId !== 'shardbrowser')
+    return t('raccoon.formCommon.shardWorkspaceOnly')
+  if (form && Array.from(form.name).length > 40)
+    return t('raccoon.formCommon.nameMaxChars')
+  if (form && Array.from(form.notes).length > 120)
+    return t('raccoon.formCommon.notesMaxChars')
+  const startUrl = context.startUrl.trim()
+  if (startUrl) {
+    if (startUrl.length > 4096) return t('raccoon.formCommon.startUrlMaxChars')
+    try {
+      const url = new URL(startUrl)
+      if (
+        (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+        !url.hostname ||
+        url.username ||
+        url.password
+      ) {
+        return t('raccoon.formCommon.startUrlHttpNoAuth')
+      }
+    } catch {
+      return t('raccoon.formCommon.startUrlInvalid')
+    }
+  }
+  const allowlist =
+    useNativeSettings.getState().value?.shardbrowserLaunchArgAllowlist ?? ''
+  const extraLaunchArgs = launchArgsProblem(context.extraLaunchArgs, allowlist)
+  if (extraLaunchArgs) return extraLaunchArgs
   if (workspace.state.pendingCreateId === context.operationId)
-    return '创建结果待核对，请先核对操作'
+    return t('raccoon.formCommon.pendingCreateReconcile')
   return context.error
+}
+
+async function ensureNativeKernel(version: string): Promise<string> {
+  useNativeForm.setState({ kernelPreparing: true })
+  const poll = setInterval(() => {
+    void workspace.loadKernels().catch(() => {})
+  }, 800)
+  try {
+    const installed = await nativeApi.call('shardbrowser_kernel_ensure', {
+      version: version.trim() || null,
+    })
+    if (typeof installed !== 'string') throw new Error('内核准备回执无效')
+    useNativeForm.setState({ kernelVersion: installed })
+    await workspace.loadKernels().catch(() => {})
+    return installed
+  } finally {
+    clearInterval(poll)
+    useNativeForm.setState({ kernelPreparing: false })
+  }
 }
 
 export async function loadNativeProfileForm(id: string) {
   const profile = workspace.state.profiles.find((row) => row.id === id)
   if (!profile) throw new Error('Profile 不存在')
+  requireShardBrowserProfile(profile)
+  if (profile.protected) throw new Error('请先输入此 Profile 的密码')
+  useNativeForm.setState({
+    startUrl: profile.settings.startUrl,
+    initialStartUrl: profile.settings.startUrl,
+    extraLaunchArgs: profile.settings.extraLaunchArgs,
+    initialExtraLaunchArgs: profile.settings.extraLaunchArgs,
+    templates: [],
+    selectedTemplateId: '',
+  })
   const config = await nativeApi.call('shardbrowser_profile_config', {
     connectionId: shardConnectionId(),
     id,
@@ -147,9 +326,44 @@ export async function loadNativeProfileForm(id: string) {
     id,
     name: profile.name,
     notes: profile.settings.note,
+    color: readProfileColor(profile) ?? form.color ?? '',
     proxy_id: profileProxyChoice(profile),
+    camera_source: (profile.settings.shardbrowserCamera ??
+      'inherit') as ProfileForm['camera_source'],
   }
   rememberForm(loaded)
+  return loaded
+}
+
+export async function loadNativeProfileFormUnlocked(id: string, password: string) {
+  const profile = await nativeProfileUnlock(id, password)
+  if (!profile || typeof profile !== 'object') throw new Error('Profile 解锁结果无效')
+  const unlocked = profile as BrowserWindow
+  requireShardBrowserProfile(unlocked)
+  const config = await nativeApi.call('shardbrowser_profile_config', {
+    connectionId: shardConnectionId(),
+    id,
+  })
+  const form = fromStored(config)
+  const loaded = {
+    ...form,
+    id,
+    name: unlocked.name,
+    notes: unlocked.settings.note,
+    color: readProfileColor(unlocked) ?? form.color ?? '',
+    proxy_id: profileProxyChoice(unlocked),
+    camera_source: (unlocked.settings.shardbrowserCamera ??
+      'inherit') as ProfileForm['camera_source'],
+  }
+  forgetForm(id)
+  useNativeForm.setState({
+    startUrl: unlocked.settings.startUrl,
+    initialStartUrl: unlocked.settings.startUrl,
+    extraLaunchArgs: unlocked.settings.extraLaunchArgs,
+    initialExtraLaunchArgs: unlocked.settings.extraLaunchArgs,
+    templates: [],
+    selectedTemplateId: '',
+  })
   return loaded
 }
 
@@ -159,6 +373,13 @@ export async function saveNativeProfileForm(): Promise<boolean> {
   const draft = formState.draft
   const problem = nativeFormProblem()
   if (!draft || problem) return false
+  if (formState.provider !== 'shardbrowser') {
+    useProfileForm.setState({
+      status: 'error',
+      error: 'Profile 表单仅适用于 ShardBrowser Workspace',
+    })
+    return false
+  }
   const session = formState.session
   const current = () => useProfileForm.getState().session === session
   useProfileForm.setState({
@@ -228,6 +449,9 @@ export async function saveNativeProfileForm(): Promise<boolean> {
       if (!existing) registry.tags.push(tag)
       tagIds.push(tag.id)
     }
+    const uniqueTagIds = [...new Set(tagIds)]
+    const normalizedColor = normalizeProfileColor(draft.form.color)
+    const pinned = profile ? readProfilePinned(profile) : false
     const priorMetadata =
       previous &&
       typeof previous === 'object' &&
@@ -238,7 +462,8 @@ export async function saveNativeProfileForm(): Promise<boolean> {
         : {}
     const metadata = { ...priorMetadata, ...(config._meta as Record<string, unknown>) }
     delete metadata.raccoon_tags
-    config._meta = { ...metadata, raccoon_tag_ids: [...new Set(tagIds)] }
+    if (!normalizedColor) delete metadata.color
+    config._meta = { ...metadata, pinned, raccoon_tag_ids: uniqueTagIds }
     if (workspace.state.connectionId !== context.connectionId)
       throw new Error('Workspace 已切换，请重新打开表单')
     const settings: WindowSettings = WindowSettingsSchema.parse({
@@ -256,25 +481,37 @@ export async function saveNativeProfileForm(): Promise<boolean> {
         startUrl: '',
       }),
       note: draft.form.notes,
+      startUrl: context.startUrl.trim(),
+      extraLaunchArgs: context.extraLaunchArgs.trim(),
+      shardbrowserCamera:
+        draft.form.camera_source === 'inherit' ? null : draft.form.camera_source,
       shardbrowser: config,
     })
     const input = {
       name: draft.form.name.trim(),
+      color: normalizedColor,
+      pinned,
+      tagIds: uniqueTagIds,
       settings,
       groupId: folder?.id ?? null,
       ...binding,
     }
     let savedId = formState.id
+    let createdNew = false
     if (formState.mode === 'edit' && savedId)
       await workspace.update({ id: savedId, ...input })
     else {
+      const kernelVersion = await ensureNativeKernel(context.kernelVersion)
+      if (workspace.state.connectionId !== context.connectionId)
+        throw new Error('Workspace 已切换，请重新打开表单')
       const created = await workspace.create({
         operationId: context.operationId,
         connectionId: context.connectionId!,
-        kernelVersion: context.kernelVersion,
+        kernelVersion,
         ...input,
       })
       savedId = created.id
+      createdNew = true
       // Later cookie import failures keep an edit form for this saved identity.
       if (current())
         useProfileForm.setState({
@@ -283,16 +520,35 @@ export async function saveNativeProfileForm(): Promise<boolean> {
           draft: { ...draft, form: { ...draft.form, id: savedId } },
         })
     }
+    if (createdNew && formState.password) {
+      await nativeProfileProtect(savedId, formState.password)
+      await workspace.refresh()
+    }
+    settleNativeStartUrl()
+    settleNativeExtraLaunchArgs()
+    if (savedId) forgetForm(savedId)
     if (draft.cookies && savedId) {
-      await nativeCookiesImport(savedId, draft.cookies.items)
-      if (current())
-        useProfileForm.setState((state) => ({
-          draft: state.draft ? { ...state.draft, cookies: null } : null,
-        }))
+      const latest = workspace.state.profiles.find((row) => row.id === savedId)
+      const running =
+        latest?.state === 'running' ||
+        useProfile.getState().running[savedId] !== undefined
+      if (running) {
+        toast.err(t('useProfile.stopBeforeCookieImport'))
+      } else {
+        await nativeCookiesImport(savedId, draft.cookies.items)
+        if (current())
+          useProfileForm.setState((state) => ({
+            draft: state.draft ? { ...state.draft, cookies: null } : null,
+          }))
+      }
     }
     await useTags.getState().reload()
     if (current()) closeProfileForm()
-    toast.saved(formState.mode === 'edit' ? 'Profile 已保存' : 'Profile 已创建')
+    toast.saved(
+      t(formState.mode === 'edit' ? 'profileForm.saved' : 'profileForm.created', {
+        name: draft.form.name.trim(),
+      }),
+    )
     return true
   } catch (cause) {
     if (current())
@@ -306,6 +562,7 @@ export async function saveNativeProfileForm(): Promise<boolean> {
 export async function saveNativeFormFields(form: ProfileForm): Promise<void> {
   const profile = workspace.state.profiles.find((row) => row.id === form.id)
   if (!profile) throw new Error('Profile 不存在')
+  requireShardBrowserProfile(profile)
   const previous = await nativeApi.call('shardbrowser_profile_config', {
     connectionId: shardConnectionId(),
     id: profile.id,
@@ -319,23 +576,147 @@ export async function saveNativeFormFields(form: ProfileForm): Promise<void> {
     entry,
     previous,
   ) as Record<string, unknown>
+  const normalizedColor = normalizeProfileColor(form.color)
+  const pinned = readProfilePinned(profile)
+  const existingTagIds = readProfileTagIds(profile, useTags.getState().byProfile)
   const previousMeta =
     previous && typeof previous === 'object' && '_meta' in previous ? previous._meta : {}
-  config._meta = {
+  const mergedMeta: Record<string, unknown> = {
     ...(previousMeta && typeof previousMeta === 'object' ? previousMeta : {}),
     ...(config._meta as Record<string, unknown>),
+    pinned,
   }
+  if (!normalizedColor) delete mergedMeta.color
+  config._meta = mergedMeta
   const settings = WindowSettingsSchema.parse({
     ...profile.settings,
     note: form.notes,
+    shardbrowserCamera: form.camera_source === 'inherit' ? null : form.camera_source,
     shardbrowser: config,
   })
   await workspace.update({
     id: profile.id,
     name: form.name.trim(),
+    color: normalizedColor,
+    pinned,
+    ...(existingTagIds !== undefined ? { tagIds: existingTagIds } : {}),
     groupId: profile.groupId,
     settings,
     ...binding,
   })
-  rememberForm(form)
+  if (!profile.protected) rememberForm(form)
+}
+
+export async function applyNativeProfileTemplate(templateId: string): Promise<void> {
+  const context = useNativeForm.getState()
+  const template = context.templates.find((row) => row.id === templateId)
+  if (!template) throw new Error('Profile 模板不存在或已删除')
+  const form = useProfileForm.getState()
+  if (!form.draft) throw new Error('Profile 表单尚未加载')
+  const currentForm = form.draft.form
+  const fingerprints = useProfile.getState().fingerprints
+  let chosen = template.sourcePresetId
+    ? (fingerprints.find((fp) => fp.id === template.sourcePresetId) ?? null)
+    : null
+  if (!chosen && template.sourcePresetId === null && template.sourceOs) {
+    const targetOs = template.sourceOs
+    const pool = fingerprints.filter((fp) => {
+      const mobile =
+        fp.payload?.client_hints?.mobile === true ||
+        /^android/i.test(fp.payload?.client_hints?.platform ?? '') ||
+        /android/i.test(fp.payload?.navigator?.user_agent ?? '')
+      if (targetOs === 'Android') return mobile || matchesOs(fp.platform, 'Android')
+      if (targetOs === 'Linux') return !mobile && matchesOs(fp.platform, 'Linux')
+      return matchesOs(fp.platform, targetOs)
+    })
+    if (pool.length > 0) {
+      chosen = pool[Math.floor(Math.random() * pool.length)] ?? null
+    }
+  }
+  let basePatch: Partial<ProfileForm> = {}
+  if (chosen) {
+    let picks: {
+      hardware_concurrency?: number
+      device_memory?: number
+      platform_version?: string
+    } = {}
+    try {
+      picks = await nativeFingerprintApi.enrich(chosen.id)
+    } catch {
+      /* keep fingerprint defaults */
+    }
+    const templated = fromStored({
+      ...structuredClone(chosen.payload ?? {}),
+      _meta: { gpu_preset_id: chosen.id },
+    })
+    basePatch = {
+      ...templated,
+      id: currentForm.id,
+      rev: currentForm.rev,
+      name: currentForm.name,
+      notes: currentForm.notes,
+      cookies_file: currentForm.cookies_file,
+      proxy_id: currentForm.proxy_id,
+      gpu_preset_id: chosen.id,
+      hardware_concurrency: picks.hardware_concurrency ?? templated.hardware_concurrency,
+      device_memory: picks.device_memory ?? templated.device_memory,
+      platform_version: pickedPlatformVersion(picks.platform_version, chosen.payload),
+    }
+  }
+  const folder = template.folderId
+    ? (workspace.state.folders.find((row) => row.id === template.folderId)?.name ?? '')
+    : ''
+  const knownTags = new Set(useTags.getState().tags.map((tag) => tag.id))
+  patchForm({
+    ...basePatch,
+    ...templatePreset(template),
+    ...(chosen ? { gpu_preset_id: chosen.id } : {}),
+  })
+  patchDraft({
+    folder,
+    tagIds: template.tagIds.filter((id) => knownTags.has(id)),
+  })
+  const extraLaunchArgs = templateExtraLaunchArgs(template)
+  useNativeForm.setState({
+    selectedTemplateId: template.id,
+    ...(extraLaunchArgs === undefined ? {} : { extraLaunchArgs }),
+  })
+}
+
+export async function saveNativeProfileTemplateFromForm(
+  name: string,
+  isDefault: boolean,
+) {
+  const context = useNativeForm.getState()
+  const draft = useProfileForm.getState().draft
+  if (!draft) throw new Error('Profile 表单尚未加载')
+  const allowlist =
+    useNativeSettings.getState().value?.shardbrowserLaunchArgAllowlist ?? ''
+  const argsProblem = launchArgsProblem(context.extraLaunchArgs, allowlist)
+  if (argsProblem) throw new Error(argsProblem)
+  if (draft.newTags.length > 0)
+    throw new Error('请先创建 Profile 或删除未保存的新标签，再另存为模板')
+  const trimmed = name.trim()
+  if (!trimmed) throw new Error('请填写模板名称')
+  if (Array.from(trimmed).length > 64) throw new Error('模板名称最多 64 个字符')
+  if (!context.connectionId) throw new Error('请先选择 Workspace')
+  const folderId = draft.folder
+    ? (workspace.state.folders.find((row) => row.name === draft.folder)?.id ?? null)
+    : null
+  const saved = await nativeProfileTemplateApi.save(context.connectionId, {
+    id: null,
+    name: trimmed,
+    isDefault,
+    folderId,
+    tagIds: [...draft.tagIds],
+    sourcePresetId: draft.form.gpu_preset_id || null,
+    sourceOs: templateSourceOsFromUserAgent(draft.form.user_agent),
+    settings: templateSettingsFromForm(draft.form, context.extraLaunchArgs),
+  })
+  const templates = await nativeProfileTemplateApi
+    .list(context.connectionId)
+    .catch(() => [...context.templates.filter((row) => row.id !== saved.id), saved])
+  useNativeForm.setState({ templates, selectedTemplateId: saved.id })
+  toast.saved(t('raccoon.presets.savedToast', { name: saved.name }))
+  return saved
 }

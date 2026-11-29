@@ -1,16 +1,79 @@
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 pub(crate) const WINDOW_SORT_SEQUENCE: &str = "window_sort_order";
 const DATABASE_VERSION: i64 = 4;
 
-pub fn open_database(path: &PathBuf) -> Result<Connection, String> {
+#[derive(Clone, PartialEq, Eq)]
+struct DatabaseStamp {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    created: Option<SystemTime>,
+}
+
+static INITIALIZED_DATABASES: OnceLock<Mutex<HashMap<PathBuf, DatabaseStamp>>> = OnceLock::new();
+
+fn database_stamp(path: &Path) -> Option<(PathBuf, DatabaseStamp)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if metadata.len() == 0 {
+        return None;
+    }
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(unix)]
+    let stamp = {
+        use std::os::unix::fs::MetadataExt;
+        DatabaseStamp {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            created: metadata.created().ok(),
+        }
+    };
+    #[cfg(not(unix))]
+    let stamp = {
+        let created = metadata.created().ok()?;
+        DatabaseStamp {
+            created: Some(created),
+        }
+    };
+    Some((key, stamp))
+}
+
+pub(crate) fn invalidate_database_cache(path: &Path) {
+    let Some(lock) = INITIALIZED_DATABASES.get() else {
+        return;
+    };
+    if let Ok(mut cache) = lock.lock() {
+        cache.remove(path);
+        if let Ok(canonical) = std::fs::canonicalize(path) {
+            cache.remove(&canonical);
+        }
+    }
+}
+
+pub fn open_database(path: &Path) -> Result<Connection, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|_| "无法创建数据目录")?;
     }
+    let pre_open_stamp = database_stamp(path);
     let mut db = Connection::open(path).map_err(|_| "无法打开本地数据库")?;
-    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")
-        .map_err(|_| "无法初始化数据库")?;
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;",
+    )
+    .map_err(|_| "无法初始化数据库")?;
+
+    if let Some((ref key, ref stamp)) = pre_open_stamp
+        && let Ok(cache) = INITIALIZED_DATABASES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+        && cache.get(key) == Some(stamp)
+    {
+        return Ok(db);
+    }
 
     let has_schema: Option<i64> = db
         .query_row(
@@ -36,7 +99,14 @@ pub fn open_database(path: &PathBuf) -> Result<Connection, String> {
         if existing.iter().any(|name| {
             !matches!(
                 name.as_str(),
-                "network_proxy" | "cloakbrowser_license" | "plugin_entitlements"
+                "network_proxy"
+                    | "cloakbrowser_license"
+                    | "plugin_entitlements"
+                    | "profile_secrets"
+                    | "profile_secret_refs"
+                    | "profile_templates"
+                    | "profile_activity"
+                    | "workbench_settings"
             )
         }) {
             return Err("此数据库不是 Raccoon 0.2 工作区，旧数据需通过独立工具迁移".into());
@@ -53,8 +123,13 @@ pub fn open_database(path: &PathBuf) -> Result<Connection, String> {
     if count != 1 || version != Some(DATABASE_VERSION) {
         return Err("此数据库版本不受 Raccoon 0.2 支持".into());
     }
+    let _: Option<String> = db
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .optional()
+        .map_err(|_| "无法启用数据库 WAL 模式")?;
+    db.execute_batch("PRAGMA synchronous=NORMAL;")
+        .map_err(|_| "无法配置数据库同步策略")?;
     ensure_folder_appearance(&mut db)?;
-    ensure_scope_triggers(&mut db)?;
     let sequence: i64 = db
         .query_row(
             "SELECT value FROM browser_sequences WHERE name=?1",
@@ -65,6 +140,7 @@ pub fn open_database(path: &PathBuf) -> Result<Connection, String> {
     if sequence < 0 {
         return Err("窗口排序数据缺失或损坏，数据库无法打开".into());
     }
+    ensure_profile_protection(&mut db)?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS browser_proxy_library(id TEXT PRIMARY KEY,record_json TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS browser_proxy_tests(
@@ -73,6 +149,10 @@ pub fn open_database(path: &PathBuf) -> Result<Connection, String> {
            record_json TEXT NOT NULL
          );
          CREATE INDEX IF NOT EXISTS browser_proxy_tests_history ON browser_proxy_tests(proxy_id,sequence);
+         CREATE TABLE IF NOT EXISTS browser_proxy_rotation(
+           proxy_id TEXT PRIMARY KEY REFERENCES browser_proxy_library(id) ON DELETE CASCADE,
+           url TEXT NOT NULL
+         );
          CREATE TRIGGER IF NOT EXISTS profile_proxy_reference_insert BEFORE INSERT ON profile_records
            WHEN json_extract(NEW.record_json,'$.proxy_id') IS NOT NULL AND NOT EXISTS(
              SELECT 1 FROM browser_proxy_library WHERE id=json_extract(NEW.record_json,'$.proxy_id')
@@ -92,6 +172,7 @@ pub fn open_database(path: &PathBuf) -> Result<Connection, String> {
              ) BEGIN SELECT RAISE(ABORT,'bound proxy is missing'); END;
          CREATE TRIGGER IF NOT EXISTS browser_proxy_reference_delete BEFORE DELETE ON browser_proxy_library
            WHEN EXISTS(SELECT 1 FROM profile_records WHERE json_extract(record_json,'$.proxy_id')=OLD.id)
+             OR EXISTS(SELECT 1 FROM profile_secret_refs WHERE kind='proxy' AND ref_id=OLD.id)
              OR EXISTS(SELECT 1 FROM browser_operations WHERE phase NOT IN('committed','failed','cancelled')
                AND (json_extract(record_json,'$.payload.record.proxy_id')=OLD.id
                  OR json_extract(record_json,'$.payload.previous.proxy_id')=OLD.id))
@@ -102,13 +183,75 @@ pub fn open_database(path: &PathBuf) -> Result<Connection, String> {
     super::workbench_trash::ensure_schema(&mut db)?;
     super::shardbrowser_extensions::ensure_schema(&mut db)?;
     super::shardbrowser_bookmarks::ensure_schema(&mut db)?;
+    ensure_scope_triggers(&mut db)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .map_err(|_| "无法设置数据库权限")?;
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            match std::fs::set_permissions(
+                Path::new(&sidecar),
+                std::fs::Permissions::from_mode(0o600),
+            ) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {}
+            }
+        }
+    }
+    if let Some((key, stamp)) = database_stamp(path)
+        && let Ok(mut cache) = INITIALIZED_DATABASES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+    {
+        cache.insert(key, stamp);
     }
     Ok(db)
+}
+
+fn ensure_profile_protection(db: &mut Connection) -> Result<(), String> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS profile_secrets(
+           profile_id TEXT PRIMARY KEY,
+           sealed_json TEXT NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS profile_secret_refs(
+           profile_id TEXT NOT NULL REFERENCES profile_records(id) ON DELETE CASCADE,
+           kind TEXT NOT NULL,
+           ref_id TEXT NOT NULL,
+           PRIMARY KEY(profile_id, kind, ref_id)
+         );
+         CREATE INDEX IF NOT EXISTS idx_profile_secret_refs_lookup
+           ON profile_secret_refs(kind, ref_id);
+         CREATE TABLE IF NOT EXISTS profile_templates(
+           id TEXT PRIMARY KEY,
+           connection_id TEXT NOT NULL,
+           name TEXT NOT NULL,
+           is_default INTEGER NOT NULL DEFAULT 0,
+           record_json TEXT NOT NULL,
+           updated_at INTEGER NOT NULL
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS profile_template_name
+           ON profile_templates(connection_id,name COLLATE NOCASE);
+         CREATE UNIQUE INDEX IF NOT EXISTS profile_template_default
+           ON profile_templates(connection_id) WHERE is_default=1;
+         CREATE TABLE IF NOT EXISTS workbench_settings(
+           id INTEGER PRIMARY KEY CHECK(id=1),
+           record_json TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS profile_activity(
+           profile_id TEXT PRIMARY KEY REFERENCES profile_records(id) ON DELETE CASCADE,
+           launches INTEGER NOT NULL DEFAULT 0,
+           total_ms INTEGER NOT NULL DEFAULT 0,
+           running_since INTEGER,
+           last_running INTEGER
+         );",
+    )
+    .map_err(|_| "无法初始化 Profile 密封与模板数据".into())
 }
 
 /// Refresh the scope triggers in existing 0.2 databases. Connections store
@@ -122,6 +265,12 @@ fn ensure_scope_triggers(db: &mut Connection) -> Result<(), String> {
         "DROP TRIGGER IF EXISTS group_connection_scope_insert;
          DROP TRIGGER IF EXISTS window_group_scope_insert;
          DROP TRIGGER IF EXISTS window_group_scope_update;
+         DROP TRIGGER IF EXISTS browser_proxy_reference_delete;
+         DROP TRIGGER IF EXISTS shardbrowser_extension_delete_referenced;
+         DROP TRIGGER IF EXISTS browser_profile_tags_insert;
+         DROP TRIGGER IF EXISTS browser_profile_tags_update;
+         DROP TRIGGER IF EXISTS browser_operation_tags_insert;
+         DROP TRIGGER IF EXISTS browser_operation_tags_update;
          CREATE TRIGGER group_connection_scope_insert BEFORE INSERT ON groups
            WHEN NOT EXISTS(SELECT 1 FROM browser_connections WHERE id=NEW.connection_id AND provider=json_quote(NEW.provider_id))
            BEGIN SELECT RAISE(ABORT,'folder provider does not match connection'); END;
@@ -136,7 +285,127 @@ fn ensure_scope_triggers(db: &mut Connection) -> Result<(), String> {
              SELECT 1 FROM groups WHERE id=NEW.group_id
                AND provider_id=json_extract(NEW.record_json,'$.binding.provider_id')
                AND connection_id=json_extract(NEW.record_json,'$.binding.connection_id')
-           ) BEGIN SELECT RAISE(ABORT,'window group belongs to a different workspace'); END;",
+           ) BEGIN SELECT RAISE(ABORT,'window group belongs to a different workspace'); END;
+         CREATE TRIGGER browser_proxy_reference_delete BEFORE DELETE ON browser_proxy_library
+           WHEN EXISTS(SELECT 1 FROM profile_records WHERE json_extract(record_json,'$.proxy_id')=OLD.id)
+             OR EXISTS(SELECT 1 FROM profile_secret_refs WHERE kind='proxy' AND ref_id=OLD.id)
+             OR EXISTS(SELECT 1 FROM browser_operations WHERE phase NOT IN('committed','failed','cancelled')
+               AND (json_extract(record_json,'$.payload.record.proxy_id')=OLD.id
+                 OR json_extract(record_json,'$.payload.previous.proxy_id')=OLD.id))
+           BEGIN SELECT RAISE(ABORT,'proxy is referenced'); END;
+         CREATE TRIGGER shardbrowser_extension_delete_referenced
+         BEFORE DELETE ON shardbrowser_extensions
+         WHEN EXISTS(
+           SELECT 1 FROM profile_records AS profile,
+             json_each(profile.record_json,'$.settings.shardbrowser._meta.extensions') AS selected
+           WHERE profile.connection_id=OLD.connection_id
+             AND profile.provider_id='shardbrowser'
+             AND selected.value=OLD.id
+         )
+           OR EXISTS(
+             SELECT 1 FROM profile_secret_refs AS secret_ref
+               JOIN profile_records AS profile ON profile.id=secret_ref.profile_id
+             WHERE secret_ref.kind='extension'
+               AND secret_ref.ref_id=OLD.id
+               AND profile.connection_id=OLD.connection_id
+           )
+           OR EXISTS(
+             SELECT 1 FROM browser_operations AS operation,
+               json_each(operation.record_json,'$.payload.record.settings.shardbrowser._meta.extensions') AS selected
+             WHERE operation.connection_id=OLD.connection_id
+               AND operation.phase NOT IN('committed','failed','cancelled')
+               AND selected.value=OLD.id
+           )
+         BEGIN SELECT RAISE(ABORT,'extension is referenced'); END;
+         CREATE TRIGGER browser_profile_tags_insert AFTER INSERT ON profile_records
+         BEGIN
+           SELECT CASE
+             WHEN json_type(NEW.record_json,'$.tag_ids') IS NOT NULL
+               AND json_type(NEW.record_json,'$.tag_ids') NOT IN ('null','array')
+             THEN RAISE(ABORT,'tag ids must be an array')
+             WHEN (json_type(NEW.record_json,'$.tag_ids') IS NULL OR json_type(NEW.record_json,'$.tag_ids')='null')
+               AND json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') IS NOT NULL
+               AND json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') NOT IN ('null','array')
+             THEN RAISE(ABORT,'tag ids must be an array')
+           END;
+           SELECT CASE WHEN EXISTS(
+             SELECT 1 FROM json_each(COALESCE(
+               CASE WHEN json_type(NEW.record_json,'$.tag_ids')='array' THEN json_extract(NEW.record_json,'$.tag_ids') END,
+               CASE WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids')='array' THEN json_extract(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') END,
+               '[]'
+             )) AS given
+             WHERE given.type != 'text' OR NOT EXISTS(
+               SELECT 1 FROM browser_tags WHERE connection_id=NEW.connection_id AND id=given.value
+             )
+           ) THEN RAISE(ABORT,'tag belongs to a different workspace or is missing') END;
+           DELETE FROM browser_profile_tags WHERE profile_id=NEW.id;
+           INSERT INTO browser_profile_tags(connection_id,profile_id,tag_id,position)
+             SELECT NEW.connection_id,NEW.id,value,MIN(CAST(key AS INTEGER))
+             FROM json_each(COALESCE(
+               CASE WHEN json_type(NEW.record_json,'$.tag_ids')='array' THEN json_extract(NEW.record_json,'$.tag_ids') END,
+               CASE WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids')='array' THEN json_extract(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') END,
+               '[]'
+             )) GROUP BY value;
+         END;
+         CREATE TRIGGER browser_profile_tags_update AFTER UPDATE OF record_json ON profile_records
+           WHEN COALESCE(json_extract(OLD.record_json,'$.tag_ids'), json_extract(OLD.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids'))
+             IS NOT COALESCE(json_extract(NEW.record_json,'$.tag_ids'), json_extract(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids'))
+             OR json_type(NEW.record_json,'$.tag_ids') NOT IN ('null','array')
+         BEGIN
+           SELECT CASE
+             WHEN json_type(NEW.record_json,'$.tag_ids') IS NOT NULL
+               AND json_type(NEW.record_json,'$.tag_ids') NOT IN ('null','array')
+             THEN RAISE(ABORT,'tag ids must be an array')
+             WHEN (json_type(NEW.record_json,'$.tag_ids') IS NULL OR json_type(NEW.record_json,'$.tag_ids')='null')
+               AND json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') IS NOT NULL
+               AND json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') NOT IN ('null','array')
+             THEN RAISE(ABORT,'tag ids must be an array')
+           END;
+           SELECT CASE WHEN EXISTS(
+             SELECT 1 FROM json_each(COALESCE(
+               CASE WHEN json_type(NEW.record_json,'$.tag_ids')='array' THEN json_extract(NEW.record_json,'$.tag_ids') END,
+               CASE WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids')='array' THEN json_extract(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') END,
+               '[]'
+             )) AS given
+             WHERE given.type != 'text' OR NOT EXISTS(
+               SELECT 1 FROM browser_tags WHERE connection_id=NEW.connection_id AND id=given.value
+             )
+           ) THEN RAISE(ABORT,'tag belongs to a different workspace or is missing') END;
+           DELETE FROM browser_profile_tags WHERE profile_id=NEW.id;
+           INSERT INTO browser_profile_tags(connection_id,profile_id,tag_id,position)
+             SELECT NEW.connection_id,NEW.id,value,MIN(CAST(key AS INTEGER))
+             FROM json_each(COALESCE(
+               CASE WHEN json_type(NEW.record_json,'$.tag_ids')='array' THEN json_extract(NEW.record_json,'$.tag_ids') END,
+               CASE WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids')='array' THEN json_extract(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') END,
+               '[]'
+             )) GROUP BY value;
+         END;
+         CREATE TRIGGER browser_operation_tags_insert BEFORE INSERT ON browser_operations
+           WHEN NEW.phase NOT IN('committed','cancelled','failed')
+         BEGIN
+           SELECT CASE WHEN EXISTS(
+             SELECT 1 FROM json_tree(NEW.record_json,'$.payload') AS field
+             WHERE field.key IN('tag_ids','tagIds','raccoon_tag_ids') AND field.type!='null' AND (field.type!='array' OR EXISTS(
+               SELECT 1 FROM json_each(field.value) AS given
+               WHERE given.type!='text' OR NOT EXISTS(
+                 SELECT 1 FROM browser_tags WHERE connection_id=NEW.connection_id AND id=given.value
+               )
+             ))
+           ) THEN RAISE(ABORT,'operation tag belongs to a different workspace or is missing') END;
+         END;
+         CREATE TRIGGER browser_operation_tags_update BEFORE UPDATE ON browser_operations
+           WHEN NEW.phase NOT IN('committed','cancelled','failed')
+         BEGIN
+           SELECT CASE WHEN EXISTS(
+             SELECT 1 FROM json_tree(NEW.record_json,'$.payload') AS field
+             WHERE field.key IN('tag_ids','tagIds','raccoon_tag_ids') AND field.type!='null' AND (field.type!='array' OR EXISTS(
+               SELECT 1 FROM json_each(field.value) AS given
+               WHERE given.type!='text' OR NOT EXISTS(
+                 SELECT 1 FROM browser_tags WHERE connection_id=NEW.connection_id AND id=given.value
+               )
+             ))
+           ) THEN RAISE(ABORT,'operation tag belongs to a different workspace or is missing') END;
+         END;",
     )
     .map_err(|_| "无法更新 Folder 作用域校验")?;
     tx.commit().map_err(|_| "无法保存 Folder 作用域校验".into())

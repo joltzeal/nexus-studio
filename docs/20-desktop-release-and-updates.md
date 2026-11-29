@@ -561,14 +561,14 @@ Node 专用的 JIT entitlement 授予 Rust 主程序。
 ## CI 与自动发布
 
 `.github/workflows/ci.yml` 在 macOS/Windows 和 Linux 上运行源码检查。
-`.github/workflows/release.yml` 仅在 `v*` 标签触发，构建 macOS arm64 与
-macOS x64，使用 GitHub Actions 的 `TAURI_SIGNING_PRIVATE_KEY` 签名更新包。
+`.github/workflows/release.yml` 仅在 `v*` 标签触发，构建 macOS arm64、
+macOS x64 与 Windows x64（`x86_64-pc-windows-msvc`），使用 GitHub Actions 的 `TAURI_SIGNING_PRIVATE_KEY` 签名更新包。
 `prepare` 先核对应用版本和已存在的远端标签，再创建 Release 草稿。
-两个架构向同一草稿上传安装包、签名更新归档和 `latest.json`，
+三个目标向同一草稿上传安装包、签名更新归档和 `latest.json`，
 macOS 继续执行最终包内运行时检查。`publish` 作业依赖整个 `package` 矩阵；
-两个架构都通过并出现在更新清单后，工作流公开版本化 Release 并设为 GitHub Latest，
-新客户端从这个端点读取 `latest.json`。同一份清单也同步到早期 0.2 客户端
-已配置的 `raccoon-v2` 下载地址。任一架构失败时保留草稿。
+三个平台目标都通过并出现在更新清单后，工作流以 `--latest` 公开版本化 Release，
+并将 `latest.json` 上传到独立的 `raccoon-v2` 通道（`tauri.v2.conf.json` 固定读取该地址）。
+任一目标失败时保留草稿。
 无需用户手动将草稿转为正式发布。
 签名密钥不进入源码。本地备份位于开发机的
 `~/Library/Application Support/Nexus Studio Release/updater.key`；丢失密钥后，

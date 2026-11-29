@@ -8,8 +8,9 @@ import {
   DialogModal,
   EmptyState,
   Input,
-  Modal,
   SegmentControl,
+  useLatched,
+  usePresence,
   type DataListColumn,
   type MenuItem,
 } from '@proxyshard/shardx-ui-kit'
@@ -23,12 +24,27 @@ import {
   NavSettingsIcon,
   RefreshIcon,
 } from '../../shared/icons'
-import { ListColumn } from '../../shared/ui/ListColumn'
+import { useT, type T } from '../../shared/i18n'
+import { useListEndRoom } from '../../shared/ui/ListColumn'
+import { LoadingRows } from '../../shared/ui/ListStates'
+import {
+  PeekBody,
+  PeekHeader,
+  PeekPanel,
+  PeekSection,
+  PropertySheet,
+} from '../../shared/ui/peek'
 import { PageHeader } from '../../widgets/PageHeader'
-import { PluginFilterRow, PluginSearch } from './PluginFilterRow'
-import { PluginRowAction } from './PluginRowAction'
-import { PluginWorkspace } from './PluginWorkspace'
 import { PluginConfigurationDialog } from './PluginConfigurationDialog'
+import {
+  PluginBulkAction,
+  PluginBulkBar,
+  PluginPageLayout,
+  PluginPropertyRow,
+  focusPluginRow,
+  usePeekDismiss,
+} from './PluginLayout'
+import { PluginRowAction } from './PluginRowAction'
 import { PluginNavigationIcon } from '../../raccoon/plugins/PluginNavigationIcon'
 import { pluginApi } from '../../raccoon/plugins/api'
 import { validatePluginCard } from '../../raccoon/plugins/license-card'
@@ -55,22 +71,35 @@ type PluginRow = {
   market: MarketEntry | null
 }
 
-const STATE_LABELS: Record<PluginState, string> = {
-  available: '本地可安装',
-  starting: '启动中',
-  running: '运行中',
-  retrying: '后台重试',
-  unlicensed: '需要激活',
+function stateLabel(t: T, state: PluginState): string {
+  switch (state) {
+    case 'available':
+      return t('raccoon.plugins.stateAvailable')
+    case 'starting':
+      return t('raccoon.profileDetails.stateStarting')
+    case 'running':
+      return t('raccoon.profileDetails.stateRunning')
+    case 'retrying':
+      return t('raccoon.plugins.stateRetrying')
+    case 'unlicensed':
+      return t('raccoon.plugins.stateUnlicensed')
+  }
 }
 
-const STATE_COLORS: Record<PluginState, 'gray' | 'information' | 'success' | 'warning'> =
-  {
-    available: 'gray',
-    starting: 'information',
-    running: 'success',
-    retrying: 'warning',
-    unlicensed: 'warning',
-  }
+const STATE_COLORS: Record<
+  PluginState,
+  'gray' | 'information' | 'success' | 'warning'
+> = {
+  available: 'gray',
+  starting: 'information',
+  running: 'success',
+  retrying: 'warning',
+  unlicensed: 'warning',
+}
+
+function rowKey(row: PluginRow): string {
+  return `${row.kind}:${row.id}`
+}
 
 function checkedText(seconds: string | null): string {
   if (seconds === null) return '尚未检查'
@@ -99,7 +128,7 @@ function errorMessage(cause: unknown): string {
 }
 
 function capabilityText(capabilities: string[]): string {
-  return capabilities.join(' · ') || '未声明能力'
+  return capabilities.join(' / ') || '未声明能力'
 }
 
 function licenseText(status: PluginLicenseStatus | undefined): string {
@@ -119,19 +148,20 @@ function pluginCardError(value: string): string | null {
 export function PluginsPage({
   onOpenPlugin,
 }: { onOpenPlugin?: (id: string) => void } = {}) {
+  const t = useT()
   const [tab, setTab] = useState<PluginTab>('installed')
   const [status, setStatus] = useState<PageStatus>('loading')
   const [plugins, setPlugins] = useState<PluginView[]>([])
   const [market, setMarket] = useState<MarketStatus | null>(null)
   const [licenses, setLicenses] = useState<Record<string, PluginLicenseStatus>>({})
   const [search, setSearch] = useState('')
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [openedKey, setOpenedKey] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [inspecting, setInspecting] = useState<PluginView | null>(null)
-  const [marketInspecting, setMarketInspecting] = useState<MarketEntry | null>(null)
   const [replacing, setReplacing] = useState<MarketEntry | null>(null)
-  const [removing, setRemoving] = useState<PluginView | null>(null)
+  const [removing, setRemoving] = useState<PluginView[]>([])
   const [storeOpen, setStoreOpen] = useState(false)
   const [configurationOpen, setConfigurationOpen] = useState(false)
   const [storeDraft, setStoreDraft] = useState('')
@@ -221,7 +251,10 @@ export function PluginsPage({
       .filter((plugin) => plugin.source !== 'workspace')
       .map((plugin) => plugin.id),
   )
-  const updates = new Map((market?.entries ?? []).map((entry) => [entry.id, entry]))
+  const updates = useMemo(
+    () => new Map((market?.entries ?? []).map((entry) => [entry.id, entry])),
+    [market?.entries],
+  )
   const updateCount = (market?.entries ?? []).filter(
     (entry) => entry.state === 'update' && installedIds.has(entry.id),
   ).length
@@ -247,47 +280,68 @@ export function PluginsPage({
       .map((entry) => entry.id),
   ]).size
 
+  const unfilteredRows = useMemo<PluginRow[]>(() => {
+    return tab === 'installed'
+      ? plugins.map((plugin) => ({
+          kind: 'installed' as const,
+          id: plugin.id,
+          name: plugin.name,
+          version: plugin.version,
+          capabilities: plugin.capabilities,
+          description:
+            plugin.lastError ??
+            (plugin.state === 'available'
+              ? '本地开发目录中发现的插件包'
+              : capabilityText(plugin.capabilities)),
+          plugin,
+          market: updates.get(plugin.id) ?? null,
+        }))
+      : (market?.entries ?? []).map((entry) => ({
+          kind: 'market' as const,
+          id: entry.id,
+          name: entry.name,
+          version: entry.version,
+          capabilities: entry.capabilities,
+          description:
+            entry.changelog || entry.description || capabilityText(entry.capabilities),
+          plugin:
+            plugins.find(
+              (plugin) => plugin.id === entry.id && plugin.state !== 'available',
+            ) ?? null,
+          market: entry,
+        }))
+  }, [market?.entries, plugins, tab, updates])
+
   const rows = useMemo<PluginRow[]>(() => {
-    const source =
-      tab === 'installed'
-        ? plugins.map((plugin) => ({
-            kind: 'installed' as const,
-            id: plugin.id,
-            name: plugin.name,
-            version: plugin.version,
-            capabilities: plugin.capabilities,
-            description:
-              plugin.lastError ??
-              (plugin.state === 'available'
-                ? '本地开发目录中发现的插件包'
-                : capabilityText(plugin.capabilities)),
-            plugin,
-            market: updates.get(plugin.id) ?? null,
-          }))
-        : (market?.entries ?? []).map((entry) => ({
-            kind: 'market' as const,
-            id: entry.id,
-            name: entry.name,
-            version: entry.version,
-            capabilities: entry.capabilities,
-            description:
-              entry.changelog || entry.description || capabilityText(entry.capabilities),
-            plugin:
-              plugins.find(
-                (plugin) => plugin.id === entry.id && plugin.state !== 'available',
-              ) ?? null,
-            market: entry,
-          }))
     const query = search.trim().toLowerCase()
-    if (!query) return source
-    return source.filter(
+    if (!query) return unfilteredRows
+    return unfilteredRows.filter(
       (row) =>
         row.name.toLowerCase().includes(query) ||
         row.id.toLowerCase().includes(query) ||
         row.description.toLowerCase().includes(query) ||
         row.capabilities.some((capability) => capability.toLowerCase().includes(query)),
     )
-  }, [market?.entries, plugins, search, tab, updates])
+  }, [search, unfilteredRows])
+
+  useEffect(() => {
+    const available = new Set(rows.map(rowKey))
+    setSelected((prev) => {
+      const next = new Set([...prev].filter((key) => available.has(key)))
+      return next.size === prev.size ? prev : next
+    })
+  }, [rows])
+
+  const activeRow = useMemo(
+    () => unfilteredRows.find((row) => rowKey(row) === openedKey) ?? null,
+    [openedKey, unfilteredRows],
+  )
+  const closePeek = useCallback(() => {
+    const key = openedKey
+    setOpenedKey(null)
+    focusPluginRow(key)
+  }, [openedKey])
+  usePeekDismiss(activeRow !== null, closePeek)
 
   async function run(
     key: string,
@@ -434,7 +488,7 @@ export function PluginsPage({
       const failures: string[] = []
       let updated = 0
       for (const [index, entry] of candidates.entries()) {
-        setNotice(`正在更新 ${index + 1}/${candidates.length} · ${entry.name}`)
+        setNotice(`正在更新 ${index + 1}/${candidates.length} / ${entry.name}`)
         try {
           await pluginApi.installMarket(entry)
           updated++
@@ -475,11 +529,95 @@ export function PluginsPage({
     return !needsLicense(row) || hasUsablePluginLicense(state?.state)
   }
 
+  const selectedRows = useMemo(
+    () => rows.filter((row) => selected.has(rowKey(row))),
+    [rows, selected],
+  )
+  const batchMarketTargets = useMemo(
+    () =>
+      selectedRows.filter(
+        (row) =>
+          row.plugin?.source !== 'workspace' &&
+          licensed(row) &&
+          row.market &&
+          (row.kind === 'market'
+            ? row.market.state === 'install' || row.market.state === 'update'
+            : row.market.state === 'update'),
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [licenses, selectedRows],
+  )
+  const batchLocalTargets = useMemo(
+    () =>
+      selectedRows.filter(
+        (row) =>
+          row.kind === 'installed' &&
+          row.plugin?.state === 'available' &&
+          Boolean(row.plugin.sourceDirectory) &&
+          licensed(row),
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [licenses, selectedRows],
+  )
+  const batchRemoveTargets = useMemo(
+    () =>
+      selectedRows
+        .map((row) => row.plugin)
+        .filter(
+          (plugin): plugin is PluginView =>
+            plugin !== null &&
+            plugin.source !== 'workspace' &&
+            plugin.state !== 'available',
+        ),
+    [selectedRows],
+  )
+  const bottomInset = useListEndRoom(selectedRows.length > 0)
+
+  async function installBatchMarket() {
+    if (batchMarketTargets.length === 0 || busy !== null) return
+    await run('batch-market', async () => {
+      const failures: string[] = []
+      let done = 0
+      for (const row of batchMarketTargets) {
+        if (!row.market) continue
+        try {
+          await pluginApi.installMarket(row.market)
+          done++
+        } catch (cause) {
+          failures.push(`${row.name}：${errorMessage(cause)}`)
+        }
+      }
+      setSelected(new Set())
+      setNotice(`已处理 ${done}/${batchMarketTargets.length} 个插件`)
+      if (failures.length > 0) throw new Error(failures.join('；'))
+    })
+  }
+
+  async function installBatchLocal() {
+    if (batchLocalTargets.length === 0 || busy !== null) return
+    await run('batch-local', async () => {
+      const failures: string[] = []
+      let done = 0
+      for (const row of batchLocalTargets) {
+        if (!row.plugin?.sourceDirectory) continue
+        try {
+          await pluginApi.installLocal(row.plugin.sourceDirectory)
+          done++
+        } catch (cause) {
+          failures.push(`${row.name}：${errorMessage(cause)}`)
+        }
+      }
+      setSelected(new Set())
+      setNotice(`已安装 ${done}/${batchLocalTargets.length} 个本地插件`)
+      if (failures.length > 0) throw new Error(failures.join('；'))
+    })
+  }
+
   function primaryAction(row: PluginRow) {
     if (row.plugin?.source === 'workspace') {
       return (
         <Badge size="small" color="information">
-          源码调试
+          {t('raccoon.plugins.workspaceDebugBadge')}
         </Badge>
       )
     }
@@ -487,7 +625,7 @@ export function PluginsPage({
       const entry = row.market
       return (
         <PluginRowAction
-          label="替换已安装插件"
+          label={t('raccoon.plugins.replaceInstalled')}
           icon={<RefreshIcon className="size-3.5" />}
           disabled={busy !== null}
           onClick={() => setReplacing(entry)}
@@ -497,7 +635,7 @@ export function PluginsPage({
     if (!licensed(row)) {
       return (
         <PluginRowAction
-          label="激活插件"
+          label={t('raccoon.plugins.activatePlugin')}
           icon={<KeyIcon className="size-3.5" />}
           disabled={busy !== null}
           onClick={() => openLicense(row)}
@@ -509,12 +647,16 @@ export function PluginsPage({
       if (entry.state === 'current')
         return (
           <Badge size="small" color="success">
-            已安装
+            {t('raccoon.lab.installed')}
           </Badge>
         )
       return (
         <PluginRowAction
-          label={entry.state === 'update' ? '更新插件' : '安装插件'}
+          label={
+            entry.state === 'update'
+              ? t('raccoon.plugins.updatePlugin')
+              : t('raccoon.plugins.installPlugin')
+          }
           icon={
             entry.state === 'update' ? (
               <RefreshIcon className="size-3.5" />
@@ -531,7 +673,7 @@ export function PluginsPage({
     if (row.plugin?.state === 'available') {
       return (
         <PluginRowAction
-          label="安装本地插件"
+          label={t('raccoon.plugins.installLocalPlugin')}
           icon={<DownloadIcon className="size-3.5" />}
           isLoading={busy === `local:${row.id}`}
           disabled={busy !== null || !row.plugin.sourceDirectory}
@@ -550,7 +692,7 @@ export function PluginsPage({
       const entry = row.market
       return (
         <PluginRowAction
-          label="更新插件"
+          label={t('raccoon.plugins.updatePlugin')}
           icon={<RefreshIcon className="size-3.5" />}
           isLoading={busy === `market:${row.id}`}
           disabled={busy !== null}
@@ -561,7 +703,7 @@ export function PluginsPage({
     if (onOpenPlugin && row.plugin?.enabled)
       return (
         <PluginRowAction
-          label="打开插件页面"
+          label={t('raccoon.plugins.openPluginPage')}
           icon={<ExternalLinkIcon className="size-3.5" />}
           onClick={() => onOpenPlugin(row.id)}
         />
@@ -570,24 +712,28 @@ export function PluginsPage({
   }
 
   function menuItems(row: PluginRow): MenuItem[] {
-    const items: MenuItem[] = []
-    if (row.plugin) {
-      items.push({
-        label: '查看清单',
+    const items: MenuItem[] = [
+      {
+        label:
+          row.kind === 'market'
+            ? t('raccoon.plugins.viewReleaseInfo')
+            : t('raccoon.plugins.viewManifest'),
         icon: <InfoIcon className="size-3.5" />,
-        onSelect: () => setInspecting(row.plugin),
-      })
-    }
-    if (row.market) {
+        onSelect: () => setOpenedKey(rowKey(row)),
+      },
+    ]
+    if (onOpenPlugin && row.plugin?.enabled) {
       items.push({
-        label: '查看发布信息',
-        icon: <InfoIcon className="size-3.5" />,
-        onSelect: () => setMarketInspecting(row.market),
+        label: t('raccoon.plugins.openPluginPage'),
+        icon: <ExternalLinkIcon className="size-3.5" />,
+        onSelect: () => onOpenPlugin(row.id),
       })
     }
     if (needsLicense(row)) {
       items.push({
-        label: licensed(row) ? '查看授权' : '激活插件',
+        label: licensed(row)
+          ? t('raccoon.plugins.viewLicense')
+          : t('raccoon.plugins.activatePlugin'),
         icon: <KeyIcon className="size-3.5" />,
         onSelect: () => openLicense(row),
       })
@@ -598,7 +744,7 @@ export function PluginsPage({
       row.plugin.state !== 'available'
     ) {
       items.push({
-        label: '从本地目录重新安装',
+        label: t('raccoon.plugins.reinstallLocal'),
         icon: <RefreshIcon className="size-3.5" />,
         disabled: busy !== null || !licensed(row),
         onSelect: () =>
@@ -615,13 +761,14 @@ export function PluginsPage({
       row.plugin.source !== 'workspace' &&
       row.plugin.state !== 'available'
     ) {
+      const target = row.plugin
       if (items.length > 0) items.push({ type: 'separator' })
       items.push({
-        label: '卸载',
+        label: t('raccoon.plugins.uninstall'),
         icon: <DeleteIcon className="size-3.5" />,
         danger: true,
         disabled: busy !== null,
-        onSelect: () => setRemoving(row.plugin),
+        onSelect: () => setRemoving([target]),
       })
     }
     return items
@@ -631,13 +778,13 @@ export function PluginsPage({
     () => [
       {
         id: 'plugin',
-        header: '插件',
+        header: t('raccoon.plugins.fallbackTitle'),
         width: 'minmax(250px,1.35fr)',
         className: 'text-left',
         cell: (row) => (
           <div className="flex min-w-0 items-center gap-3">
-            <span className="grid size-8 shrink-0 place-items-center rounded-control bg-bg-weak-50 text-icon-sub-600">
-              <PluginNavigationIcon plugin={row.plugin} className="size-4" />
+            <span className="grid size-[32px] shrink-0 place-items-center rounded-control bg-bg-weak-50 text-icon-sub-600">
+              <PluginNavigationIcon plugin={row.plugin} className="size-[16px]" />
             </span>
             <span className="flex min-w-0 flex-col">
               <strong className="truncate text-ui font-medium text-text-strong-950">
@@ -650,7 +797,7 @@ export function PluginsPage({
       },
       {
         id: 'capabilities',
-        header: '能力',
+        header: t('raccoon.plugins.colCapabilities'),
         width: 'minmax(170px,1fr)',
         className: 'text-left',
         cell: (row) => (
@@ -661,7 +808,7 @@ export function PluginsPage({
       },
       {
         id: 'version',
-        header: '版本',
+        header: t('raccoon.plugins.colVersion'),
         width: 'minmax(110px,.55fr)',
         className: 'text-left',
         cell: (row) => (
@@ -679,7 +826,10 @@ export function PluginsPage({
       },
       {
         id: 'status',
-        header: tab === 'installed' ? '状态' : '说明',
+        header:
+          tab === 'installed'
+            ? t('raccoon.plugins.colStatus')
+            : t('raccoon.plugins.colDescription'),
         width: 'minmax(210px,1.2fr)',
         className: 'text-left',
         cell: (row) =>
@@ -690,7 +840,7 @@ export function PluginsPage({
                 color={STATE_COLORS[row.plugin.state]}
                 dot={row.plugin.state === 'running'}
               >
-                {STATE_LABELS[row.plugin.state]}
+                {stateLabel(t, row.plugin.state)}
               </Badge>
               {row.plugin.licenseRequired && (
                 <span className="truncate text-micro text-text-soft-400">
@@ -712,7 +862,7 @@ export function PluginsPage({
           ),
       },
     ],
-    [licenses, tab],
+    [licenses, t, tab],
   )
 
   const noMatch = search.trim() !== '' && rows.length === 0
@@ -720,10 +870,12 @@ export function PluginsPage({
     tab === 'installed' ? (
       <EmptyState
         icon={<NavExtensionsIcon />}
-        title={noMatch ? `没有匹配“${search.trim()}”的插件` : '尚未安装插件'}
-        hint={
-          noMatch ? undefined : '从插件商店安装插件后，它们会在这里启动并由宿主持续管理。'
+        title={
+          noMatch
+            ? t('raccoon.plugins.noMatchTitle', { q: search.trim() })
+            : t('raccoon.plugins.emptyInstalledTitle')
         }
+        hint={noMatch ? undefined : t('raccoon.plugins.emptyInstalledHint')}
         actions={
           noMatch ? (
             <Button
@@ -732,7 +884,7 @@ export function PluginsPage({
               variant="neutral"
               onClick={() => setSearch('')}
             >
-              清除搜索
+              {t('raccoon.plugins.clearSearch')}
             </Button>
           ) : undefined
         }
@@ -742,21 +894,21 @@ export function PluginsPage({
         icon={<NavExtensionsIcon />}
         title={
           noMatch
-            ? `没有匹配“${search.trim()}”的插件`
+            ? t('raccoon.plugins.noMatchTitle', { q: search.trim() })
             : market?.storeUrl
-              ? '插件商店暂无内容'
-              : '尚未配置插件商店'
+              ? t('raccoon.plugins.emptyMarketTitle')
+              : t('raccoon.plugins.unconfiguredMarketTitle')
         }
         hint={
           noMatch
             ? undefined
             : market?.storeUrl
-              ? '当前商店没有发布可用插件。'
-              : '填写商店地址后即可浏览、安装和更新插件。'
+              ? t('raccoon.plugins.emptyMarketHint')
+              : t('raccoon.plugins.unconfiguredMarketHint')
         }
         action={
           !noMatch && !market?.storeUrl
-            ? { label: '配置商店', onClick: openStore }
+            ? { label: t('raccoon.plugins.configureStore'), onClick: openStore }
             : undefined
         }
         actions={
@@ -767,7 +919,7 @@ export function PluginsPage({
               variant="neutral"
               onClick={() => setSearch('')}
             >
-              清除搜索
+              {t('raccoon.plugins.clearSearch')}
             </Button>
           ) : undefined
         }
@@ -777,8 +929,19 @@ export function PluginsPage({
   return (
     <>
       <PageHeader
-        title="插件中心"
-        count={status === 'ready' ? rows.length : undefined}
+        title={t('sidebar.navPlugins')}
+        count={
+          status === 'ready'
+            ? search.trim()
+              ? { shown: rows.length, total: unfilteredRows.length }
+              : rows.length
+            : undefined
+        }
+        filter={{
+          value: search,
+          onChange: setSearch,
+          placeholder: t('raccoon.plugins.searchPlaceholder'),
+        }}
         actions={
           <>
             {tab === 'market' && updateCount > 0 && (
@@ -791,7 +954,7 @@ export function PluginsPage({
                 disabled={busy !== null}
                 onClick={() => void updateAll()}
               >
-                全部更新
+                {t('raccoon.plugins.updateAll')}
               </Button>
             )}
             <Button
@@ -802,7 +965,7 @@ export function PluginsPage({
               disabled={busy !== null}
               onClick={() => setConfigurationOpen(true)}
             >
-              插件配置
+              {t('raccoon.pluginConfig.title')}
             </Button>
             <Button
               size="xsmall"
@@ -817,7 +980,7 @@ export function PluginsPage({
                 })
               }
             >
-              检查更新
+              {t('raccoon.plugins.checkUpdates')}
             </Button>
             <Button
               size="xsmall"
@@ -826,51 +989,58 @@ export function PluginsPage({
               disabled={busy !== null}
               onClick={openStore}
             >
-              商店设置
+              {t('raccoon.plugins.storeSettings')}
             </Button>
           </>
         }
       />
-      <PluginWorkspace>
-        <div className="flex min-h-0 flex-1 flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+      <PluginPageLayout
+        filters={
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-3">
             <SegmentControl
               fit
               size="xsmall"
               semantics="tabs"
-              aria-label="插件视图"
+              aria-label={t('raccoon.plugins.viewTabsAria')}
               value={tab}
-              onChange={(value) => setTab(value as PluginTab)}
+              onChange={(value) => {
+                setTab(value as PluginTab)
+                setSelected(new Set())
+              }}
               items={[
-                { value: 'installed', label: '已安装', count: installed.length },
+                {
+                  value: 'installed',
+                  label: t('raccoon.lab.installed'),
+                  count: installed.length,
+                },
                 {
                   value: 'market',
-                  label: '插件商店',
+                  label: t('raccoon.plugins.tabMarket'),
                   count: market?.entries.length ?? 0,
                 },
               ]}
             />
             <div
               className="flex flex-wrap items-center gap-4 text-secondary text-text-sub-600"
-              aria-label="插件概览"
+              aria-label={t('raccoon.plugins.overviewAria')}
             >
               <span>
                 <strong className="font-medium tabular-nums text-text-strong-950">
                   {runningCount}
                 </strong>{' '}
-                运行中
+                {t('raccoon.profileDetails.stateRunning')}
               </span>
               <span>
                 <strong className="font-medium tabular-nums text-text-strong-950">
                   {unlicensedCount}
                 </strong>{' '}
-                待激活
+                {t('raccoon.plugins.countPendingActivation')}
               </span>
               <span>
                 <strong className="font-medium tabular-nums text-text-strong-950">
                   {updateCount}
                 </strong>{' '}
-                可更新
+                {t('raccoon.plugins.updatableBadge')}
               </span>
               {market?.storeUrl && (
                 <span className="text-text-soft-400">
@@ -879,180 +1049,161 @@ export function PluginsPage({
               )}
             </div>
           </div>
-          <PluginFilterRow label="插件筛选">
-            <PluginSearch
-              pageShortcut
-              label="搜索插件"
-              placeholder="插件、标识或能力"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              onClear={() => setSearch('')}
-            />
-          </PluginFilterRow>
-          {error && (
-            <Alert status="error" variant="lighter" onClose={() => setError(null)}>
-              {error}
-            </Alert>
-          )}
-          {notice && (
-            <Alert status="information" variant="lighter" onClose={() => setNotice(null)}>
-              {notice}
-            </Alert>
-          )}
-          {market?.lastError && tab === 'market' && (
-            <Alert status="warning" variant="lighter">
-              {market.lastError}
-            </Alert>
-          )}
-          <ListColumn>
+        }
+        notice={
+          <>
+            {error && (
+              <Alert
+                status="error"
+                variant="lighter"
+                className="mb-2"
+                onClose={() => setError(null)}
+              >
+                {error}
+              </Alert>
+            )}
+            {notice && (
+              <Alert
+                status="information"
+                variant="lighter"
+                className="mb-2"
+                onClose={() => setNotice(null)}
+              >
+                {notice}
+              </Alert>
+            )}
+            {market?.lastError && tab === 'market' && (
+              <Alert status="warning" variant="lighter" className="mb-2">
+                {market.lastError}
+              </Alert>
+            )}
+          </>
+        }
+        list={
+          <>
+            <PluginBulkBar
+              count={selectedRows.length}
+              onClear={() => setSelected(new Set())}
+              onClosedWithFocus={() => focusPluginRow()}
+            >
+              {(narrow) => (
+                <>
+                  {batchMarketTargets.length > 0 && (
+                    <PluginBulkAction
+                      label={
+                        tab === 'market'
+                          ? t('raccoon.plugins.installOrUpdateSelected')
+                          : t('raccoon.plugins.updateSelected')
+                      }
+                      icon={<DownloadIcon className="size-3.5" />}
+                      narrow={narrow}
+                      keepLabel
+                      isLoading={busy === 'batch-market'}
+                      disabled={busy !== null}
+                      onClick={() => void installBatchMarket()}
+                    />
+                  )}
+                  {batchLocalTargets.length > 0 && (
+                    <PluginBulkAction
+                      label={t('raccoon.plugins.installLocalPlugin')}
+                      icon={<DownloadIcon className="size-3.5" />}
+                      narrow={narrow}
+                      isLoading={busy === 'batch-local'}
+                      disabled={busy !== null}
+                      onClick={() => void installBatchLocal()}
+                    />
+                  )}
+                  {batchRemoveTargets.length > 0 && (
+                    <PluginBulkAction
+                      label={t('raccoon.plugins.uninstall')}
+                      icon={<DeleteIcon className="size-3.5" />}
+                      narrow={narrow}
+                      danger
+                      keepLabel
+                      disabled={busy !== null}
+                      onClick={() => setRemoving(batchRemoveTargets)}
+                    />
+                  )}
+                </>
+              )}
+            </PluginBulkBar>
             <DataList<PluginRow>
-              aria-label={tab === 'installed' ? '已安装插件' : '插件商店'}
+              aria-label={
+                tab === 'installed'
+                  ? t('raccoon.plugins.installedListAria')
+                  : t('raccoon.plugins.tabMarket')
+              }
               items={rows}
               columns={columns}
               rowHeight={58}
-              getId={(row) => `${row.kind}:${row.id}`}
+              getId={rowKey}
               getName={(row) => row.name}
+              selected={selected}
+              onSelectedChange={(next) => {
+                if (busy === null) setSelected(next)
+              }}
+              currentId={activeRow ? rowKey(activeRow) : undefined}
+              bottomInset={bottomInset}
+              openOnClick
+              onOpen={(row) => setOpenedKey(rowKey(row))}
               labels={{
-                selectAll: '选择全部插件',
-                select: (name) => `选择 ${name}`,
-                more: '更多插件操作',
-                actions: '操作',
+                selectAll: t('raccoon.plugins.selectAllPlugins'),
+                select: (name) => t('raccoon.plugins.selectPlugin', { name }),
+                more: t('raccoon.plugins.moreActions'),
+                actions: t('raccoon.plugins.colActions'),
+                selectedCount: (n) => t('bulkActionsBar.selectedCount', { n }),
+                selectionCleared: t('raccoon.plugins.selectionCleared'),
               }}
               status={status}
-              loading={
-                <div className="flex items-center gap-2 text-body text-text-sub-600">
-                  <RefreshIcon className="size-4 animate-spin" />
-                  正在读取插件目录…
-                </div>
-              }
+              loading={<LoadingRows rowHeight={58} inGrid />}
               error={
                 <EmptyState
                   icon={<NavExtensionsIcon />}
-                  title="插件目录加载失败"
-                  hint={error ?? '请重试。'}
-                  action={{ label: '重新加载', onClick: () => void initialize() }}
+                  title={t('raccoon.plugins.loadCatalogFailed')}
+                  hint={error ?? t('raccoon.plugins.tryAgainHint')}
+                  action={{
+                    label: t('raccoon.plugins.reload'),
+                    onClick: () => void initialize(),
+                  }}
                 />
               }
               empty={empty}
               rowActions={primaryAction}
               menuItems={(row) => menuItems(row)}
               className="[&_[data-cell=actions]>span]:!visible"
-              onOpen={(row) => {
-                if (row.plugin) setInspecting(row.plugin)
-                else if (row.market) setMarketInspecting(row.market)
-              }}
             />
-          </ListColumn>
-        </div>
-      </PluginWorkspace>
+          </>
+        }
+        peek={
+          <PluginCenterPeek
+            row={activeRow}
+            license={activeRow ? licenses[activeRow.id] : undefined}
+            busy={busy}
+            licensed={activeRow ? licensed(activeRow) : true}
+            needsLicense={activeRow ? needsLicense(activeRow) : false}
+            menuItems={menuItems}
+            onClose={closePeek}
+            onOpenPlugin={onOpenPlugin}
+            onActivate={openLicense}
+            onInstallMarket={(entry) => void installMarket(entry)}
+            onReplace={setReplacing}
+            onInstallLocal={(row) =>
+              void run(
+                `local:${row.id}`,
+                () =>
+                  pluginApi
+                    .installLocal(row.plugin?.sourceDirectory ?? '')
+                    .then(() => {}),
+                `已安装 ${row.name}`,
+              )
+            }
+          />
+        }
+      />
 
       {configurationOpen && (
         <PluginConfigurationDialog onClose={() => setConfigurationOpen(false)} />
       )}
-
-      <Modal
-        className="shadow-(--shadow-dialog)"
-        open={inspecting !== null}
-        onOpenChange={(open) => {
-          if (!open) setInspecting(null)
-        }}
-        title={inspecting?.name}
-        description={inspecting?.id}
-        icon={<NavExtensionsIcon />}
-        size="lg"
-        footer={
-          <Button size="xsmall" onClick={() => setInspecting(null)}>
-            关闭
-          </Button>
-        }
-      >
-        {inspecting && (
-          <dl className="flex flex-col">
-            {[
-              [
-                '版本',
-                `v${inspecting.version} · API ${inspecting.apiVersion} · 最低核心 ${inspecting.minCoreVersion}`,
-              ],
-              [
-                '状态',
-                `${STATE_LABELS[inspecting.state]}${inspecting.lastError ? ` · ${inspecting.lastError}` : ''}`,
-              ],
-              ['能力', capabilityText(inspecting.capabilities)],
-              ['已授权能力', inspecting.granted.join(' · ') || '无'],
-              ['方法', inspecting.methods.join(' · ') || '尚未报告'],
-              ['网络域名', inspecting.permissions.networkDomains.join('、') || '未申请'],
-              [
-                '浏览器访问',
-                inspecting.permissions.wantsBrowserAccess ? '已申请' : '未申请',
-              ],
-              ['私有存储', inspecting.storageDurable ? '持久化' : '不持久化'],
-              ['密钥槽', inspecting.secretSlots.join('、') || '未申请'],
-            ].map(([label, value]) => (
-              <div
-                key={label}
-                className="grid grid-cols-[120px_minmax(0,1fr)] gap-4 row-line py-3 first:pt-0 last:pb-0"
-              >
-                <dt className="text-secondary text-text-soft-400">{label}</dt>
-                <dd className="m-0 break-words text-body text-text-strong-950 [overflow-wrap:anywhere]">
-                  {value}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        )}
-      </Modal>
-
-      <Modal
-        className="shadow-(--shadow-dialog)"
-        open={marketInspecting !== null}
-        onOpenChange={(open) => {
-          if (!open) setMarketInspecting(null)
-        }}
-        title={marketInspecting?.name}
-        description={marketInspecting?.id}
-        icon={<NavExtensionsIcon />}
-        size="md"
-        footer={
-          <Button size="xsmall" onClick={() => setMarketInspecting(null)}>
-            关闭
-          </Button>
-        }
-      >
-        {marketInspecting && (
-          <dl className="flex flex-col">
-            {[
-              [
-                '版本',
-                `v${marketInspecting.version} · API ${marketInspecting.apiVersion} · 最低核心 ${marketInspecting.minCoreVersion}`,
-              ],
-              [
-                '安装状态',
-                marketInspecting.state === 'current'
-                  ? '已是最新版本'
-                  : marketInspecting.state === 'replace'
-                    ? `与已安装的 v${marketInspecting.installedVersion ?? '未知'} 同 ID`
-                    : marketInspecting.state === 'update'
-                      ? `可从 v${marketInspecting.installedVersion ?? '未知'} 更新`
-                      : '尚未安装',
-              ],
-              ['能力', capabilityText(marketInspecting.capabilities)],
-              ['大小', sizeText(marketInspecting.size)],
-              ['说明', marketInspecting.description || '无'],
-              ['更新内容', marketInspecting.changelog || '无'],
-            ].map(([label, value]) => (
-              <div
-                key={label}
-                className="grid grid-cols-[100px_minmax(0,1fr)] gap-4 row-line py-3 first:pt-0 last:pb-0"
-              >
-                <dt className="text-secondary text-text-soft-400">{label}</dt>
-                <dd className="m-0 break-words text-body text-text-strong-950 [overflow-wrap:anywhere]">
-                  {value}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        )}
-      </Modal>
 
       <DialogModal
         className="shadow-(--shadow-dialog)"
@@ -1060,16 +1211,18 @@ export function PluginsPage({
         onOpenChange={(open) => {
           if (!open && busy?.startsWith('license:') !== true) closeLicense()
         }}
-        title={`激活 ${licenseTarget?.name ?? '插件'}`}
+        title={t('raccoon.plugins.activateNamedTitle', {
+          name: licenseTarget?.name ?? t('raccoon.plugins.fallbackTitle'),
+        })}
         subtitle={
           licenseTarget
-            ? `${licenseTarget.id} · ${licenseText(licenseTarget.state)}`
+            ? `${licenseTarget.id} / ${licenseText(licenseTarget.state)}`
             : undefined
         }
         dirty={cardDraft.trim() !== ''}
         isLoading={busy?.startsWith('license:') === true}
         isDisabled={pluginCardError(cardDraft) !== null}
-        confirmLabel="激活"
+        confirmLabel={t('raccoon.plugins.activateShort')}
         onConfirm={() => void activate()}
         onCancel={closeLicense}
         footerNote={licenseError}
@@ -1077,11 +1230,11 @@ export function PluginsPage({
         <div className="py-inset">
           {licenseTarget?.catalogUrl && (
             <p className="mb-2 break-all text-help text-text-soft-400">
-              激活此商店的插件 · {licenseTarget.catalogUrl}
+              {t('raccoon.plugins.activateForStore', { url: licenseTarget.catalogUrl })}
             </p>
           )}
           <Input
-            label="插件激活码"
+            label={t('raccoon.plugins.licenseCardLabel')}
             placeholder="RAC-..."
             secret
             type="password"
@@ -1105,10 +1258,10 @@ export function PluginsPage({
         onOpenChange={(open) => {
           if (!open && busy !== 'store') setStoreOpen(false)
         }}
-        title="插件商店地址"
-        subtitle="填写商店根地址或 catalog.json 的完整地址，保存后会立即检查。"
+        title={t('raccoon.plugins.storeUrlTitle')}
+        subtitle={t('raccoon.plugins.storeUrlSubtitle')}
         dirty={storeDraft !== (market?.storeUrl ?? '')}
-        confirmLabel="保存并检查"
+        confirmLabel={t('raccoon.plugins.saveAndCheck')}
         isLoading={busy === 'store'}
         isDisabled={!storeDraft.trim()}
         onConfirm={() => void saveStore(storeDraft.trim())}
@@ -1116,7 +1269,7 @@ export function PluginsPage({
       >
         <div className="flex flex-col gap-3 py-inset">
           <Input
-            label="商店地址"
+            label={t('raccoon.plugins.storeUrlInputLabel')}
             technical
             placeholder="https://market.example.com/raccoon-market"
             value={storeDraft}
@@ -1126,7 +1279,7 @@ export function PluginsPage({
           />
           {market?.catalogUrl && (
             <p className="m-0 break-all text-help text-text-soft-400">
-              Catalog · {market.catalogUrl}
+              Catalog / {market.catalogUrl}
             </p>
           )}
           {market?.storeUrl && (
@@ -1138,7 +1291,7 @@ export function PluginsPage({
               disabled={busy === 'store'}
               onClick={() => void saveStore(null)}
             >
-              清除商店地址
+              {t('raccoon.plugins.clearStoreUrl')}
             </Button>
           )}
         </div>
@@ -1151,17 +1304,24 @@ export function PluginsPage({
           if (!open && !busy?.startsWith('market:')) setReplacing(null)
         }}
         status="warning"
-        title={`替换 ${replacing?.name ?? '插件'}？`}
+        title={t('raccoon.plugins.replaceTitle', {
+          name: replacing?.name ?? t('raccoon.plugins.fallbackTitle'),
+        })}
         description={
           replacing
-            ? `已安装同 ID 的插件（v${replacing.installedVersion}，来源 ${replacing.installedCatalogUrl ?? '未记录'}）。确认后将用当前商店的 v${replacing.version} 替换。跨商店的授权和数据分别保留。`
+            ? t('raccoon.plugins.replaceDescription', {
+                installed: replacing.installedVersion ?? '',
+                source:
+                  replacing.installedCatalogUrl ?? t('raccoon.plugins.unrecordedSource'),
+                next: replacing.version,
+              })
             : undefined
         }
         confirmLabel={
           replacing?.licenseStatus &&
           !hasUsablePluginLicense(replacing.licenseStatus.state)
-            ? '先激活新插件'
-            : '确认替换'
+            ? t('raccoon.plugins.activateNewFirst')
+            : t('raccoon.plugins.confirmReplace')
         }
         isLoading={replacing !== null && busy === `market:${replacing.id}`}
         onConfirm={() => {
@@ -1189,28 +1349,379 @@ export function PluginsPage({
 
       <AlertModal
         className="shadow-(--shadow-dialog)"
-        open={removing !== null}
+        open={removing.length > 0}
         onOpenChange={(open) => {
-          if (!open && busy?.startsWith('uninstall:') !== true) setRemoving(null)
+          if (!open && busy?.startsWith('uninstall:') !== true) setRemoving([])
         }}
         status="error"
-        title={`卸载 ${removing?.name ?? '插件'}`}
-        description="插件将停止运行并移除安装文件。已保存的数据会保留。"
-        confirmLabel="卸载"
-        isLoading={removing ? busy === `uninstall:${removing.id}` : false}
+        title={
+          removing.length === 1
+            ? t('raccoon.plugins.uninstallOneTitle', {
+                name: removing[0]?.name ?? t('raccoon.plugins.fallbackTitle'),
+              })
+            : t('raccoon.plugins.uninstallManyTitle', { n: removing.length })
+        }
+        description={t('raccoon.plugins.uninstallDescription')}
+        confirmLabel={t('raccoon.plugins.uninstall')}
+        isLoading={busy?.startsWith('uninstall:') === true}
         onConfirm={() => {
-          const plugin = removing
-          if (!plugin) return
+          const targets = removing.slice()
+          if (targets.length === 0) return
           void run(
-            `uninstall:${plugin.id}`,
-            () => pluginApi.uninstall(plugin.id),
-            `已卸载 ${plugin.name}`,
+            `uninstall:${targets.map((item) => item.id).join(',')}`,
+            async () => {
+              for (const plugin of targets) {
+                await pluginApi.uninstall(plugin.id)
+              }
+            },
+            targets.length === 1
+              ? `已卸载 ${targets[0].name}`
+              : `已卸载 ${targets.length} 个插件`,
           ).then((removed) => {
-            if (removed) setRemoving(null)
+            if (removed) {
+              if (
+                openedKey &&
+                targets.some((item) => openedKey.endsWith(`:${item.id}`))
+              ) {
+                setOpenedKey(null)
+              }
+              setSelected(new Set())
+              setRemoving([])
+            }
           })
         }}
-        onCancel={() => setRemoving(null)}
+        onCancel={() => setRemoving([])}
       />
     </>
+  )
+}
+
+function PluginCenterPeek({
+  row,
+  license,
+  busy,
+  licensed,
+  needsLicense,
+  menuItems,
+  onClose,
+  onOpenPlugin,
+  onActivate,
+  onInstallMarket,
+  onReplace,
+  onInstallLocal,
+}: {
+  row: PluginRow | null
+  license: PluginLicenseStatus | undefined
+  busy: string | null
+  licensed: boolean
+  needsLicense: boolean
+  menuItems: (row: PluginRow) => MenuItem[]
+  onClose: () => void
+  onOpenPlugin?: (id: string) => void
+  onActivate: (row: PluginRow) => void
+  onInstallMarket: (entry: MarketEntry) => void
+  onReplace: (entry: MarketEntry) => void
+  onInstallLocal: (row: PluginRow) => void
+}) {
+  const t = useT()
+  const presence = usePresence(row ? rowKey(row) : null, { maxExitMs: 250 })
+  const shown = useLatched(row)
+  if (!presence.mounted || !shown) return null
+
+  const statusBadge = shown.plugin ? (
+    <Badge
+      size="small"
+      color={STATE_COLORS[shown.plugin.state]}
+      dot={shown.plugin.state === 'running'}
+    >
+      {stateLabel(t, shown.plugin.state)}
+    </Badge>
+  ) : shown.market?.state === 'current' ? (
+    <Badge size="small" color="success">
+      {t('raccoon.lab.installed')}
+    </Badge>
+  ) : shown.market?.state === 'update' ? (
+    <Badge size="small" color="information">
+      {t('raccoon.plugins.updatableBadge')}
+    </Badge>
+  ) : null
+
+  const primary = (() => {
+    if (shown.plugin?.source === 'workspace') return null
+    if (shown.kind === 'market' && shown.market?.state === 'replace') {
+      const entry = shown.market
+      return (
+        <Button
+          size="3xsmall"
+          mode="lighter"
+          variant="primary"
+          disabled={busy !== null}
+          onClick={() => onReplace(entry)}
+        >
+          {t('raccoon.plugins.replaceShort')}
+        </Button>
+      )
+    }
+    if (!licensed) {
+      return (
+        <Button
+          size="3xsmall"
+          mode="lighter"
+          variant="primary"
+          leftIcon={<KeyIcon className="size-3.5" />}
+          disabled={busy !== null}
+          onClick={() => onActivate(shown)}
+        >
+          {t('raccoon.plugins.activateShort')}
+        </Button>
+      )
+    }
+    if (shown.kind === 'market' && shown.market && shown.market.state !== 'current') {
+      const entry = shown.market
+      return (
+        <Button
+          size="3xsmall"
+          mode="lighter"
+          variant="primary"
+          leftIcon={<DownloadIcon className="size-3.5" />}
+          isLoading={busy === `market:${shown.id}`}
+          disabled={busy !== null}
+          onClick={() => onInstallMarket(entry)}
+        >
+          {entry.state === 'update'
+            ? t('raccoon.plugins.updateShort')
+            : t('raccoon.plugins.installShort')}
+        </Button>
+      )
+    }
+    if (shown.plugin?.state === 'available') {
+      return (
+        <Button
+          size="3xsmall"
+          mode="lighter"
+          variant="primary"
+          leftIcon={<DownloadIcon className="size-3.5" />}
+          isLoading={busy === `local:${shown.id}`}
+          disabled={busy !== null || !shown.plugin.sourceDirectory}
+          onClick={() => onInstallLocal(shown)}
+        >
+          {t('raccoon.plugins.installShort')}
+        </Button>
+      )
+    }
+    if (onOpenPlugin && shown.plugin?.enabled) {
+      return (
+        <Button
+          size="3xsmall"
+          mode="lighter"
+          variant="primary"
+          leftIcon={<ExternalLinkIcon className="size-3.5" />}
+          onClick={() => onOpenPlugin(shown.id)}
+        >
+          {t('raccoon.plugins.openPageShort')}
+        </Button>
+      )
+    }
+    return null
+  })()
+
+  return (
+    <PeekPanel
+      kind="plugin"
+      label={t('raccoon.plugins.peekLabel', { name: shown.name })}
+      presence={presence}
+    >
+      <PeekHeader
+        subject={rowKey(shown)}
+        title={
+          <h2 className="m-0 min-w-0 truncate text-panel-title text-text-strong-950">
+            {shown.name}
+          </h2>
+        }
+        status={statusBadge}
+        primary={primary}
+        menuItems={menuItems(shown)}
+        menuLabel={t('pageHeader.more')}
+        closeLabel={t('peek.close')}
+        closeShortcut="Esc"
+        onClose={onClose}
+      />
+      <PeekBody>
+        {shown.plugin && (
+          <PeekSection id="manifest" title={t('raccoon.plugins.manifestSectionTitle')}>
+            <PropertySheet>
+              <div className="flex flex-col gap-[2px]">
+                <PluginPropertyRow
+                  id="id"
+                  label={t('raccoon.plugins.pluginIdLabel')}
+                  value={shown.plugin.id}
+                  mono
+                  selectable
+                />
+                <PluginPropertyRow
+                  id="version"
+                  label={t('raccoon.plugins.colVersion')}
+                  value={t('raccoon.plugins.versionDetail', {
+                    version: shown.plugin.version,
+                    api: shown.plugin.apiVersion,
+                    minCore: shown.plugin.minCoreVersion,
+                  })}
+                  wrap
+                />
+                <PluginPropertyRow
+                  id="state"
+                  label={t('raccoon.profileDetails.runStatus')}
+                  value={
+                    shown.plugin.lastError
+                      ? `${stateLabel(t, shown.plugin.state)} / ${shown.plugin.lastError}`
+                      : stateLabel(t, shown.plugin.state)
+                  }
+                  wrap
+                  selectable
+                />
+                {needsLicense && (
+                  <PluginPropertyRow
+                    id="license"
+                    label={t('raccoon.plugins.licenseRowLabel')}
+                    value={licenseText(license)}
+                    wrap
+                  />
+                )}
+                <PluginPropertyRow
+                  id="capabilities"
+                  label={t('raccoon.plugins.colCapabilities')}
+                  value={capabilityText(shown.plugin.capabilities)}
+                  wrap
+                />
+                <PluginPropertyRow
+                  id="granted"
+                  label={t('raccoon.plugins.grantedCapabilitiesLabel')}
+                  value={
+                    shown.plugin.granted.join(' / ') || t('raccoon.copyDialog.none')
+                  }
+                  empty={shown.plugin.granted.length === 0}
+                  wrap
+                />
+                <PluginPropertyRow
+                  id="methods"
+                  label={t('raccoon.plugins.methodsLabel')}
+                  value={
+                    shown.plugin.methods.join(' / ') ||
+                    t('raccoon.plugins.notReportedYet')
+                  }
+                  empty={shown.plugin.methods.length === 0}
+                  wrap
+                />
+                <PluginPropertyRow
+                  id="domains"
+                  label={t('raccoon.plugins.networkDomainsLabel')}
+                  value={
+                    shown.plugin.permissions.networkDomains.join('、') ||
+                    t('raccoon.plugins.notRequested')
+                  }
+                  empty={shown.plugin.permissions.networkDomains.length === 0}
+                  wrap
+                />
+                <PluginPropertyRow
+                  id="browser"
+                  label={t('raccoon.plugins.browserAccessLabel')}
+                  value={
+                    shown.plugin.permissions.wantsBrowserAccess
+                      ? t('raccoon.plugins.requested')
+                      : t('raccoon.plugins.notRequested')
+                  }
+                />
+                <PluginPropertyRow
+                  id="storage"
+                  label={t('raccoon.plugins.privateStorageLabel')}
+                  value={
+                    shown.plugin.storageDurable
+                      ? t('raccoon.plugins.durableStorage')
+                      : t('raccoon.plugins.ephemeralStorage')
+                  }
+                />
+                <PluginPropertyRow
+                  id="secrets"
+                  label={t('raccoon.plugins.secretSlotsLabel')}
+                  value={
+                    shown.plugin.secretSlots.join('、') ||
+                    t('raccoon.plugins.notRequested')
+                  }
+                  empty={shown.plugin.secretSlots.length === 0}
+                  wrap
+                />
+              </div>
+            </PropertySheet>
+          </PeekSection>
+        )}
+        {shown.market && (
+          <PeekSection id="market" title={t('raccoon.plugins.marketReleaseTitle')}>
+            <PropertySheet>
+              <div className="flex flex-col gap-[2px]">
+                <PluginPropertyRow
+                  id="market-version"
+                  label={t('raccoon.plugins.marketVersionLabel')}
+                  value={t('raccoon.plugins.versionDetail', {
+                    version: shown.market.version,
+                    api: shown.market.apiVersion,
+                    minCore: shown.market.minCoreVersion,
+                  })}
+                  wrap
+                />
+                <PluginPropertyRow
+                  id="install-state"
+                  label={t('raccoon.plugins.installStateLabel')}
+                  value={
+                    shown.market.state === 'current'
+                      ? t('raccoon.plugins.stateUpToDate')
+                      : shown.market.state === 'replace'
+                        ? t('raccoon.plugins.stateSameId', {
+                            v:
+                              shown.market.installedVersion ??
+                              t('raccoon.plugins.unknownVersion'),
+                          })
+                        : shown.market.state === 'update'
+                          ? t('raccoon.plugins.stateCanUpdateFrom', {
+                              v:
+                                shown.market.installedVersion ??
+                                t('raccoon.plugins.unknownVersion'),
+                            })
+                          : t('raccoon.plugins.stateNotInstalled')
+                  }
+                  wrap
+                />
+                <PluginPropertyRow
+                  id="size"
+                  label={t('raccoon.plugins.sizeLabel')}
+                  value={sizeText(shown.market.size)}
+                />
+                <PluginPropertyRow
+                  id="market-capabilities"
+                  label={t('raccoon.plugins.colCapabilities')}
+                  value={capabilityText(shown.market.capabilities)}
+                  wrap
+                />
+                <PluginPropertyRow
+                  id="description"
+                  label={t('raccoon.plugins.colDescription')}
+                  value={shown.market.description || t('raccoon.copyDialog.none')}
+                  empty={!shown.market.description}
+                  wrap
+                  selectable
+                />
+                <PluginPropertyRow
+                  id="changelog"
+                  label={t('raccoon.plugins.changelogLabel')}
+                  value={shown.market.changelog || t('raccoon.copyDialog.none')}
+                  empty={!shown.market.changelog}
+                  wrap
+                  selectable
+                />
+              </div>
+            </PropertySheet>
+          </PeekSection>
+        )}
+      </PeekBody>
+    </PeekPanel>
   )
 }

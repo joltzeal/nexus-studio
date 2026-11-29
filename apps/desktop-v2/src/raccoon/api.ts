@@ -5,13 +5,21 @@ import type { FolderIcon } from '../entities/profile/lib/folderMeta'
 import {
   BrowserConnectionSchema,
   BrowserConnectionProbeSchema,
-  BrowserWindowSchema,
   BrowserOperationSchema,
   BrowserErrorSchema,
-  CreateBrowserWindowInputSchema,
-  UpdateBrowserWindowInputSchema,
+  RemoteProfileSchema,
   ResolveBrowserOperationInputSchema,
+  type BrowserConnectionProbe,
+  type BrowserOperation,
+  type RemoteProfile,
 } from '@nexus/contracts/browser'
+export type { RemoteProfile }
+import {
+  RaccoonCreateWindowInputSchema,
+  RaccoonUpdateWindowInputSchema,
+  RaccoonWindowSchema,
+  type RaccoonWindow,
+} from './profile-metadata.ts'
 import {
   isKernelVersion,
   parseCloakKernelRelease,
@@ -39,6 +47,11 @@ export type NativeFolder = {
   color?: LabelColorId | null
   icon?: FolderIcon
 }
+export type WorkspacePollResult = {
+  profiles: RaccoonWindow[]
+  operations: BrowserOperation[]
+  probe: BrowserConnectionProbe
+}
 export type KernelStatus = {
   platform: string
   installed: { version: string; binaryPath: string }[]
@@ -50,6 +63,8 @@ export type KernelStatus = {
       | 'downloading'
       | 'extracting'
       | 'verifying'
+      | 'cancelling'
+      | 'cancelled'
       | 'ready'
       | 'failed'
     label: string | null
@@ -57,7 +72,44 @@ export type KernelStatus = {
     totalBytes: number | null
     percent: number | null
     error: string | null
+    priority?: 'background' | 'foreground' | null
+    queued?: boolean
   }
+}
+export type ShardKernelRelease = {
+  version: string
+  platform: string
+  checkedAt: number
+}
+export type ShardFingerprintStatus = {
+  phase:
+    | 'idle'
+    | 'checking'
+    | 'preparing'
+    | 'downloading'
+    | 'extracting'
+    | 'verifying'
+    | 'ready'
+    | 'failed'
+  label: string | null
+  receivedBytes: number
+  totalBytes: number | null
+  percent: number | null
+  error: string | null
+  etag: string | null
+  checkedAt: number | null
+  officialCount: number
+  ready: boolean
+}
+export type FingerprintLibrarySummary = {
+  officialCount: number
+  kernelCount: number
+  customCount: number
+  totalCount: number
+  phase: ShardFingerprintStatus['phase']
+  error: string | null
+  etag: string | null
+  checkedAt: number | null
 }
 function folder(value: unknown): NativeFolder {
   if (!value || typeof value !== 'object') throw new Error('Folder 返回格式无效')
@@ -80,6 +132,25 @@ function folder(value: unknown): NativeFolder {
   )
     throw new Error('Folder 外观返回格式无效')
   return row as NativeFolder
+}
+
+function shardKernelRelease(value: unknown): ShardKernelRelease {
+  if (!value || typeof value !== 'object') throw new Error('内核版本信息格式无效')
+  const row = value as Record<string, unknown>
+  if (
+    !isKernelVersion(row.version) ||
+    typeof row.platform !== 'string' ||
+    !row.platform ||
+    typeof row.checkedAt !== 'number' ||
+    !Number.isSafeInteger(row.checkedAt) ||
+    row.checkedAt <= 0
+  )
+    throw new Error('内核版本信息格式无效')
+  return {
+    version: row.version,
+    platform: row.platform,
+    checkedAt: row.checkedAt,
+  }
 }
 
 function kernels(value: unknown): KernelStatus {
@@ -109,6 +180,8 @@ function kernels(value: unknown): KernelStatus {
       'downloading',
       'extracting',
       'verifying',
+      'cancelling',
+      'cancelled',
       'ready',
       'failed',
     ].includes(job.phase) ||
@@ -126,12 +199,117 @@ function kernels(value: unknown): KernelStatus {
         job.percent < 0 ||
         job.percent > 100)) ||
     (job.error !== null && typeof job.error !== 'string') ||
+    (job.priority !== undefined &&
+      job.priority !== null &&
+      !['background', 'foreground'].includes(String(job.priority))) ||
+    (job.queued !== undefined && typeof job.queued !== 'boolean') ||
     status.downloading !==
-      ['preparing', 'downloading', 'extracting', 'verifying'].includes(job.phase) ||
+      ['preparing', 'downloading', 'extracting', 'verifying', 'cancelling'].includes(
+        job.phase,
+      ) ||
     (job.percent !== null && (job.phase !== 'downloading' || job.totalBytes === null))
   )
     throw new Error('内核下载进度返回格式无效')
   return status as KernelStatus
+}
+
+function fingerprintPhase(value: unknown): ShardFingerprintStatus['phase'] {
+  if (
+    typeof value !== 'string' ||
+    ![
+      'idle',
+      'checking',
+      'preparing',
+      'downloading',
+      'extracting',
+      'verifying',
+      'ready',
+      'failed',
+    ].includes(value)
+  )
+    throw new Error('指纹库状态返回格式无效')
+  return value as ShardFingerprintStatus['phase']
+}
+
+function optionalCount(value: unknown, name: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+    throw new Error(`${name}返回格式无效`)
+  return value
+}
+
+function shardFingerprintStatus(value: unknown): ShardFingerprintStatus {
+  if (!value || typeof value !== 'object') throw new Error('指纹库状态返回格式无效')
+  const row = value as Record<string, unknown>
+  if (
+    (row.label !== null && typeof row.label !== 'string') ||
+    typeof row.receivedBytes !== 'number' ||
+    !Number.isSafeInteger(row.receivedBytes) ||
+    row.receivedBytes < 0 ||
+    (row.totalBytes !== null &&
+      (typeof row.totalBytes !== 'number' ||
+        !Number.isSafeInteger(row.totalBytes) ||
+        row.totalBytes <= 0)) ||
+    (row.percent !== null &&
+      (typeof row.percent !== 'number' ||
+        !Number.isFinite(row.percent) ||
+        row.percent < 0 ||
+        row.percent > 100)) ||
+    (row.error !== null && typeof row.error !== 'string') ||
+    (row.etag !== null && typeof row.etag !== 'string') ||
+    (row.checkedAt !== null &&
+      (typeof row.checkedAt !== 'number' ||
+        !Number.isSafeInteger(row.checkedAt) ||
+        row.checkedAt <= 0)) ||
+    typeof row.ready !== 'boolean'
+  )
+    throw new Error('指纹库状态返回格式无效')
+  return {
+    phase: fingerprintPhase(row.phase),
+    label: row.label as string | null,
+    receivedBytes: row.receivedBytes as number,
+    totalBytes: row.totalBytes as number | null,
+    percent: row.percent as number | null,
+    error: row.error as string | null,
+    etag: row.etag as string | null,
+    checkedAt: row.checkedAt as number | null,
+    officialCount: optionalCount(row.officialCount, '指纹库数量'),
+    ready: row.ready as boolean,
+  }
+}
+
+function fingerprintLibrary(value: unknown): FingerprintLibrarySummary {
+  if (!value || typeof value !== 'object') throw new Error('指纹库摘要返回格式无效')
+  const row = value as Record<string, unknown>
+  if (
+    (row.error !== null && typeof row.error !== 'string') ||
+    (row.etag !== null && typeof row.etag !== 'string') ||
+    (row.checkedAt !== null &&
+      (typeof row.checkedAt !== 'number' ||
+        !Number.isSafeInteger(row.checkedAt) ||
+        row.checkedAt <= 0))
+  )
+    throw new Error('指纹库摘要返回格式无效')
+  return {
+    officialCount: optionalCount(row.officialCount, '官方指纹库'),
+    kernelCount: optionalCount(row.kernelCount, '内核指纹库'),
+    customCount: optionalCount(row.customCount, '自定义指纹库'),
+    totalCount: optionalCount(row.totalCount, '指纹库总数'),
+    phase: fingerprintPhase(row.phase),
+    error: row.error as string | null,
+    etag: row.etag as string | null,
+    checkedAt: row.checkedAt as number | null,
+  }
+}
+
+function workspacePoll(value: unknown): WorkspacePollResult {
+  if (!value || typeof value !== 'object')
+    throw new Error('Workspace 轮询返回格式无效')
+  const row = value as Record<string, unknown>
+  return {
+    profiles: RaccoonWindowSchema.array().parse(row.profiles),
+    operations: BrowserOperationSchema.array().parse(row.operations),
+    probe: BrowserConnectionProbeSchema.parse(row.probe),
+  }
 }
 
 export function nativeError(cause: unknown): Error {
@@ -155,9 +333,9 @@ export const nativeApi = {
   async call(command: string, args?: Record<string, unknown>): Promise<unknown> {
     let request = args
     if (command === 'browser_window_create')
-      request = { input: CreateBrowserWindowInputSchema.parse(args?.input) }
+      request = { input: RaccoonCreateWindowInputSchema.parse(args?.input) }
     if (command === 'browser_window_update')
-      request = { input: UpdateBrowserWindowInputSchema.parse(args?.input) }
+      request = { input: RaccoonUpdateWindowInputSchema.parse(args?.input) }
     if (command === 'browser_operation_resolve')
       request = { input: ResolveBrowserOperationInputSchema.parse(args?.input) }
     try {
@@ -173,20 +351,31 @@ export const nativeApi = {
           return BrowserConnectionSchema.parse(value)
         case 'browser_connection_probe':
           return BrowserConnectionProbeSchema.parse(value)
+        case 'browser_workspace_poll':
+          return workspacePoll(value)
         case 'browser_bitbrowser_launch':
           return BrowserConnectionProbeSchema.parse(value)
         case 'browser_window_list':
-          return BrowserWindowSchema.array().parse(value)
+          return RaccoonWindowSchema.array().parse(value)
+        case 'browser_profile_discover':
+          return RemoteProfileSchema.array().parse(value)
+        case 'browser_window_attach':
+          return RaccoonWindowSchema.array().parse(value)
         case 'browser_window_create':
-          return BrowserWindowSchema.parse(value)
+          return RaccoonWindowSchema.parse(value)
+        case 'browser_profile_protect':
+        case 'browser_profile_unlock':
+        case 'browser_profile_seal':
+        case 'browser_profile_unprotect':
+          return RaccoonWindowSchema.parse(value)
         case 'browser_operation_list':
           return BrowserOperationSchema.array().parse(value)
         case 'browser_operation_get':
           return value === null ? null : BrowserOperationSchema.parse(value)
         case 'browser_operation_reconcile':
-          return value === null ? null : BrowserWindowSchema.parse(value)
+          return value === null ? null : RaccoonWindowSchema.parse(value)
         case 'browser_operation_resolve':
-          return value === null ? null : BrowserWindowSchema.parse(value)
+          return value === null ? null : RaccoonWindowSchema.parse(value)
         case 'browser_folder_list': {
           if (!Array.isArray(value)) throw new Error('Folder 列表返回格式无效')
           return value.map(folder)
@@ -206,6 +395,16 @@ export const nativeApi = {
           return parseCloakLicense(value)
         case 'shardbrowser_kernel_status':
           return kernels(value)
+        case 'shardbrowser_kernel_check_latest':
+          return shardKernelRelease(value)
+        case 'shardbrowser_kernel_ensure':
+          if (typeof value !== 'string' || !isKernelVersion(value))
+            throw new Error('内核准备回执无效')
+          return value
+        case 'shardbrowser_fingerprint_status':
+          return shardFingerprintStatus(value)
+        case 'shardbrowser_fingerprint_library':
+          return fingerprintLibrary(value)
         default:
           return value
       }

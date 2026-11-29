@@ -14,17 +14,23 @@ function run(command, args, cwd = root) {
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
 
-run(pnpm, ['run', 'build'])
+run(pnpm, ['run', 'build:v2'])
 run(process.execPath, ['scripts/stage-desktop-runtime.mjs'])
-const tauriArgs = ['build', '--config', 'src-tauri/tauri.release.conf.json']
+const tauriArgs = [
+  'build',
+  '--config',
+  'src-tauri/tauri.v2.conf.json',
+  '--config',
+  'src-tauri/tauri.release.v2.conf.json',
+]
 if (process.platform === 'darwin') {
   tauriArgs.push('--config', 'src-tauri/tauri.release.macos.conf.json')
 }
-run(
-  resolve(root, 'apps/desktop/node_modules/.bin/tauri'),
-  tauriArgs,
-  resolve(root, 'apps/desktop'),
-)
+const tauriBin =
+  process.platform === 'win32'
+    ? 'apps/desktop/node_modules/.bin/tauri.cmd'
+    : 'apps/desktop/node_modules/.bin/tauri'
+run(resolve(root, tauriBin), tauriArgs, resolve(root, 'apps/desktop'))
 if (process.platform === 'darwin') {
   run(pnpm, ['run', 'runtime:verify-packaged'])
 }

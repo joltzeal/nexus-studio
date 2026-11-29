@@ -1,4 +1,5 @@
 import type { ProfileSync } from "../../sync/model/types";
+import type { BrowserProviderId } from "@nexus/contracts/browser";
 
 export type NoiseMode = "real" | "auto";
 export type WebRtcMode = "auto" | "tcp_only" | "block";
@@ -6,6 +7,8 @@ export type GeoMode = "auto" | "manual";
 export type UiLanguage = "system" | "profile";
 
 export type ProfileMeta = {
+  /** The Provider that owns this row. Absent on upstream rows from builds before Raccoon's multi-Provider model. */
+  providerId?: BrowserProviderId;
   nativeState?: "stopped" | "starting" | "running" | "stopping" | "unknown" | "missing";
   id: string;
   name: string;
@@ -48,11 +51,24 @@ export type ProfileMeta = {
 };
 
 /** What this member may do with one team profile (perm.rs `Rights`). */
-export type ProfileRights = { see: boolean; start: boolean; edit: boolean; delete: boolean; cookies: boolean; take_out: boolean };
+export type ProfileRights = {
+  see: boolean;
+  start: boolean;
+  edit: boolean;
+  delete: boolean;
+  cookies: boolean;
+  take_out: boolean;
+};
 export type ProfileRight = keyof ProfileRights;
 
 /** Who has a team profile open, and where (local/profile.rs `OpenOn`); `since`/`until` in unix seconds. */
-export type OpenOn = { device_name: string; member_name: string; this_device: boolean; since: number; until: number };
+export type OpenOn = {
+  device_name: string;
+  member_name: string;
+  this_device: boolean;
+  since: number;
+  until: number;
+};
 
 export type ProfileForm = {
   id: string;
@@ -131,4 +147,15 @@ export type ProfileForm = {
   media_audio_in: number;
   media_audio_out: number;
   media_video_in: number;
+  /// ShardBrowser camera source. "inherit" follows the global camera switch;
+  /// "virtual" forces --shardx-camera; "obs" bridges OBS Virtual Camera under
+  /// the profile's fingerprint camera identity; "host" lets the page enumerate
+  /// this computer's cameras. Launch-only, not part of the fingerprint payload.
+  camera_source: "inherit" | "virtual" | "obs" | "host";
+  /// Ordered `media_devices.video_input_labels` entries. The engine maps each
+  /// entry to a video input by enumeration index. It only changes the
+  /// `enumerateDevices()` / permission-picker label; `MediaStreamTrack.label`
+  /// still reports the real host device name (or `Camera` for the engine
+  /// virtual camera). An empty entry leaves that device's real name.
+  media_video_labels: string[];
 };

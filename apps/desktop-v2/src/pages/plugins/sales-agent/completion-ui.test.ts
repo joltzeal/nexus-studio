@@ -20,7 +20,6 @@ import {
   saveAgentWorkspace,
 } from './api'
 import { emptyAgentDraft } from './assignment'
-import { AgentPagination } from './agent-pagination'
 import { ItemReview } from './job-items'
 import { RetentionDialog } from './retention-dialog'
 import { ids, now, product } from './test-data'
@@ -315,7 +314,8 @@ describe('workspace revision conflict recovery', () => {
   })
 })
 
-describe('paginated model request history', () => {
+describe('unpaginated model request history', () => {
+  let currentRevision = 0
   const page: AgentModelRequestPage = {
     batchId: ids.batch,
     items: [
@@ -344,55 +344,51 @@ describe('paginated model request history', () => {
         status: 200,
       },
     ],
-    total: 21,
+    total: 2,
     page: 1,
     pageSize: 20,
   }
   beforeEach(() => {
-    view = () => ModelRequestHistory({ id: ids.batch, revision: 0 })
+    currentRevision = 0
+    view = () => ModelRequestHistory({ id: ids.batch, revision: currentRevision })
   })
 
-  it('distinguishes unknown receipts, nullable usage and a real zero cost', async () => {
+  it('distinguishes unknown receipts, nullable usage and a real zero cost without pagination controls', async () => {
     vi.mocked(listAgentModelRequests).mockResolvedValue(page)
     render()
     hooks.flushEffects()
     await flushPromises()
     expect(text(render())).toContain('回执未知')
-    expect(text(render())).toContain('输入 未知 · 输出 0')
+    expect(text(render())).toContain('输入 未知 / 输出 0')
     expect(text(render())).toContain('费用未知')
     expect(text(render())).toContain('USD 0.0000')
+    expect(text(render())).toContain('共 2 条')
     expect(text(render())).not.toContain('结束时间')
+    expect(text(render())).not.toContain('上一页')
     expect(listAgentModelRequests).toHaveBeenCalledExactlyOnceWith(ids.batch, 1, 20)
-    expect(components(render(), AgentPagination)[0]!.props.total).toBe(21)
   })
 
-  it('does not replace a selected page with a late previous-page response', async () => {
-    const oldPage = deferred<AgentModelRequestPage>()
+  it('does not replace a newer refresh with a late previous response', async () => {
+    const staleReply = deferred<AgentModelRequestPage>()
     vi.mocked(listAgentModelRequests)
-      .mockResolvedValueOnce(page)
-      .mockReturnValueOnce(oldPage.promise)
+      .mockReturnValueOnce(staleReply.promise)
       .mockResolvedValueOnce({
         ...page,
+        total: 1,
         items: [{ ...page.items[0]!, state: 'cancelled' }],
       })
     render()
     hooks.flushEffects()
-    await flushPromises()
-    const pagination = components(render(), AgentPagination)[0]!.props
-    pagination.onPage(2)
-    render()
-    hooks.flushEffects()
-    pagination.onPage(1)
+    currentRevision = 1
     render()
     hooks.flushEffects()
     await flushPromises()
     expect(text(render())).toContain('已取消')
-    oldPage.resolve({ ...page, page: 2 })
+    staleReply.resolve(page)
     await flushPromises()
     expect(text(render())).toContain('已取消')
     expect(text(render())).not.toContain('回执未知')
-    expect(components(render(), AgentPagination)[0]!.props.page).toBe(1)
-    expect(listAgentModelRequests).toHaveBeenLastCalledWith(ids.batch, 1, 20)
+    expect(listAgentModelRequests).toHaveBeenCalledTimes(2)
   })
 })
 

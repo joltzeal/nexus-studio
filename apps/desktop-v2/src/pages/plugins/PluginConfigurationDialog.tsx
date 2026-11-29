@@ -14,6 +14,7 @@ import {
   RefreshIcon,
   UploadIcon,
 } from '../../shared/icons'
+import { useT } from '../../shared/i18n'
 import { pluginApi } from '../../raccoon/plugins/api'
 import {
   configurationError,
@@ -31,6 +32,7 @@ import { usePluginTask } from './usePluginTask'
 type Tab = 'export' | 'import'
 
 export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) {
+  const t = useT()
   const native = isTauri()
   const task = usePluginTask()
   const [tab, setTab] = useState<Tab>('export')
@@ -126,7 +128,7 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
     tab === 'export'
       ? targets.map((target) => ({
           ...target,
-          detail: `v${target.version} · ${target.id}`,
+          detail: `v${target.version} / ${target.id}`,
           result: undefined as ConfigurationResult | undefined,
         }))
       : (file?.archive.plugins ?? []).map((plugin) => {
@@ -138,8 +140,8 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
             reason: target?.reason ?? (target ? null : '插件未安装'),
             detail:
               target && target.version !== plugin.version
-                ? `来源 v${plugin.version} · 本机 v${target.version}`
-                : `v${plugin.version} · ${plugin.id}`,
+                ? `来源 v${plugin.version} / 本机 v${target.version}`
+                : `v${plugin.version} / ${plugin.id}`,
             result: results.find((result) => result.id === plugin.id),
           }
         })
@@ -188,18 +190,18 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
   return (
     <Modal
       open
-      title="插件配置"
-      description="导入或导出插件设置，不包含账号库存、邮件、商品和浏览器环境数据"
+      title={t('raccoon.pluginConfig.title')}
+      description={t('raccoon.pluginConfig.description')}
       icon={<NavSettingsIcon />}
       size="lg"
-      closeLabel="关闭插件配置"
+      closeLabel={t('raccoon.pluginConfig.closeLabel')}
       onOpenChange={(open) => {
         if (!open && busy === null) onClose()
       }}
       footer={
         <>
           <span className="mr-auto text-secondary tabular-nums text-text-sub-600">
-            已选择 {selectedIds.length} 项
+            {t('raccoon.pluginConfig.selectedCount', { n: selectedIds.length })}
           </span>
           <Button
             size="xsmall"
@@ -208,7 +210,7 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
             disabled={busy !== null}
             onClick={onClose}
           >
-            关闭
+            {t('windowControls.close')}
           </Button>
           <Button
             size="xsmall"
@@ -224,8 +226,8 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
             onClick={() => void run(tab, tab === 'export' ? exportFile : importFile)}
           >
             {tab === 'export'
-              ? `导出所选（${selectedIds.length}）`
-              : `导入所选（${selectedIds.length}）`}
+              ? t('raccoon.pluginConfig.exportSelected', { n: selectedIds.length })
+              : t('raccoon.pluginConfig.importSelected', { n: selectedIds.length })}
           </Button>
         </>
       }
@@ -236,7 +238,7 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
             fit
             size="xsmall"
             semantics="tabs"
-            aria-label="插件配置操作"
+            aria-label={t('raccoon.pluginConfig.actionsAria')}
             value={tab}
             onChange={(value) => {
               setTab(value as Tab)
@@ -244,8 +246,16 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
               setNotice(null)
             }}
             items={[
-              { value: 'export', label: '导出', disabled: busy !== null },
-              { value: 'import', label: '导入', disabled: busy !== null },
+              {
+                value: 'export',
+                label: t('raccoon.pluginConfig.tabExport'),
+                disabled: busy !== null,
+              },
+              {
+                value: 'import',
+                label: t('raccoon.pluginConfig.tabImport'),
+                disabled: busy !== null,
+              },
             ]}
           />
           <div className="flex items-center gap-2">
@@ -259,7 +269,7 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
                 isLoading={busy === 'open'}
                 onClick={() => void run('open', chooseFile)}
               >
-                选择配置文件
+                {t('raccoon.pluginConfig.chooseFile')}
               </Button>
             )}
             <Button
@@ -271,17 +281,17 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
               isLoading={busy === 'refresh'}
               onClick={() => void run('refresh', refresh)}
             >
-              刷新插件
+              {t('raccoon.pluginConfig.refreshPlugins')}
             </Button>
           </div>
         </div>
         {!native && (
           <Alert status="information" variant="lighter">
-            请在 Raccoon 桌面应用中导入导出插件配置
+            {t('raccoon.pluginConfig.desktopOnlyHint')}
           </Alert>
         )}
         <p className="m-0 text-help text-text-sub-600">
-          配置文件为明文，包含所选插件的实际密钥和 Token，请妥善保管
+          {t('raccoon.pluginConfig.plaintextHint')}
         </p>
         {error && (
           <Alert status="error" variant="lighter">
@@ -302,21 +312,23 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
               {file.name}
             </span>
             <span className="text-help text-text-sub-600">
-              {file.archive.plugins.length} 项插件配置 ·{' '}
-              {new Date(file.archive.exportedAt).toLocaleString()}
+              {t('raccoon.pluginConfig.archiveItemCount', {
+                n: file.archive.plugins.length,
+              })}{' '}
+              / {new Date(file.archive.exportedAt).toLocaleString()}
             </span>
             {file.archive.plugins.some(
               (plugin) =>
                 !targets.some((target) => target.id === plugin.id && target.available),
             ) && (
               <span className="text-help text-text-sub-600">
-                不可用项不会导入；可保留原文件，安装或更新插件后再导入
+                {t('raccoon.pluginConfig.unavailableSkippedHint')}
               </span>
             )}
             {(file.archive.preferences !== null ||
               file.archive.networkProxy !== null) && (
               <span className="text-help text-text-sub-600">
-                本页只导入插件配置，文件中的外观和应用代理设置不会修改
+                {t('raccoon.pluginConfig.pluginOnlyImportHint')}
               </span>
             )}
           </div>
@@ -324,21 +336,27 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
         <div
           className="flex min-w-0 flex-col"
           role="group"
-          aria-label={tab === 'export' ? '可导出的插件配置' : '待导入的插件配置'}
+          aria-label={
+            tab === 'export'
+              ? t('raccoon.pluginConfig.exportableAria')
+              : t('raccoon.pluginConfig.importableAria')
+          }
         >
           {loading ? (
-            <p className="m-0 py-4 text-body text-text-sub-600">正在读取插件…</p>
+            <p className="m-0 py-4 text-body text-text-sub-600">
+              {t('raccoon.pluginConfig.loadingPlugins')}
+            </p>
           ) : rows.length === 0 ? (
             <p className="m-0 py-4 text-body text-text-sub-600">
               {tab === 'import' && !file
-                ? '选择配置文件后预览可导入的插件设置'
-                : '没有可显示的插件配置'}
+                ? t('raccoon.pluginConfig.chooseFilePreviewHint')
+                : t('raccoon.pluginConfig.noPluginConfigs')}
             </p>
           ) : (
             <>
               <div className="flex items-center justify-between gap-3 pb-3 row-line">
                 <Checkbox
-                  label="选择全部可用插件"
+                  label={t('raccoon.pluginConfig.selectAllAvailable')}
                   disabled={blocked || availableIds.length === 0}
                   checked={
                     availableIds.length > 0 && selectedIds.length === availableIds.length
@@ -349,7 +367,7 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
                   onCheckedChange={(checked) => setSelected(checked ? availableIds : [])}
                 />
                 <span className="text-help tabular-nums text-text-soft-400">
-                  {rows.length} 项
+                  {t('raccoon.pluginConfig.rowCount', { n: rows.length })}
                 </span>
               </div>
               {rows.map((row) => (

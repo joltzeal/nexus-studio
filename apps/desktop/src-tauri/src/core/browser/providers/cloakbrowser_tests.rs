@@ -8,8 +8,13 @@ fn record() -> WindowRecord {
     let id = uuid::Uuid::new_v4().to_string();
     WindowRecord {
         schema_version: 2,
+        protected: false,
+        temporary: false,
         id: id.clone(),
         name: "Built-in window".into(),
+        color: None,
+        pinned: false,
+        tag_ids: None,
         binding: BrowserBinding {
             provider_id: BrowserProviderId::CloakBrowser,
             connection_id: BUILTIN_CONNECTION_ID.into(),
@@ -57,6 +62,9 @@ fn runtime_payload_keeps_the_pinned_kernel_and_omits_the_proxy_library_id() {
     let mut saved = record();
     saved.proxy_mode = ProxyMode::Manual;
     saved.proxy_id = Some("proxy-library-entry".into());
+    saved.color = Some("#336699".into());
+    saved.pinned = true;
+    saved.tag_ids = Some(vec!["tag-1".into()]);
     let url = "http://proxy.invalid:8080";
     let launch = browser_launch_record(&saved, &resolved(ProxyMode::Manual, Some(url))).unwrap();
     let payload: Value = serde_json::from_slice(&encode_runtime_window(&launch).unwrap()).unwrap();
@@ -64,6 +72,9 @@ fn runtime_payload_keeps_the_pinned_kernel_and_omits_the_proxy_library_id() {
     assert_eq!(payload["kernel_version"], "155.0.8059.39.2");
     assert_eq!(payload["proxy"], url);
     assert!(payload.get("proxy_id").is_none());
+    assert!(payload.get("color").is_none());
+    assert!(payload.get("pinned").is_none());
+    assert!(payload.get("tag_ids").is_none());
     assert_eq!(saved.proxy_id.as_deref(), Some("proxy-library-entry"));
     assert!(saved.proxy.is_none());
 }
@@ -1315,4 +1326,39 @@ fn removing_the_saved_license_blocks_launch_before_spawning() {
 
 fn empty_update_evidence() -> UpdateEvidence {
     UpdateEvidence::from_fields(BrowserProviderId::CloakBrowser, &serde_json::json!({})).unwrap()
+}
+
+#[test]
+fn runtime_window_envelope_excludes_workbench_only_fields_and_keeps_operator_args() {
+    let (_root, _provider, mut record) = prepared_fixture();
+    record.protected = true;
+    record.temporary = true;
+    record.pinned = true;
+    record.color = Some("#112233".into());
+    record.tag_ids = Some(vec!["tag-1".into()]);
+    record.proxy_id = Some("proxy-1".into());
+    record.settings.extra_launch_args = "--disable-http2".into();
+    record.settings.shardbrowser_camera = Some("obs".into());
+
+    let encoded: serde_json::Value =
+        serde_json::from_slice(&encode_runtime_window(&record).unwrap()).unwrap();
+    let object = encoded.as_object().unwrap();
+    assert_eq!(object.len(), 16);
+    for forbidden in [
+        "protected",
+        "temporary",
+        "pinned",
+        "color",
+        "tag_ids",
+        "proxy_id",
+    ] {
+        assert!(!object.contains_key(forbidden), "{forbidden} leaked");
+    }
+    let settings = object.get("settings").unwrap().as_object().unwrap();
+    assert_eq!(
+        settings.get("extraLaunchArgs").and_then(|v| v.as_str()),
+        Some("--disable-http2")
+    );
+    assert!(!settings.contains_key("shardbrowserCamera"));
+    assert!(!settings.contains_key("bitbrowser"));
 }

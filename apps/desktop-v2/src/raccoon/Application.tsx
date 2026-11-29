@@ -1,8 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, EmptyState, cn } from '@proxyshard/shardx-ui-kit'
-import { FingerprintsPage } from '../pages/fingerprints'
-import { BookmarksPage } from '../pages/bookmarks'
-import { ExtensionsPage } from '../pages/extensions'
 import { ProfilesPage } from '../pages/profiles'
 import {
   PreviewSidebar,
@@ -10,37 +7,32 @@ import {
   type Profile,
   type ViewId,
 } from '../raccoon-preview/sidebar'
-import { useProfileUi } from '../entities/profile/lib/useProfileUi'
+import { leaveList, useProfileUi } from '../entities/profile/lib/useProfileUi'
 import { useViews } from '../entities/profile/lib/views'
-import { ViewDialog } from '../features/manage-views'
 import { ToastHost } from '../widgets/ToastHost/ToastHost'
 import { ConfirmHost } from '../widgets/ConfirmHost/ConfirmHost'
+import { PasswordHost } from '../widgets/PasswordHost/PasswordHost'
 import { UnsavedGuard } from '../widgets/UnsavedGuard/UnsavedGuard'
 import { PageHeader, PageBody } from '../widgets/PageHeader'
+import { useT, type T } from '../shared/i18n'
 import { useNav } from '../shared/model/navigation'
 import { confirmLeave } from '../shared/model/unsaved'
 import { toast } from '../shared/model/toast'
 import { confirmModal } from '../shared/lib/confirm'
-import { NativeProfileDialog } from './ProfileDialog'
 import { NativeFolderDialog } from './FolderDialog'
-import { NativeSettingsPage } from './Settings'
+import './profile-copy/command'
 import { BitBrowserGuide } from './BitBrowserGuide'
-import { TrashPage } from '../pages/trash'
-import { ProxiesPage } from '../pages/proxies'
-import { AssignProxiesHost } from '../features/manage-profiles/ui/AssignProxiesHost'
 import { nativeFingerprintApi } from './fingerprint-api'
 import { useFingerprint } from '../entities/fingerprint/lib/useFingerprint'
 import { useGpuCompat } from '../shared/model/gpuCompat'
 import { useWorkspace, workspace } from './store'
-import { AutomationPage } from '../pages/automation'
-import { PluginsPage } from '../pages/plugins'
+import { kernelUpdates } from './kernel-updates'
+import { KERNEL_UPDATE_CHECK_INTERVAL_MS } from './kernel-update'
+import { nativeApi } from './api'
 import { captureAutomationScope } from '../entities/automation/lib/scope'
 import { useAppKeys } from '../features/commands'
-import { CommandPalette } from '../features/command-palette'
-import { ShortcutSheet } from '../features/shortcuts'
 import { NativeHelperWatcher } from './automation/connect'
 import { usePluginCatalog, watchPluginCatalog } from './plugins/catalog'
-import { PluginPage, RetainedAgentPage } from '../pages/plugins/PluginPage'
 import { watchExtensionUpdates } from '../entities/extension'
 import { shellPadClass, titleBarOnMouseDown } from '../shared/lib/dragWindow'
 import { ShellWindowControls } from '../widgets/WindowControls'
@@ -54,25 +46,103 @@ import {
 } from './plugins/detail-navigation'
 import { startAgentDeepLinks } from './plugins/agent-deep-links'
 import { findDetailProfile } from './plugins/detail-profile'
+import { selectNativeWorkspace } from './workspace-nav'
+
+const FingerprintsPage = lazy(() =>
+  import('../pages/fingerprints').then((m) => ({ default: m.FingerprintsPage })),
+)
+const BookmarksPage = lazy(() =>
+  import('../pages/bookmarks').then((m) => ({ default: m.BookmarksPage })),
+)
+const ExtensionsPage = lazy(() =>
+  import('../pages/extensions').then((m) => ({ default: m.ExtensionsPage })),
+)
+const TrashPage = lazy(() =>
+  import('../pages/trash').then((m) => ({ default: m.TrashPage })),
+)
+const ProxiesPage = lazy(() =>
+  import('../pages/proxies').then((m) => ({ default: m.ProxiesPage })),
+)
+const AutomationPage = lazy(() =>
+  import('../pages/automation').then((m) => ({ default: m.AutomationPage })),
+)
+const PluginsPage = lazy(() =>
+  import('../pages/plugins').then((m) => ({ default: m.PluginsPage })),
+)
+const PluginPage = lazy(() =>
+  import('../pages/plugins/PluginPage').then((m) => ({ default: m.PluginPage })),
+)
+const RetainedAgentPage = lazy(() =>
+  import('../pages/plugins/PluginPage').then((m) => ({ default: m.RetainedAgentPage })),
+)
+const NativeSettingsPage = lazy(() =>
+  import('./Settings').then((m) => ({ default: m.NativeSettingsPage })),
+)
+const NativeProfileDialog = lazy(() =>
+  import('./ProfileDialog').then((m) => ({ default: m.NativeProfileDialog })),
+)
+const NativeProfileCopyDialog = lazy(() =>
+  import('./profile-copy/ProfileCopyDialog').then((m) => ({
+    default: m.NativeProfileCopyDialog,
+  })),
+)
+const NativeAttachProfileDialog = lazy(() =>
+  import('./attach/AttachProfileDialog').then((m) => ({
+    default: m.NativeAttachProfileDialog,
+  })),
+)
+const NativeSaveTemplateDialog = lazy(() =>
+  import('./SaveTemplateDialog').then((m) => ({
+    default: m.NativeSaveTemplateDialog,
+  })),
+)
+const CommandPalette = lazy(() =>
+  import('../features/command-palette').then((m) => ({ default: m.CommandPalette })),
+)
+const ShortcutSheet = lazy(() =>
+  import('../features/shortcuts').then((m) => ({ default: m.ShortcutSheet })),
+)
+const AssignProxiesHost = lazy(() =>
+  import('../features/manage-profiles/ui/AssignProxiesHost').then((m) => ({
+    default: m.AssignProxiesHost,
+  })),
+)
+const ViewDialog = lazy(() =>
+  import('../features/manage-views').then((m) => ({ default: m.ViewDialog })),
+)
 
 const VIEWS: Record<ViewId, string> = {
   running: 'builtin:running',
   direct: 'builtin:no-proxy',
   recent: 'builtin:recent',
 }
-const LABELS: Partial<Record<Section, string>> = {
-  proxies: '代理',
-  fingerprints: '指纹',
-  extensions: '扩展',
-  bookmarks: '书签',
-  automation: '自动化',
-  plugins: '插件中心',
-  trash: '回收站',
+function sectionLabel(t: T, section: Section): string {
+  switch (section) {
+    case 'proxies':
+      return t('sidebar.navProxies')
+    case 'fingerprints':
+      return t('sidebar.navFingerprints')
+    case 'extensions':
+      return t('sidebar.navExtensions')
+    case 'bookmarks':
+      return t('sidebar.navBookmarks')
+    case 'automation':
+      return t('sidebar.navProjects')
+    case 'plugins':
+      return t('sidebar.navPlugins')
+    case 'trash':
+      return t('sidebar.navTrash')
+    case 'settings':
+      return t('sidebar.navSettings')
+    default:
+      return 'Raccoon'
+  }
 }
 
 export function NativeApplication() {
   useAppKeys()
   useThemeBridge()
+  const t = useT()
   const plugins = usePluginCatalog((current) => current.plugins)
   const activePluginId = usePluginCatalog((current) => current.activeId)
   const navigatingDetail = useRef<number | null>(null)
@@ -89,6 +159,54 @@ export function NativeApplication() {
   const connection = state.connections.find((row) => row.id === state.connectionId)
   const shardbrowser = connection?.providerId === 'shardbrowser'
   const bitbrowser = connection?.providerId === 'bitbrowser'
+  useEffect(() => {
+    if (state.loading) return
+    let active = true
+    const sync = () => {
+      if (active) void kernelUpdates.sync(state.connections).catch(() => {})
+    }
+    sync()
+    const interval = setInterval(sync, KERNEL_UPDATE_CHECK_INTERVAL_MS)
+    const progress = setInterval(() => {
+      if (active && kernelUpdates.busy()) sync()
+    }, 1500)
+    return () => {
+      active = false
+      clearInterval(interval)
+      clearInterval(progress)
+    }
+  }, [state.connections, state.loading])
+  useEffect(() => {
+    if (state.loading) return
+    const shardbrowser = state.connections.some(
+      (row) => row.providerId === 'shardbrowser' && row.enabled,
+    )
+    if (!shardbrowser) return
+    let active = true
+    const sync = async () => {
+      try {
+        const status = (await nativeApi.call('shardbrowser_fingerprint_status')) as {
+          phase: string
+        }
+        if (
+          active &&
+          !['checking', 'preparing', 'downloading', 'extracting', 'verifying'].includes(
+            status.phase,
+          )
+        )
+          await nativeApi.call('shardbrowser_fingerprint_sync')
+      } catch {
+        // Fingerprint sync is silent; the laboratory surfaces its status.
+      }
+    }
+    const first = setTimeout(() => void sync(), 1200)
+    const interval = setInterval(() => void sync(), KERNEL_UPDATE_CHECK_INTERVAL_MS)
+    return () => {
+      active = false
+      clearTimeout(first)
+      clearInterval(interval)
+    }
+  }, [state.connections, state.loading])
   useEffect(
     () =>
       watchDetailNavigation((request) => {
@@ -114,7 +232,7 @@ export function NativeApplication() {
         ) {
           if (usePluginCatalog.getState().loaded) {
             cancelDetailNavigation(intentId)
-            toast.err('关联插件尚未安装或启用，请在插件中心检查。')
+            toast.err(t('raccoon.shell.pluginNotInstalledOrEnabled'))
           }
           return
         }
@@ -144,14 +262,14 @@ export function NativeApplication() {
         })()
           .catch((detail) =>
             failDetailNavigation(intentId, () =>
-              toast.fail({ title: '无法打开关联记录', detail }),
+              toast.fail({ title: t('raccoon.shell.openLinkedRecordFailed'), detail }),
             ),
           )
           .finally(() => {
             if (navigatingDetail.current === intentId) navigatingDetail.current = null
           })
       }),
-    [plugins, section, activePluginId],
+    [plugins, section, activePluginId, t],
   )
   useEffect(() => {
     if (!shardbrowser || !connection?.enabled) return
@@ -161,7 +279,7 @@ export function NativeApplication() {
     if (
       state.loading ||
       shardbrowser ||
-      (section !== 'bookmarks' && section !== 'extensions')
+      (section !== 'bookmarks' && section !== 'extensions' && section !== 'fingerprints')
     )
       return
     void useNav
@@ -190,12 +308,17 @@ export function NativeApplication() {
   useEffect(
     () =>
       useNav.subscribe((next, previous) => {
-        if (next.section !== previous.section)
+        if (next.section !== previous.section) {
+          if (next.section !== 'plugins') {
+            cancelDetailNavigation()
+            usePluginCatalog.setState({ activeId: null })
+          }
           setSection(
             next.section === 'proxyshard' || next.section === 'team'
               ? 'settings'
               : next.section,
           )
+        }
       }),
     [],
   )
@@ -228,20 +351,43 @@ export function NativeApplication() {
     }
     void workspace
       .initialize(preferred)
-      .catch((error) => toast.fail({ title: '工作台加载失败', detail: error }))
-  }, [])
+      .catch((error) =>
+        toast.fail({ title: t('raccoon.shell.workspaceLoadFailed'), detail: error }),
+      )
+  }, [t])
+  const view = (Object.keys(VIEWS) as ViewId[]).find((id) => VIEWS[id] === viewId) ?? null
+  const pending = state.operations.filter(
+    (row) => !['committed', 'cancelled', 'failed'].includes(row.phase),
+  )
+  const hasActiveProfiles = state.profiles.some(
+    (profile) =>
+      profile.state === 'starting' ||
+      profile.state === 'stopping' ||
+      profile.state === 'running',
+  )
+  const pollDelay =
+    section !== 'profiles'
+      ? 20_000
+      : pending.length > 0 || hasActiveProfiles
+        ? 5_000
+        : 10_000
+  const isSalesAgentActive =
+    section === 'plugins' && activePluginId === 'studio.sales-agent'
+  const [salesAgentMounted, setSalesAgentMounted] = useState(isSalesAgentActive)
+  useEffect(() => {
+    if (isSalesAgentActive) setSalesAgentMounted(true)
+  }, [isSalesAgentActive])
   useEffect(() => {
     if (state.loading) return
     let active = true
     let timer: ReturnType<typeof setTimeout>
-    const delay = section === 'profiles' ? 5000 : 15000
-    const schedule = (wait = delay) => {
+    const schedule = (wait = pollDelay) => {
       clearTimeout(timer)
       if (active && !document.hidden) timer = setTimeout(poll, wait)
     }
     const poll = async () => {
       if (!active || document.hidden) return
-      await workspace.refresh().catch(() => {})
+      await workspace.poll().catch(() => {})
       schedule()
     }
     const onVisibilityChange = () => {
@@ -255,7 +401,42 @@ export function NativeApplication() {
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [section, state.loading])
+  }, [pollDelay, state.loading])
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return
+    let active = true
+    let stop: (() => void) | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<{ connectionId?: string | null }>(
+          'raccoon://workspace-changed',
+          (event) => {
+            if (!active) return
+            const targetConnectionId = event.payload?.connectionId
+            if (targetConnectionId && targetConnectionId !== workspace.state.connectionId)
+              return
+            clearTimeout(timer)
+            timer = setTimeout(() => {
+              if (active) void workspace.poll().catch(() => {})
+            }, 120)
+          },
+        ),
+      )
+      .then((unlisten) => {
+        if (!active) {
+          unlisten()
+          return
+        }
+        stop = unlisten
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+      clearTimeout(timer)
+      stop?.()
+    }
+  }, [])
   async function navigate(next: Section) {
     const scope = captureAutomationScope()
     if (!(await confirmLeave())) return false
@@ -271,48 +452,26 @@ export function NativeApplication() {
     usePluginCatalog.setState({ activeId: id })
   }
   async function select(id: string) {
-    const scope = captureAutomationScope()
-    if (!(await confirmLeave())) return
-    if (!scope.current()) return
-    cancelDetailNavigation()
     try {
-      await workspace.select(id)
-      if (workspace.state.connectionId !== id) return
-      localStorage.setItem('raccoon.v2.activeConnection', id)
-      const providerId = workspace.state.connections.find(
-        (row) => row.id === id,
-      )?.providerId
-      const current = useNav.getState().section
-      const next =
-        current === 'automation' || current === 'plugins'
-          ? current
-          : (current === 'bookmarks' || current === 'extensions') &&
-              providerId === 'shardbrowser'
-            ? current
-            : 'profiles'
-      if (next === current) setSection(next)
-      else await useNav.getState().setSection(next)
+      await selectNativeWorkspace(id)
     } catch (error) {
-      toast.fail({ title: 'Workspace 加载失败', detail: error })
+      toast.fail({ title: t('raccoon.shell.workspaceLoadFailed'), detail: error })
     }
   }
-  const view = (Object.keys(VIEWS) as ViewId[]).find((id) => VIEWS[id] === viewId) ?? null
-  const pending = state.operations.filter(
-    (row) => !['committed', 'cancelled', 'failed'].includes(row.phase),
-  )
   async function endOperation(id: string) {
     if (
       !(await confirmModal({
-        title: '结束待处理操作',
-        message:
-          '将读取实际浏览器状态并结束此次启停意图。原生服务无法确认状态时会拒绝结束。',
-        confirmLabel: '核对并结束',
+        title: t('raccoon.shell.endPendingOpTitle'),
+        message: t('raccoon.shell.endPendingOpMessage'),
+        confirmLabel: t('raccoon.shell.reconcileAndEnd'),
       }))
     )
       return
     await workspace
       .endOperation(id)
-      .catch((error) => toast.fail({ title: '结束操作失败', detail: error }))
+      .catch((error) =>
+        toast.fail({ title: t('raccoon.shell.endOperationFailed'), detail: error }),
+      )
   }
   return (
     <div
@@ -361,21 +520,27 @@ export function NativeApplication() {
           void navigate(next)
         }}
         onFolder={(id) => {
-          void navigate('profiles').then((ok) => {
-            if (ok)
-              useProfileUi
-                .getState()
-                .setFolder(state.folders.find((row) => row.id === id)?.name ?? 'all')
+          void leaveList(() => {
+            void navigate('profiles').then((ok) => {
+              if (ok)
+                useProfileUi
+                  .getState()
+                  .setFolder(state.folders.find((row) => row.id === id)?.name ?? 'all')
+            })
           })
         }}
         onView={(id) => {
-          void navigate('profiles').then((ok) => {
-            if (ok) useProfileUi.getState().applyView(VIEWS[id])
+          void leaveList(() => {
+            void navigate('profiles').then((ok) => {
+              if (ok) useProfileUi.getState().applyView(VIEWS[id])
+            })
           })
         }}
         onCustomView={(id) => {
-          void navigate('profiles').then((ok) => {
-            if (ok) useProfileUi.getState().applyView(id)
+          void leaveList(() => {
+            void navigate('profiles').then((ok) => {
+              if (ok) useProfileUi.getState().applyView(id)
+            })
           })
         }}
         onNewFolder={() => {
@@ -387,58 +552,77 @@ export function NativeApplication() {
         data-section={section}
         className="page-ground flex min-w-0 flex-col overflow-hidden rounded-panel bg-bg-page"
       >
-        <RetainedAgentPage
-          active={section === 'plugins' && activePluginId === 'studio.sales-agent'}
-          connectionId={state.connectionId}
-          onManage={() => {
-            cancelDetailNavigation()
-            usePluginCatalog.setState({ activeId: null })
-          }}
-        />
-        {section === 'plugins' &&
-        activePluginId === 'studio.sales-agent' ? null : section === 'automation' ? (
-          state.connectionId ? (
-            <AutomationPage
-              key={`${state.connectionId}:${captureAutomationScope().key}`}
-            />
-          ) : (
-            <>
-              <PageHeader title="自动化" />
-              <PageBody>
-                <EmptyState title="请先选择已配置的浏览器 Workspace" />
-              </PageBody>
-            </>
-          )
-        ) : section === 'plugins' ? (
-          activePluginId ? (
-            <PluginPage
-              key={`${activePluginId}:${activePluginId === 'studio.vinted-accounts' ? (state.connectionId ?? 'none') : 'global'}`}
-              id={activePluginId}
+        {(salesAgentMounted || isSalesAgentActive) && (
+          <Suspense fallback={null}>
+            <RetainedAgentPage
+              active={isSalesAgentActive}
               connectionId={state.connectionId}
               onManage={() => {
                 cancelDetailNavigation()
                 usePluginCatalog.setState({ activeId: null })
               }}
             />
+          </Suspense>
+        )}
+        {isSalesAgentActive ? null : section === 'automation' ? (
+          state.connectionId ? (
+            <Suspense fallback={null}>
+              <AutomationPage
+                key={`${state.connectionId}:${captureAutomationScope().key}`}
+              />
+            </Suspense>
           ) : (
-            <PluginsPage
-              onOpenPlugin={(id) => {
-                void openPlugin(id)
-              }}
-            />
+            <>
+              <PageHeader title={t('sidebar.navProjects')} />
+              <PageBody>
+                <EmptyState title={t('raccoon.shell.selectWorkspace')} />
+              </PageBody>
+            </>
           )
+        ) : section === 'plugins' ? (
+          <Suspense fallback={null}>
+            {activePluginId ? (
+              <PluginPage
+                key={`${activePluginId}:${activePluginId === 'studio.vinted-accounts' ? (state.connectionId ?? 'none') : 'global'}`}
+                id={activePluginId}
+                connectionId={state.connectionId}
+                onManage={() => {
+                  cancelDetailNavigation()
+                  usePluginCatalog.setState({ activeId: null })
+                }}
+              />
+            ) : (
+              <PluginsPage
+                onOpenPlugin={(id) => {
+                  void openPlugin(id)
+                }}
+              />
+            )}
+          </Suspense>
         ) : section === 'settings' ? (
-          <NativeSettingsPage />
+          <Suspense fallback={null}>
+            <NativeSettingsPage />
+          </Suspense>
         ) : section === 'trash' ? (
-          <TrashPage />
+          <Suspense fallback={null}>
+            <TrashPage />
+          </Suspense>
         ) : section === 'proxies' ? (
-          <ProxiesPage />
+          <Suspense fallback={null}>
+            <ProxiesPage />
+          </Suspense>
         ) : section === 'fingerprints' && shardbrowser ? (
-          <FingerprintsPage key={connection?.id} />
+          <Suspense fallback={null}>
+            <FingerprintsPage key={connection?.id} />
+          </Suspense>
         ) : section === 'extensions' && shardbrowser ? (
-          <ExtensionsPage key={connection?.id} />
+          <Suspense fallback={null}>
+            <ExtensionsPage key={connection?.id} />
+          </Suspense>
         ) : section === 'bookmarks' && shardbrowser ? (
-          <BookmarksPage key={connection?.id} />
+          <Suspense fallback={null}>
+            <BookmarksPage key={connection?.id} />
+          </Suspense>
         ) : section === 'profiles' ? (
           <>
             {state.error && (
@@ -455,7 +639,7 @@ export function NativeApplication() {
                     void workspace.refresh().catch(() => {})
                   }}
                 >
-                  重新检查
+                  {t('raccoon.shell.recheck')}
                 </Button>
               </div>
             )}
@@ -464,21 +648,22 @@ export function NativeApplication() {
                 {pending.map((operation) => (
                   <div key={operation.id} className="flex items-center gap-3">
                     <span className="min-w-0 flex-1">
-                      {operation.kind} · {operation.phase} {operation.message}
+                      {operation.kind} / {operation.phase} {operation.message}
                     </span>
                     <Button
                       size="3xsmall"
                       mode="stroke"
                       variant="neutral"
                       onClick={() => {
-                        void workspace
-                          .reconcile(operation.id)
-                          .catch((error) =>
-                            toast.fail({ title: '操作核对失败', detail: error }),
-                          )
+                        void workspace.reconcile(operation.id).catch((error) =>
+                          toast.fail({
+                            title: t('raccoon.shell.reconcileFailed'),
+                            detail: error,
+                          }),
+                        )
                       }}
                     >
-                      核对结果
+                      {t('raccoon.shell.reconcile')}
                     </Button>
                     {['start', 'stop'].includes(operation.kind) &&
                       ['submitted', 'uncertain'].includes(operation.phase) && (
@@ -490,7 +675,7 @@ export function NativeApplication() {
                             void endOperation(operation.id)
                           }}
                         >
-                          核对并结束
+                          {t('raccoon.shell.reconcileAndEnd')}
                         </Button>
                       )}
                   </div>
@@ -498,31 +683,35 @@ export function NativeApplication() {
               </div>
             )}
             {state.connectionId ? (
-              ['shardbrowser', 'cloakbrowser', 'bitbrowser'].includes(
-                connection?.providerId ?? '',
-              ) ? (
+              [
+                'shardbrowser',
+                'cloakbrowser',
+                'bitbrowser',
+                'adspower',
+                'aliasmode',
+              ].includes(connection?.providerId ?? '') ? (
                 <ProfilesPage />
               ) : (
                 <>
-                  <PageHeader title="全部配置" />
+                  <PageHeader title={t('sidebar.allProfiles')} />
                   <PageBody>
                     <EmptyState
-                      title="此浏览器接入尚未开放"
-                      hint="当前工作台已接通比特浏览器、CloakBrowser 和 ShardBrowser。"
+                      title={t('raccoon.shell.providerUnavailableTitle')}
+                      hint={t('raccoon.shell.providerUnavailableHint')}
                     />
                   </PageBody>
                 </>
               )
             ) : (
               <>
-                <PageHeader title="全部配置" />
+                <PageHeader title={t('sidebar.allProfiles')} />
                 <PageBody>
                   {bitbrowser && !state.loading ? (
                     <BitBrowserGuide variant="empty" />
                   ) : (
                     <EmptyState
-                      title="配置浏览器接入"
-                      hint="比特浏览器随应用常开；其他浏览器接入需在实验室手动开启。"
+                      title={t('sidebar.configureConnection')}
+                      hint={t('raccoon.shell.configureConnectionHint')}
                       actions={
                         <Button
                           size="xsmall"
@@ -530,7 +719,7 @@ export function NativeApplication() {
                             void useNav.getState().openSettings('laboratory')
                           }}
                         >
-                          打开实验室
+                          {t('raccoon.shell.openLaboratory')}
                         </Button>
                       }
                     />
@@ -541,9 +730,9 @@ export function NativeApplication() {
           </>
         ) : (
           <>
-            <PageHeader title={LABELS[section] ?? 'Raccoon'} />
+            <PageHeader title={sectionLabel(t, section)} />
             <PageBody>
-              <EmptyState title="此功能尚未接入当前工作台" />
+              <EmptyState title={t('raccoon.shell.sectionUnavailable')} />
             </PageBody>
           </>
         )}
@@ -555,13 +744,33 @@ export function NativeApplication() {
       <PluginUiRuntime />
       <ToastHost />
       <ConfirmHost />
+      <PasswordHost />
       <UnsavedGuard />
-      <NativeProfileDialog />
+      <Suspense fallback={null}>
+        <NativeProfileDialog />
+      </Suspense>
       <NativeFolderDialog />
-      <ViewDialog />
-      <AssignProxiesHost />
-      <CommandPalette key={captureAutomationScope().key} />
-      <ShortcutSheet />
+      <Suspense fallback={null}>
+        <NativeProfileCopyDialog />
+      </Suspense>
+      <Suspense fallback={null}>
+        <NativeAttachProfileDialog />
+      </Suspense>
+      <Suspense fallback={null}>
+        <NativeSaveTemplateDialog />
+      </Suspense>
+      <Suspense fallback={null}>
+        <ViewDialog />
+      </Suspense>
+      <Suspense fallback={null}>
+        <AssignProxiesHost />
+      </Suspense>
+      <Suspense fallback={null}>
+        <CommandPalette key={captureAutomationScope().key} />
+      </Suspense>
+      <Suspense fallback={null}>
+        <ShortcutSheet />
+      </Suspense>
       <ShellWindowControls />
     </div>
   )

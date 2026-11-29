@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   AlertModal,
+  Badge,
   Button,
   DataList,
   DialogModal,
@@ -10,40 +11,47 @@ import {
   Modal,
   Select,
   Textarea,
+  Tooltip,
   type DataListColumn,
+  type MenuItem,
 } from '@proxyshard/shardx-ui-kit'
 import { PageHeader } from '../../../widgets/PageHeader/PageHeader'
-import { PluginFilterRow, PluginSearch } from '../PluginFilterRow'
-import { PluginWorkspace } from '../PluginWorkspace'
-import { ListColumn } from '../../../shared/ui/ListColumn'
+import { MorePluginFilters, PluginFilterRow, PluginSearch } from '../PluginFilterRow'
 import {
-  DeleteIcon,
-  EditIcon,
+  AddIcon,
   CheckCircleIcon,
+  DeleteIcon,
+  DownloadIcon,
+  EditIcon,
   KeyIcon,
   ReadMailIcon,
   ReceiveMailIcon,
   RefreshIcon,
   SyncIcon,
 } from '../../../shared/icons'
+import { useT } from '../../../shared/i18n'
+import { useListEndRoom } from '../../../shared/ui/ListColumn'
+import { LoadingRows } from '../../../shared/ui/ListStates'
 import { PluginRowAction } from '../PluginRowAction'
 import { toast } from '../../../shared/model/toast'
 import { usePluginCatalog } from '../../../raccoon/plugins/catalog'
 import { isNativeRaccoon } from '../../../raccoon/runtime'
 import {
   EMAIL_PLUGIN_ID,
-  type MailboxPageSize,
-  type MailboxView,
+  STATUS_LABELS,
+  formatMailTime,
+  type MailTransport,
+  type MailboxIdentity,
   type MailboxInput,
   type MailboxStatus,
-  type MailboxIdentity,
+  type MailboxView,
 } from '../../../raccoon/plugins/email/model'
 import { readMailboxImportFile } from '../../../raccoon/plugins/email/bulk'
 import { emailApi, supportsEmailBase } from '../../../raccoon/plugins/email/api'
 import { mailboxUnread } from '../../../raccoon/plugins/email/graph-read-state'
 import { markAllMailboxRead } from '../../../raccoon/plugins/email/mark-all-read'
-import { formatMailTime, STATUS_LABELS } from '../../../raccoon/plugins/email/model'
 import { MailboxForm } from './MailboxForm'
+import { MailboxPeek } from './MailboxPeek'
 import { AuthorizationDialog } from './AuthorizationDialog'
 import { MailReader } from './MailReader'
 import { EmailSettings } from './EmailSettings'
@@ -54,8 +62,24 @@ import {
   supportsAccountOptional,
 } from '../../../raccoon/plugins/vinted-accounts/api'
 import { usePluginTask } from '../usePluginTask'
+import {
+  EMPTY_MAILBOX_ADVANCED_FILTERS,
+  UNGROUPED_FILTER,
+  filterMailboxRows,
+  mailboxAdvancedFilterCount,
+} from './mailbox-filters'
+import {
+  PluginBulkAction,
+  PluginBulkBar,
+  PluginPageLayout,
+  PluginUnavailableView,
+  focusPluginRow,
+} from '../PluginLayout'
+
+const ALL_MAILBOXES_PAGE_SIZE = 2000
 
 export function EmailPage({ onManage }: { onManage: () => void }) {
+  const t = useT()
   const plugin = usePluginCatalog((state) =>
     state.plugins.find((item) => item.id === EMAIL_PLUGIN_ID),
   )
@@ -76,15 +100,14 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
   const reads = useRef(0)
   const [items, setItems] = useState<MailboxView[]>([])
   const [hasLoaded, setHasLoaded] = useState(false)
-  const [total, setTotal] = useState(0)
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState<MailboxPageSize>(20)
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<MailboxStatus | 'all'>('all')
+  const [advanced, setAdvanced] = useState({ ...EMPTY_MAILBOX_ADVANCED_FILTERS })
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const selectionRows = useRef(new Map<string, MailboxIdentity>())
+  const [openedId, setOpenedId] = useState<string | null>(null)
   const [exporting, setExporting] = useState<MailboxIdentity[] | null>(null)
   const exportIdentity = useRef<string | null>(null)
   const [creatingAccounts, setCreatingAccounts] = useState<MailboxIdentity[] | null>(null)
@@ -92,57 +115,53 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
   const importFileBusy = useRef(false)
   const [readingFile, setReadingFile] = useState(false)
   const [editing, setEditing] = useState<MailboxView | null | undefined>(undefined)
-  const [removing, setRemoving] = useState<MailboxView | null>(null)
+  const [deleting, setDeleting] = useState<MailboxIdentity[] | null>(null)
   const [reader, setReader] = useState<MailboxView | null>(null)
   const [authorizing, setAuthorizing] = useState<MailboxView | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState('')
   const [importTransport, setImportTransport] = useState<'graph' | 'imap'>('graph')
+  const [importGroup, setImportGroup] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
-  const filters = useRef({ query, status, page, pageSize })
+  const filters = useRef({ query, status })
   useEffect(() => {
-    filters.current = { query, status, page, pageSize }
-  }, [query, status, page, pageSize])
+    filters.current = { query, status }
+  }, [query, status])
 
-  const refresh = useCallback(
-    async (nextPage?: number) => {
-      if (!compatible) return
-      const latest = filters.current
-      const request = ++reads.current
-      const token = task.begin()
-      setBusy(true)
-      setError(null)
-      try {
-        const result = await emailApi.listMailboxes({
-          query: latest.query,
-          ...(latest.status === 'all' ? {} : { status: latest.status }),
-          page: nextPage ?? latest.page,
-          pageSize: latest.pageSize,
-        })
-        if (!task.current(token) || request !== reads.current) return
-        setItems(result.items)
-        setHasLoaded(true)
-        setDurable(result.storageDurable)
-        setTotal(result.total)
-        setPage(result.page)
-      } catch (cause) {
-        if (task.current(token) && request === reads.current)
-          setError(cause instanceof Error ? cause.message : '邮箱列表读取失败')
-      } finally {
-        if (task.current(token) && request === reads.current) setBusy(false)
-      }
-    },
-    [compatible, page, pageSize, query, status],
-  )
+  const refresh = useCallback(async () => {
+    if (!compatible) return
+    const latest = filters.current
+    const request = ++reads.current
+    const token = task.begin()
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await emailApi.listMailboxes({
+        query: latest.query,
+        ...(latest.status === 'all' ? {} : { status: latest.status }),
+        page: 1,
+        pageSize: ALL_MAILBOXES_PAGE_SIZE,
+      })
+      if (!task.current(token) || request !== reads.current) return
+      setItems(result.items)
+      setHasLoaded(true)
+      setDurable(result.storageDurable)
+    } catch (cause) {
+      if (task.current(token) && request === reads.current)
+        setError(cause instanceof Error ? cause.message : '邮箱列表读取失败')
+    } finally {
+      if (task.current(token) && request === reads.current) setBusy(false)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [compatible])
+
   useEffect(() => {
-    void refresh(1)
+    void refresh()
     return () => {
       reads.current++
     }
-  }, [query, status, pageSize, compatible])
-  useEffect(() => {
-    setPage(1)
-  }, [query, status, pageSize])
+  }, [query, status, compatible, refresh])
+
   useEffect(() => {
     if (!compatible) return
     const timer = window.setInterval(() => {
@@ -153,7 +172,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
         !importOpen &&
         !reader &&
         !authorizing &&
-        !removing &&
+        !deleting &&
         !linking &&
         !exporting &&
         !creatingAccounts
@@ -168,13 +187,35 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     importOpen,
     reader,
     authorizing,
-    removing,
+    deleting,
     linking,
     exporting,
     creatingAccounts,
     refresh,
   ])
-  const pages = Math.max(1, Math.ceil(total / pageSize))
+
+  const advancedCount = mailboxAdvancedFilterCount(advanced)
+  const visibleItems = useMemo(
+    () => filterMailboxRows(items, advanced),
+    [items, advanced],
+  )
+  const groups = useMemo(
+    () =>
+      [...new Set(items.map((item) => item.group).filter(Boolean))].sort((a, b) =>
+        a.localeCompare(b, 'zh-CN'),
+      ),
+    [items],
+  )
+  useEffect(() => {
+    selectionRows.current.clear()
+    setSelected(new Set())
+  }, [query, status, advanced])
+
+  const activeMailbox = useMemo(
+    () => visibleItems.find((item) => item.id === openedId) ?? items.find((item) => item.id === openedId) ?? null,
+    [items, openedId, visibleItems],
+  )
+  const bottomInset = useListEndRoom(selected.size > 0)
 
   async function markAllRead(row: MailboxView) {
     if (!row.enabled || !task.acquire()) return
@@ -188,7 +229,9 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       if (!result) return
       await refresh()
       if (!task.current(token)) return
-      setNotice(`${row.email} · 已标记 ${result.updated} 封为已读${row.transport === 'graph' ? '（本机）' : ''}`)
+      setNotice(
+        `${row.email} / 已标记 ${result.updated} 封为已读${row.transport === 'graph' ? '（本机）' : ''}`,
+      )
       if (result.failed || result.incomplete.length) {
         const problems = [
           ...(result.failed ? [`${result.failed} 封未更新`] : []),
@@ -204,18 +247,81 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       if (task.current(token)) setBusy(false)
     }
   }
+
+  function rowMenu(row: MailboxView): MenuItem[] {
+    return [
+      {
+        label: '读取邮件',
+        icon: <ReadMailIcon className="size-3.5" />,
+        disabled: !row.enabled,
+        onSelect: () => setReader(row),
+      },
+      {
+        label: '收取新邮件',
+        icon: <ReceiveMailIcon className="size-3.5" />,
+        disabled: !row.enabled || busy,
+        onSelect: () => void queueSelected('receive', [row.id]),
+      },
+      {
+        label: '刷新 Token',
+        icon: <RefreshIcon className="size-3.5" />,
+        disabled: !row.enabled || busy,
+        onSelect: () => void queueSelected('refresh', [row.id]),
+      },
+      {
+        label: '全部标记为已读',
+        icon: <CheckCircleIcon className="size-3.5" />,
+        disabled: !row.enabled || busy,
+        onSelect: () => void markAllRead(row),
+      },
+      ...(canAssociate
+        ? [
+            {
+              label: '关联 Vinted 账号',
+              icon: <SyncIcon className="size-3.5" />,
+              disabled: busy,
+              onSelect: () => setLinking(row),
+            },
+          ]
+        : []),
+      ...(row.transport === 'graph'
+        ? [
+            {
+              label: '授权邮箱',
+              icon: <KeyIcon className="size-3.5" />,
+              onSelect: () => setAuthorizing(row),
+            },
+          ]
+        : []),
+      {
+        label: '编辑邮箱',
+        icon: <EditIcon className="size-3.5" />,
+        onSelect: () => setEditing(row),
+      },
+      { type: 'separator' },
+      {
+        label: '删除邮箱',
+        icon: <DeleteIcon className="size-3.5" />,
+        danger: true,
+        disabled: busy,
+        onSelect: () =>
+          setDeleting([{ id: row.id, email: row.email, enabled: row.enabled }]),
+      },
+    ]
+  }
+
   const columns: DataListColumn<MailboxView>[] = [
     {
       id: 'email',
       header: '邮箱',
-      width: 'minmax(190px,1.2fr)',
+      width: 'minmax(200px,1.4fr)',
       cell: (row) => (
-        <span className="flex min-w-0 flex-col gap-1">
-          <strong className="truncate font-medium text-text-strong-950">
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <strong className="truncate text-ui font-medium text-text-strong-950">
             {row.email}
           </strong>
-          <span className="text-micro text-text-soft-400">
-            {row.transport === 'graph' ? 'Microsoft Graph' : 'OAuth IMAP'} ·{' '}
+          <span className="truncate text-micro text-text-soft-400">
+            {row.transport === 'graph' ? 'Microsoft Graph' : 'OAuth IMAP'} /{' '}
             {row.note || '无备注'}
           </span>
         </span>
@@ -226,11 +332,22 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       header: '状态',
       width: 'minmax(150px,1fr)',
       cell: (row) => (
-        <span className="flex flex-col gap-1">
-          <span className="text-secondary text-text-sub-600">
+        <span className="flex min-w-0 flex-col items-start gap-0.5">
+          <Badge
+            size="small"
+            color={
+              row.status === 'active'
+                ? 'success'
+                : row.status === 'paused'
+                  ? 'gray'
+                  : row.status === 'error' || row.status === 'reauth-required'
+                    ? 'error'
+                    : 'warning'
+            }
+          >
             {STATUS_LABELS[row.status]}
-          </span>
-          <span className="text-micro text-text-soft-400">
+          </Badge>
+          <span className="max-w-full truncate text-micro text-text-soft-400">
             {row.lastError ??
               row.reception.lastError ??
               (row.enabled ? '已启用' : '已暂停')}
@@ -239,12 +356,27 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       ),
     },
     {
+      id: 'group',
+      header: '分组 / 添加时间',
+      width: 'minmax(150px,.9fr)',
+      cell: (row) => (
+        <span className="flex min-w-0 flex-col items-start gap-0.5">
+          <Badge size="small" color={row.group ? 'primary' : 'gray'}>
+            {row.group || '未分组'}
+          </Badge>
+          <span className="text-micro tabular-nums text-text-soft-400">
+            {formatMailTime(row.createdAt)}
+          </span>
+        </span>
+      ),
+    },
+    {
       id: 'counts',
       header: '未读',
-      width: 'minmax(110px,.8fr)',
+      width: 'minmax(118px,.85fr)',
       cell: (row) => (
         <span className="text-secondary tabular-nums text-text-sub-600">
-          收件箱 {mailboxUnread(row, 'inbox') ?? '—'} · 垃圾箱{' '}
+          收件箱 {mailboxUnread(row, 'inbox') ?? '—'} / 垃圾箱{' '}
           {mailboxUnread(row, 'junkemail') ?? '—'}
         </span>
       ),
@@ -262,66 +394,8 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
         </span>
       ),
     },
-    {
-      id: 'actions',
-      header: '操作',
-      width: '200px',
-      cell: (row) => (
-        <div className="flex items-center gap-1">
-          <PluginRowAction
-            label="刷新 Token"
-            icon={<RefreshIcon className="size-3.5" />}
-            disabled={!row.enabled || busy}
-            onClick={() => void queueSelected('refresh', [row.id])}
-          />
-          <PluginRowAction
-            label="收取新邮件"
-            icon={<ReceiveMailIcon className="size-3.5" />}
-            disabled={!row.enabled || busy}
-            onClick={() => void queueSelected('receive', [row.id])}
-          />
-          <PluginRowAction
-            label="读取邮件"
-            icon={<ReadMailIcon className="size-3.5" />}
-            disabled={!row.enabled}
-            onClick={() => setReader(row)}
-          />
-          <PluginRowAction
-            label="全部标记为已读"
-            icon={<CheckCircleIcon className="size-3.5" />}
-            disabled={!row.enabled || busy}
-            onClick={() => void markAllRead(row)}
-          />
-          {canAssociate && (
-            <PluginRowAction
-              label="关联 Vinted 账号"
-              icon={<SyncIcon className="size-3.5" />}
-              disabled={busy}
-              onClick={() => setLinking(row)}
-            />
-          )}
-          {row.transport === 'graph' && (
-            <PluginRowAction
-              label="授权邮箱"
-              icon={<KeyIcon className="size-3.5" />}
-              onClick={() => setAuthorizing(row)}
-            />
-          )}
-          <PluginRowAction
-            label="编辑邮箱"
-            icon={<EditIcon className="size-3.5" />}
-            onClick={() => setEditing(row)}
-          />
-          <PluginRowAction
-            label="删除邮箱"
-            icon={<DeleteIcon className="size-3.5" />}
-            variant="error"
-            onClick={() => setRemoving(row)}
-          />
-        </div>
-      ),
-    },
   ]
+
   async function save(input: MailboxInput) {
     if (!task.acquire()) return
     const token = task.begin()
@@ -342,19 +416,29 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       if (task.current(token)) setBusy(false)
     }
   }
+
   async function remove() {
-    if (!removing || !task.acquire()) return
+    if (!deleting?.length || !task.acquire()) return
     const token = task.begin()
     reads.current++
     setBusy(true)
     setError(null)
     try {
-      await emailApi.removeMailbox(removing.id)
+      const result = await emailApi.removeMailboxes(deleting.map((item) => item.id))
       if (!task.current(token)) return
-      selectionRows.current.delete(removing.id)
+      for (const item of deleting) selectionRows.current.delete(item.id)
       setSelected(new Set(selectionRows.current.keys()))
-      toast.ok('邮箱已删除')
-      setRemoving(null)
+      if (openedId && deleting.some((item) => item.id === openedId)) setOpenedId(null)
+      toast.ok(result.removed > 1 ? `已删除 ${result.removed} 个邮箱` : '邮箱已删除')
+      setDeleting(null)
+      setNotice(
+        [
+          `已从本机删除 ${result.removed} 个邮箱资料`,
+          result.missing.length ? `${result.missing.length} 个邮箱已不存在` : null,
+        ]
+          .filter(Boolean)
+          .join('；'),
+      )
       await refresh()
     } catch (cause) {
       if (task.current(token))
@@ -364,6 +448,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       if (task.current(token)) setBusy(false)
     }
   }
+
   async function importRows() {
     if (importFileBusy.current || !task.acquire()) return
     const token = task.begin()
@@ -371,14 +456,19 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     setBusy(true)
     setError(null)
     try {
-      const result = await emailApi.importMailboxes(importText, importTransport)
+      const result = await emailApi.importMailboxes(
+        importText,
+        importTransport,
+        importGroup,
+      )
       if (!task.current(token)) return
       setNotice(
-        `导入 ${result.total} 行 · 新增 ${result.inserted} · 跳过 ${result.skipped} · 问题明细 ${result.errors.length}${result.errors.length === 50 ? '（最多显示 50 条）' : ''}`,
+        `导入 ${result.total} 行 / 新增 ${result.inserted} / 跳过 ${result.skipped} / 问题明细 ${result.errors.length}${result.errors.length === 50 ? '（最多显示 50 条）' : ''}`,
       )
       setImportText('')
+      setImportGroup('')
       setImportOpen(false)
-      await refresh(1)
+      await refresh()
       if (result.errors.length)
         setError(
           result.errors.map((item) => `第 ${item.row} 行：${item.message}`).join('；'),
@@ -391,6 +481,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       if (task.current(token)) setBusy(false)
     }
   }
+
   async function queueSelected(kind: 'refresh' | 'receive', ids = [...selected]) {
     if (!ids.length || !task.acquire()) return
     const token = task.begin()
@@ -435,6 +526,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       }
     }
   }
+
   async function exportSelected() {
     if (!exporting || !canExport || !task.acquire()) return
     const token = task.begin()
@@ -487,35 +579,33 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
 
   if (!compatible)
     return (
-      <>
-        <PageHeader
-          title="邮箱管理"
-          actions={
-            <Button size="xsmall" mode="stroke" variant="neutral" onClick={onManage}>
-              管理插件
-            </Button>
-          }
-        />
-        <PluginWorkspace>
-          <EmptyState
-            title={
-              !isNativeRaccoon()
-                ? '桌面应用中使用邮箱管理'
-                : plugin?.state === 'unlicensed'
-                  ? '邮箱插件需要激活'
-                  : '邮箱插件尚未就绪'
-            }
-            hint="检查插件安装、授权、运行状态和 email.provider 方法版本"
-            action={{ label: '前往插件中心', onClick: onManage }}
-          />
-        </PluginWorkspace>
-      </>
+      <PluginUnavailableView
+        title="邮箱管理"
+        heading={
+          !isNativeRaccoon()
+            ? '请在桌面应用中使用邮箱管理'
+            : plugin?.state === 'unlicensed'
+              ? '邮箱插件需要激活'
+              : '邮箱插件尚未就绪'
+        }
+        hint="请在插件中心检查插件安装、授权、运行状态和 email.provider 方法版本。"
+        onManage={onManage}
+      />
     )
+
+  const overBatchCap = selected.size > 100
+
   return (
     <>
       <PageHeader
         title="邮箱管理"
-        count={{ shown: items.length, total }}
+        count={
+          !hasLoaded && busy
+            ? undefined
+            : visibleItems.length === items.length
+              ? items.length
+              : { shown: visibleItems.length, total: items.length }
+        }
         actions={
           <>
             <Button
@@ -546,8 +636,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
             </Button>
             <Button
               size="xsmall"
-              mode="stroke"
-              variant="neutral"
+              leftIcon={<AddIcon className="size-3.5" />}
               onClick={() => setEditing(null)}
             >
               添加邮箱
@@ -555,149 +644,258 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
           </>
         }
       />
-      <PluginWorkspace>
-        <div className="flex min-h-0 flex-1 flex-col gap-3">
-          {!durable && (
-            <Alert status="warning" variant="lighter">
-              邮箱插件存储当前未持久化。
-            </Alert>
-          )}
-          <PluginFilterRow label="邮箱筛选">
-            <PluginSearch
-              pageShortcut
-              label="搜索邮箱"
-              placeholder="邮箱地址或备注"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            <Select
-              className="w-[144px]!"
-              label="邮箱状态"
-              size="xsmall"
-              value={status}
-              onChange={(value) => setStatus(value as MailboxStatus | 'all')}
-              options={[
-                { value: 'all', label: '全部状态' },
-                { value: 'active', label: '正常' },
-                { value: 'pending', label: '待刷新' },
-                { value: 'reauth-required', label: '需重新授权' },
-                { value: 'error', label: '失败' },
-                { value: 'paused', label: '已暂停' },
-              ]}
-            />
-            <Select
-              className="w-[128px]!"
-              label="每页数量"
-              size="xsmall"
-              value={String(pageSize)}
-              disabled={busy}
-              onChange={(value) => {
-                if (value === '20' || value === '50') setPageSize(Number(value) as MailboxPageSize)
-              }}
-              options={[20, 50].map((size) => ({ value: String(size), label: `${size} 条/页` }))}
-            />
-          </PluginFilterRow>
-          <div className="flex flex-wrap items-center gap-2">
-            {selected.size > 0 && (
-              <>
-                <span className="text-secondary text-text-soft-400">
-                  已选 {selected.size} 个邮箱（跨页保留）
-                </span>
-                <Button
-                  size="xsmall"
-                  mode="ghost"
-                  variant="neutral"
-                  disabled={busy}
-                  onClick={() => {
-                    selectionRows.current.clear()
-                    setSelected(new Set())
-                  }}
-                >
-                  清空选择
-                </Button>
-                <Button
-                  size="xsmall"
-                  mode="stroke"
-                  variant="neutral"
-                  disabled={busy || !canExport || selected.size > 100}
-                  onClick={() => {
-                    setError(null)
-                    exportIdentity.current = `${plugin?.version}:${plugin?.installation}:${plugin?.runtimeGeneration}`
-                    setExporting([...selectionRows.current.values()])
-                  }}
-                >
-                  批量导出
-                </Button>
-                <Button
-                  size="xsmall"
-                  mode="stroke"
-                  variant="neutral"
-                  disabled={busy || !canCreateAccounts || selected.size > 100}
-                  onClick={() => {
-                    setError(null)
-                    setCreatingAccounts([...selectionRows.current.values()])
-                  }}
-                >
-                  创建 Vinted 账号
-                </Button>
-                <Button
-                  size="xsmall"
-                  mode="ghost"
-                  variant="neutral"
-                  disabled={busy || selected.size > 100}
-                  onClick={() => void queueSelected('refresh')}
-                >
-                  刷新 token
-                </Button>
-                <Button
-                  size="xsmall"
-                  mode="ghost"
-                  variant="neutral"
-                  disabled={busy || selected.size > 100}
-                  onClick={() => void queueSelected('receive')}
-                >
-                  收信
-                </Button>
-                {(selected.size > 100 || !canExport || !canCreateAccounts) && (
-                  <span className="w-full text-secondary text-text-soft-400">
-                    {selected.size > 100 && '每批最多操作 100 个邮箱，请调整选择。'}
-                    {!canExport && '批量导出需要更新邮箱插件以启用导出方法。'}
-                    {!canCreateAccounts &&
-                      '创建账号需要已运行并授权邮箱导入方法的 Vinted 账号池插件。'}
-                  </span>
-                )}
-              </>
-            )}
+      <PluginPageLayout
+        filters={
+          <div className="mb-2.5">
+            <PluginFilterRow label="邮箱筛选">
+              <PluginSearch
+                pageShortcut
+                aria-label="搜索邮箱"
+                placeholder="搜索邮箱、备注或分组"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              <Select
+                className="w-[144px]!"
+                aria-label="邮箱状态"
+                size="xsmall"
+                value={status}
+                onChange={(value) => setStatus(value as MailboxStatus | 'all')}
+                options={[
+                  { value: 'all', label: '全部状态' },
+                  { value: 'active', label: '正常' },
+                  { value: 'pending', label: '待刷新' },
+                  { value: 'reauth-required', label: '需重新授权' },
+                  { value: 'error', label: '失败' },
+                  { value: 'paused', label: '已暂停' },
+                ]}
+              />
+              <MorePluginFilters label="邮箱高级筛选" count={advancedCount}>
+                <PluginFilterRow label="邮箱高级条件">
+                  <Select
+                    className="w-[150px]!"
+                    label="分组"
+                    size="xsmall"
+                    value={advanced.group}
+                    options={[
+                      { value: '', label: '全部分组' },
+                      ...groups.map((group) => ({ value: group, label: group })),
+                      { value: UNGROUPED_FILTER, label: '未分组' },
+                    ]}
+                    onChange={(value) =>
+                      setAdvanced((current) => ({ ...current, group: value }))
+                    }
+                  />
+                  <Select
+                    className="w-[136px]!"
+                    label="收信方式"
+                    size="xsmall"
+                    value={advanced.transport}
+                    options={[
+                      { value: '', label: '全部方式' },
+                      { value: 'graph', label: 'Microsoft Graph' },
+                      { value: 'imap', label: 'OAuth IMAP' },
+                    ]}
+                    onChange={(value) =>
+                      setAdvanced((current) => ({
+                        ...current,
+                        transport: value as MailTransport | '',
+                      }))
+                    }
+                  />
+                  <Input
+                    wrapperClassName="w-[142px]!"
+                    inputSize="xsmall"
+                    label="添加日期起"
+                    type="date"
+                    value={advanced.addedFrom}
+                    max={advanced.addedTo || undefined}
+                    onChange={(event) =>
+                      setAdvanced((current) => ({
+                        ...current,
+                        addedFrom: event.target.value,
+                      }))
+                    }
+                  />
+                  <Input
+                    wrapperClassName="w-[142px]!"
+                    inputSize="xsmall"
+                    label="添加日期止"
+                    type="date"
+                    value={advanced.addedTo}
+                    min={advanced.addedFrom || undefined}
+                    onChange={(event) =>
+                      setAdvanced((current) => ({
+                        ...current,
+                        addedTo: event.target.value,
+                      }))
+                    }
+                  />
+                  <Button
+                    size="xsmall"
+                    mode="ghost"
+                    variant="neutral"
+                    disabled={!advancedCount}
+                    onClick={() => setAdvanced({ ...EMPTY_MAILBOX_ADVANCED_FILTERS })}
+                  >
+                    重置高级筛选
+                  </Button>
+                </PluginFilterRow>
+              </MorePluginFilters>
+              <Button
+                size="xsmall"
+                mode="ghost"
+                variant="neutral"
+                disabled={!query && status === 'all' && !advancedCount}
+                onClick={() => {
+                  setQuery('')
+                  setStatus('all')
+                  setAdvanced({ ...EMPTY_MAILBOX_ADVANCED_FILTERS })
+                }}
+              >
+                清除筛选
+              </Button>
+            </PluginFilterRow>
           </div>
-          {error && (
-            <Alert status="error" variant="lighter" onClose={() => setError(null)}>
-              {error}
-            </Alert>
-          )}
-          {notice && (
-            <Alert status="information" variant="lighter" onClose={() => setNotice(null)}>
-              {notice}
-            </Alert>
-          )}
-          <ListColumn>
+        }
+        notice={
+          <>
+            {!durable && (
+              <Alert status="warning" variant="lighter" className="mb-2">
+                邮箱插件存储当前未持久化。
+              </Alert>
+            )}
+            {error && (
+              <Alert
+                status="error"
+                variant="lighter"
+                className="mb-2"
+                onClose={() => setError(null)}
+              >
+                {error}
+              </Alert>
+            )}
+            {notice && (
+              <Alert
+                status="information"
+                variant="lighter"
+                className="mb-2"
+                onClose={() => setNotice(null)}
+              >
+                {notice}
+              </Alert>
+            )}
+          </>
+        }
+        list={
+          <>
+            <PluginBulkBar
+              count={selected.size}
+              onClear={() => {
+                selectionRows.current.clear()
+                setSelected(new Set())
+              }}
+              onClosedWithFocus={() => focusPluginRow()}
+            >
+              {(narrow) => (
+                <>
+                  <PluginBulkAction
+                    label="收信"
+                    icon={<ReceiveMailIcon className="size-3.5" />}
+                    narrow={narrow}
+                    keepLabel
+                    disabled={busy || overBatchCap}
+                    onClick={() => void queueSelected('receive')}
+                  />
+                  <PluginBulkAction
+                    label="刷新 Token"
+                    icon={<RefreshIcon className="size-3.5" />}
+                    narrow={narrow}
+                    disabled={busy || overBatchCap}
+                    onClick={() => void queueSelected('refresh')}
+                  />
+                  <Tooltip
+                    content={
+                      !canCreateAccounts
+                        ? '需要已运行并授权邮箱导入方法的 Vinted 账号池插件'
+                        : overBatchCap
+                          ? '每批最多操作 100 个邮箱'
+                          : undefined
+                    }
+                  >
+                    <span className="inline-flex">
+                      <PluginBulkAction
+                        label="创建账号"
+                        icon={<SyncIcon className="size-3.5" />}
+                        narrow={narrow}
+                        disabled={busy || !canCreateAccounts || overBatchCap}
+                        onClick={() => {
+                          setError(null)
+                          setCreatingAccounts([...selectionRows.current.values()])
+                        }}
+                      />
+                    </span>
+                  </Tooltip>
+                  <Tooltip
+                    content={
+                      !canExport
+                        ? '批量导出需要更新邮箱插件以启用导出方法'
+                        : overBatchCap
+                          ? '每批最多操作 100 个邮箱'
+                          : undefined
+                    }
+                  >
+                    <span className="inline-flex">
+                      <PluginBulkAction
+                        label="导出"
+                        icon={<DownloadIcon className="size-3.5" />}
+                        narrow={narrow}
+                        disabled={busy || !canExport || overBatchCap}
+                        onClick={() => {
+                          setError(null)
+                          exportIdentity.current = `${plugin?.version}:${plugin?.installation}:${plugin?.runtimeGeneration}`
+                          setExporting([...selectionRows.current.values()])
+                        }}
+                      />
+                    </span>
+                  </Tooltip>
+                  <PluginBulkAction
+                    label="删除"
+                    icon={<DeleteIcon className="size-3.5" />}
+                    narrow={narrow}
+                    danger
+                    keepLabel
+                    disabled={busy}
+                    onClick={() => setDeleting([...selectionRows.current.values()])}
+                  />
+                </>
+              )}
+            </PluginBulkBar>
             <DataList<MailboxView>
               aria-label="邮箱列表"
-              items={items}
+              items={visibleItems}
               columns={columns}
-              rowHeight={60}
+              rowHeight={56}
               getId={(row) => row.id}
               getName={(row) => row.email}
               labels={{
-                selectAll: '选择当前页邮箱',
+                selectAll: '选择全部邮箱',
                 select: (email) => `选择 ${email}`,
                 more: '更多邮箱操作',
                 actions: '操作',
+                selectedCount: (n) => t('bulkActionsBar.selectedCount', { n }),
+                selectionCleared: '已取消选择',
               }}
               status={busy && !hasLoaded ? 'loading' : 'ready'}
+              loading={<LoadingRows rowHeight={56} inGrid />}
               selected={selected}
+              currentId={activeMailbox?.id}
+              bottomInset={bottomInset}
+              openOnClick
+              onOpen={(row) => setOpenedId(row.id)}
               onSelectedChange={(ids) => {
                 if (busy) return
-                for (const row of items) {
+                for (const row of visibleItems) {
                   if (ids.has(row.id))
                     selectionRows.current.set(row.id, {
                       id: row.id,
@@ -708,36 +906,64 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
                 }
                 setSelected(new Set(selectionRows.current.keys()))
               }}
+              onDelete={(ids) => {
+                if (busy) return
+                const targets = items
+                  .filter((row) => ids.includes(row.id))
+                  .map(({ id, email, enabled }) => ({ id, email, enabled }))
+                if (targets.length > 0) setDeleting(targets)
+              }}
+              rowActions={(row) => (
+                <div className="flex items-center gap-1">
+                  <PluginRowAction
+                    label="读取邮件"
+                    icon={<ReadMailIcon className="size-3.5" />}
+                    disabled={!row.enabled}
+                    onClick={() => setReader(row)}
+                  />
+                  <PluginRowAction
+                    label="收取新邮件"
+                    icon={<ReceiveMailIcon className="size-3.5" />}
+                    disabled={!row.enabled || busy}
+                    onClick={() => void queueSelected('receive', [row.id])}
+                  />
+                  <PluginRowAction
+                    label="编辑邮箱"
+                    icon={<EditIcon className="size-3.5" />}
+                    onClick={() => setEditing(row)}
+                  />
+                </div>
+              )}
+              menuItems={rowMenu}
               empty={
                 <EmptyState title="邮箱列表为空" hint="添加邮箱或按四段资料批量导入。" />
               }
             />
-          </ListColumn>
-          <div className="flex items-center justify-end gap-2 text-secondary text-text-soft-400">
-            <span>
-              第 {page} / {pages} 页
-            </span>
-            <Button
-              size="xsmall"
-              mode="stroke"
-              variant="neutral"
-              disabled={busy || page <= 1}
-              onClick={() => void refresh(page - 1)}
-            >
-              上一页
-            </Button>
-            <Button
-              size="xsmall"
-              mode="stroke"
-              variant="neutral"
-              disabled={busy || page >= pages}
-              onClick={() => void refresh(page + 1)}
-            >
-              下一页
-            </Button>
-          </div>
-        </div>
-      </PluginWorkspace>
+          </>
+        }
+        peek={
+          <MailboxPeek
+            mailbox={activeMailbox}
+            busy={busy}
+            canAssociate={canAssociate}
+            onClose={() => {
+              const prev = activeMailbox?.id
+              setOpenedId(null)
+              focusPluginRow(prev)
+            }}
+            onRead={setReader}
+            onReceive={(row) => void queueSelected('receive', [row.id])}
+            onRefreshToken={(row) => void queueSelected('refresh', [row.id])}
+            onMarkAllRead={(row) => void markAllRead(row)}
+            onAuthorize={setAuthorizing}
+            onLinkAccount={setLinking}
+            onEdit={setEditing}
+            onDelete={(row) =>
+              setDeleting([{ id: row.id, email: row.email, enabled: row.enabled }])
+            }
+          />
+        }
+      />
       {editing !== undefined && (
         <MailboxForm
           mailbox={editing}
@@ -747,16 +973,23 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
           onSave={(input) => void save(input)}
         />
       )}
-      {removing && (
+      {deleting && (
         <AlertModal
           open
           status="error"
-          title="删除邮箱资料"
-          description={`删除 ${removing.email} 的本机凭据并停止它的刷新、收信和阅读任务。不会从 Microsoft 远端删除邮箱。${error ? `\n${error}` : ''}`}
-          confirmLabel="删除邮箱"
+          title={
+            deleting.length > 1 ? `批量删除 ${deleting.length} 个邮箱` : '删除邮箱资料'
+          }
+          description={`将从本机删除 ${deleting.length} 个邮箱资料、凭据和任务，不会从 Microsoft 远端删除邮箱。${deleting
+            .slice(0, 6)
+            .map((item) => `\n${item.email}`)
+            .join(
+              '',
+            )}${deleting.length > 6 ? `\n…以及另外 ${deleting.length - 6} 个` : ''}${error ? `\n${error}` : ''}`}
+          confirmLabel={deleting.length > 1 ? '批量删除' : '删除邮箱'}
           isLoading={busy}
           onOpenChange={(open) => {
-            if (!open && !busy) setRemoving(null)
+            if (!open && !busy) setDeleting(null)
           }}
           onConfirm={() => void remove()}
         />
@@ -800,6 +1033,15 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
                 { value: 'graph', label: 'Microsoft Graph' },
                 { value: 'imap', label: 'OAuth IMAP' },
               ]}
+            />
+            <Input
+              inputSize="xsmall"
+              label="导入到分组"
+              maxLength={64}
+              value={importGroup}
+              disabled={busy || readingFile}
+              onChange={(event) => setImportGroup(event.target.value)}
+              hint="留空为未分组；输入新名称会为整批邮箱创建并使用该分组"
             />
             <Input
               inputSize="xsmall"

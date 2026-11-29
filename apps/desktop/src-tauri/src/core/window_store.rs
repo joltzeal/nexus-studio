@@ -30,6 +30,10 @@ pub struct WindowSettings {
     pub operating_system: String,
     pub cpu_cores: Option<u8>,
     pub start_url: String,
+    #[serde(default)]
+    pub extra_launch_args: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shardbrowser_camera: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shardbrowser: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,6 +197,8 @@ impl Default for WindowSettings {
             operating_system: "host".into(),
             cpu_cores: None,
             start_url: String::new(),
+            extra_launch_args: String::new(),
+            shardbrowser_camera: None,
             shardbrowser: None,
             cloakbrowser: None,
             bitbrowser: None,
@@ -204,8 +210,18 @@ impl Default for WindowSettings {
 #[serde(deny_unknown_fields)]
 pub struct WindowRecord {
     pub schema_version: u8,
+    #[serde(default)]
+    pub protected: bool,
+    #[serde(default)]
+    pub temporary: bool,
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_ids: Option<Vec<String>>,
     pub binding: BrowserBinding,
     pub binary_path: Option<PathBuf>,
     pub kernel_version: Option<String>,
@@ -221,6 +237,61 @@ pub struct WindowRecord {
     pub created_at: i64,
     pub last_opened_at: Option<i64>,
     pub sort_order: i64,
+}
+
+impl WindowRecord {
+    pub fn effective_color(&self) -> Option<String> {
+        if let Some(color) = self
+            .color
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            return Some(color.to_ascii_lowercase());
+        }
+        self.settings
+            .shardbrowser
+            .as_ref()
+            .and_then(|value| value.pointer("/_meta/color"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_ascii_lowercase)
+    }
+
+    pub fn effective_pinned(&self) -> bool {
+        if self.pinned {
+            return true;
+        }
+        self.settings
+            .shardbrowser
+            .as_ref()
+            .and_then(|value| value.pointer("/_meta/pinned"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn legacy_tag_ids(&self) -> Option<Vec<String>> {
+        let values = self
+            .settings
+            .shardbrowser
+            .as_ref()?
+            .pointer("/_meta/raccoon_tag_ids")?
+            .as_array()?;
+        Some(
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+}
+
+pub(crate) fn valid_profile_color(color: &str) -> bool {
+    (color.len() == 4 || color.len() == 7)
+        && color.starts_with('#')
+        && color[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,16 +416,162 @@ impl WindowStore {
         self.save_record(record, group, true)
     }
 
-    fn save_record(
+    pub(crate) fn sealed_record(&self, id: &str) -> Result<Option<String>, StoreError> {
+        Uuid::parse_str(id).map_err(|_| StoreError::InvalidWindowId)?;
+        open_database(&self.database_path())
+            .map_err(|_| StoreError::Io)?
+            .query_row(
+                "SELECT sealed_json FROM profile_secrets WHERE profile_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| StoreError::Io)
+    }
+
+    /// Saves the readable stub and its sealed business record in one transaction.
+    pub(crate) fn save_protected(
+        &self,
+        record: &WindowRecord,
+        sealed: &str,
+        group: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let previous = self.get(&record.id)?;
+        self.check_immutable(&previous, record)?;
+        self.validate_record(&record.id, record)?;
+        let mut stub = super::profile_vault::stub_of(record);
+        stub.last_opened_at = previous.last_opened_at;
+        let mut db = open_database(&self.database_path()).map_err(|_| StoreError::Io)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| StoreError::Io)?;
+        filter_existing_record_tags(&tx, &mut stub)?;
+        self.validate_record(&stub.id, &stub)?;
+        let group = group_for_commit(
+            &tx,
+            stub.binding.provider_id,
+            &stub.binding.connection_id,
+            group,
+        )?;
+        let changed = tx
+            .execute(
+                "UPDATE profile_records SET record_json=?2,group_id=?3 WHERE id=?1",
+                params![
+                    stub.id,
+                    serde_json::to_string(&stub).map_err(|_| StoreError::Io)?,
+                    group
+                ],
+            )
+            .map_err(|_| StoreError::Io)?;
+        if changed != 1 {
+            return Err(StoreError::CorruptWindow);
+        }
+        tx.execute(
+            "INSERT INTO profile_secrets(profile_id,sealed_json,updated_at)
+             VALUES(?1,?2,?3)
+             ON CONFLICT(profile_id) DO UPDATE SET
+               sealed_json=excluded.sealed_json,updated_at=excluded.updated_at",
+            params![record.id, sealed, now_seconds()],
+        )
+        .map_err(|_| StoreError::Io)?;
+        sync_secret_refs(&tx, record)?;
+        tx.commit().map_err(|_| StoreError::Io)
+    }
+
+    /// Restores a protected record and removes its sealed copy atomically.
+    pub(crate) fn unprotect_record(
         &self,
         record: &WindowRecord,
         group: Option<&str>,
-        confirmed: bool,
     ) -> Result<(), StoreError> {
         let previous = self.get(&record.id)?;
+        self.check_immutable(&previous, record)?;
+        let mut open = record.clone();
+        open.protected = false;
+        open.last_opened_at = previous.last_opened_at.or(open.last_opened_at);
+        if previous.binary_path.is_some()
+            && same_managed_binary_binding(&previous.binary_path, &open.binary_path)
+        {
+            open.binary_path = previous.binary_path.clone();
+        }
+        let mut db = open_database(&self.database_path()).map_err(|_| StoreError::Io)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| StoreError::Io)?;
+        if previous.protected {
+            open.pinned = previous.effective_pinned();
+            sync_live_tags_from_table(&tx, &mut open)?;
+        } else {
+            filter_existing_record_tags(&tx, &mut open)?;
+        }
+        self.validate_record(&open.id, &open)?;
+        let group = group_for_commit(
+            &tx,
+            open.binding.provider_id,
+            &open.binding.connection_id,
+            group,
+        )?;
+        let changed = tx
+            .execute(
+                "UPDATE profile_records SET record_json=?2,group_id=?3 WHERE id=?1",
+                params![
+                    open.id,
+                    serde_json::to_string(&open).map_err(|_| StoreError::Io)?,
+                    group
+                ],
+            )
+            .map_err(|_| StoreError::Io)?;
+        if changed != 1 {
+            return Err(StoreError::CorruptWindow);
+        }
+        tx.execute(
+            "DELETE FROM profile_secret_refs WHERE profile_id=?1",
+            [&open.id],
+        )
+        .map_err(|_| StoreError::Io)?;
+        tx.execute(
+            "DELETE FROM profile_secrets WHERE profile_id=?1",
+            [&open.id],
+        )
+        .map_err(|_| StoreError::Io)?;
+        tx.commit().map_err(|_| StoreError::Io)
+    }
+
+    pub(crate) fn delete_secret(&self, id: &str) -> Result<(), StoreError> {
+        let mut db = open_database(&self.database_path()).map_err(|_| StoreError::Io)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| StoreError::Io)?;
+        tx.execute("DELETE FROM profile_secret_refs WHERE profile_id=?1", [id])
+            .map_err(|_| StoreError::Io)?;
+        tx.execute("DELETE FROM profile_secrets WHERE profile_id=?1", [id])
+            .map_err(|_| StoreError::Io)?;
+        tx.commit().map_err(|_| StoreError::Io)
+    }
+
+    pub(crate) fn replace_secret(&self, id: &str, sealed: &str) -> Result<(), StoreError> {
+        let changed = open_database(&self.database_path())
+            .map_err(|_| StoreError::Io)?
+            .execute(
+                "UPDATE profile_secrets SET sealed_json=?2,updated_at=?3 WHERE profile_id=?1",
+                params![id, sealed, now_seconds()],
+            )
+            .map_err(|_| StoreError::Io)?;
+        if changed != 1 {
+            return Err(StoreError::CorruptWindow);
+        }
+        Ok(())
+    }
+
+    fn check_immutable(
+        &self,
+        previous: &WindowRecord,
+        record: &WindowRecord,
+    ) -> Result<(), StoreError> {
         let bitbrowser = previous.binding.provider_id == BrowserProviderId::BitBrowser;
         if previous.binding != record.binding
-            || previous.binary_path != record.binary_path
+            || previous.temporary != record.temporary
+            || !same_managed_binary_binding(&previous.binary_path, &record.binary_path)
             || (previous.kernel_version != record.kernel_version && !bitbrowser)
             || previous.settings.fingerprint_seed != record.settings.fingerprint_seed
             || previous.settings.alias_engine != record.settings.alias_engine
@@ -365,6 +582,17 @@ impl WindowStore {
         {
             return Err(StoreError::ImmutableBinding);
         }
+        Ok(())
+    }
+
+    fn save_record(
+        &self,
+        record: &WindowRecord,
+        group: Option<&str>,
+        confirmed: bool,
+    ) -> Result<(), StoreError> {
+        let previous = self.get(&record.id)?;
+        self.check_immutable(&previous, record)?;
         self.validate_record(&record.id, record)?;
         let mut db = open_database(&self.database_path()).map_err(|_| StoreError::Io)?;
         let tx = db
@@ -396,6 +624,25 @@ impl WindowStore {
         tx.commit().map_err(|_| StoreError::Io)
     }
 
+    pub(crate) fn needs_external_metadata_refresh(
+        &self,
+        record: &WindowRecord,
+        remote: &RemoteProfile,
+    ) -> bool {
+        if record.binding.provider_id.is_managed()
+            || record.binding.profile_id != remote.id
+            || verify_identity(record, remote).is_err()
+        {
+            return true;
+        }
+        record.name != remote.name
+            || remote
+                .kernel_version
+                .as_ref()
+                .is_some_and(|v| record.kernel_version.as_ref() != Some(v))
+            || record.provider_config != remote.provider_config
+    }
+
     /// The caller guards pending operations and the observation's connection freshness.
     pub(crate) fn refresh_external_metadata(
         &self,
@@ -404,6 +651,27 @@ impl WindowStore {
     ) -> Result<WindowRecord, StoreError> {
         Uuid::parse_str(id).map_err(|_| StoreError::InvalidWindowId)?;
         let mut db = open_database(&self.database_path()).map_err(|_| StoreError::Io)?;
+        {
+            let text: String = db
+                .query_row(
+                    "SELECT record_json FROM profile_records WHERE id=?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|_| StoreError::Io)?
+                .ok_or(StoreError::CorruptWindow)?;
+            let current: WindowRecord =
+                serde_json::from_str(&text).map_err(|_| StoreError::CorruptWindow)?;
+            self.validate_record(id, &current)?;
+            if current.binding.provider_id.is_managed() || current.binding.profile_id != remote.id {
+                return Err(StoreError::ImmutableBinding);
+            }
+            verify_identity(&current, remote).map_err(|_| StoreError::ImmutableBinding)?;
+            if !self.needs_external_metadata_refresh(&current, remote) {
+                return Ok(current);
+            }
+        }
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| StoreError::Io)?;
@@ -460,13 +728,23 @@ impl WindowStore {
         Ok(note.into())
     }
 
-    pub(crate) fn set_shardbrowser_pin(
+    pub(crate) fn set_pin(
         &self,
         id: &str,
         connection_id: &str,
         pinned: bool,
-        fallback: Value,
     ) -> Result<bool, StoreError> {
+        self.set_pin_with_secret(id, connection_id, pinned, None)
+    }
+
+    pub(crate) fn set_pin_with_secret(
+        &self,
+        id: &str,
+        connection_id: &str,
+        pinned: bool,
+        sealed: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        Uuid::parse_str(id).map_err(|_| StoreError::InvalidWindowId)?;
         let mut db = open_database(&self.database_path()).map_err(|_| StoreError::Io)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -481,28 +759,56 @@ impl WindowStore {
         let mut record: WindowRecord =
             serde_json::from_str(&text).map_err(|_| StoreError::CorruptWindow)?;
         self.validate_record(id, &record)?;
-        if record.binding.provider_id != BrowserProviderId::ShardBrowser
-            || record.binding.connection_id != connection_id
-        {
+        if record.binding.connection_id != connection_id {
+            return Err(StoreError::ScopeMismatch);
+        }
+        if sealed.is_some() && !record.protected {
             return Err(StoreError::ImmutableBinding);
         }
-        let config = record.settings.shardbrowser.get_or_insert(fallback);
-        let object = config.as_object_mut().ok_or(StoreError::InvalidSettings)?;
-        let metadata = object
-            .entry("_meta")
-            .or_insert_with(|| serde_json::json!({}));
-        metadata
-            .as_object_mut()
-            .ok_or(StoreError::InvalidSettings)?
-            .insert("pinned".into(), Value::Bool(pinned));
-        // Read the current JSON in this transaction, then update only its
-        // fingerprint metadata. Concurrent note/runtime fields stay in place.
-        let changed = tx.execute(
-            "UPDATE profile_records SET record_json=json_set(record_json,'$.settings.shardbrowser',json(?2)) WHERE id=?1",
-            params![id, serde_json::to_string(config).map_err(|_| StoreError::Io)?],
-        ).map_err(|_| StoreError::Io)?;
+        record.pinned = pinned;
+        let pinned_json = if pinned { "true" } else { "false" };
+        let changed = if let Some(config) = record.settings.shardbrowser.as_mut() {
+            let object = config.as_object_mut().ok_or(StoreError::InvalidSettings)?;
+            if object.contains_key("_meta")
+                || (!record.protected
+                    && record.binding.provider_id == BrowserProviderId::ShardBrowser)
+            {
+                let metadata = object
+                    .entry("_meta")
+                    .or_insert_with(|| serde_json::json!({}));
+                metadata
+                    .as_object_mut()
+                    .ok_or(StoreError::InvalidSettings)?
+                    .insert("pinned".into(), Value::Bool(pinned));
+            }
+            let shard_json = serde_json::to_string(config).map_err(|_| StoreError::Io)?;
+            self.validate_record(id, &record)?;
+            tx.execute(
+                "UPDATE profile_records SET record_json=json_set(record_json,'$.pinned',json(?2),'$.settings.shardbrowser',json(?3)) WHERE id=?1",
+                params![id, pinned_json, shard_json],
+            )
+            .map_err(|_| StoreError::Io)?
+        } else {
+            self.validate_record(id, &record)?;
+            tx.execute(
+                "UPDATE profile_records SET record_json=json_set(record_json,'$.pinned',json(?2)) WHERE id=?1",
+                params![id, pinned_json],
+            )
+            .map_err(|_| StoreError::Io)?
+        };
         if changed != 1 {
             return Err(StoreError::CorruptWindow);
+        }
+        if let Some(sealed) = sealed {
+            let secret_changed = tx
+                .execute(
+                    "UPDATE profile_secrets SET sealed_json=?2,updated_at=?3 WHERE profile_id=?1",
+                    params![id, sealed, now_seconds()],
+                )
+                .map_err(|_| StoreError::Io)?;
+            if secret_changed != 1 {
+                return Err(StoreError::CorruptWindow);
+            }
         }
         tx.commit().map_err(|_| StoreError::Io)?;
         Ok(pinned)
@@ -525,34 +831,104 @@ impl WindowStore {
     }
 
     pub fn get(&self, id: &str) -> Result<WindowRecord, StoreError> {
-        Uuid::parse_str(id).map_err(|_| StoreError::InvalidWindowId)?;
-        let text: String = open_database(&self.database_path())
-            .map_err(|_| StoreError::Io)?
-            .query_row(
-                "SELECT record_json FROM profile_records WHERE id=?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| StoreError::Io)?
-            .ok_or(StoreError::CorruptWindow)?;
+        self.get_with_group(id).map(|(record, _)| record)
+    }
+
+    pub fn get_optional_with_group(
+        &self,
+        id: &str,
+    ) -> Result<Option<(WindowRecord, Option<String>)>, StoreError> {
+        if Uuid::parse_str(id).is_err() {
+            return Ok(None);
+        }
+        let Some((text, group_id)): Option<(String, Option<String>)> =
+            open_database(&self.database_path())
+                .map_err(|_| StoreError::Io)?
+                .query_row(
+                    "SELECT record_json, group_id FROM profile_records WHERE id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|_| StoreError::Io)?
+        else {
+            return Ok(None);
+        };
         let record = serde_json::from_str(&text).map_err(|_| StoreError::CorruptWindow)?;
         self.validate_record(id, &record)?;
-        Ok(record)
+        Ok(Some((record, group_id)))
+    }
+
+    pub fn get_with_group(&self, id: &str) -> Result<(WindowRecord, Option<String>), StoreError> {
+        Uuid::parse_str(id).map_err(|_| StoreError::InvalidWindowId)?;
+        self.get_optional_with_group(id)?
+            .ok_or(StoreError::CorruptWindow)
     }
 
     pub fn list(&self) -> Result<Vec<WindowRecord>, StoreError> {
+        Ok(self
+            .list_with_groups(None)?
+            .into_iter()
+            .map(|(record, _)| record)
+            .collect())
+    }
+
+    pub fn list_with_groups(
+        &self,
+        connection_id: Option<&str>,
+    ) -> Result<Vec<(WindowRecord, Option<String>)>, StoreError> {
         let db = open_database(&self.database_path()).map_err(|_| StoreError::Io)?;
-        let mut query=db.prepare("SELECT id,record_json FROM profile_records ORDER BY CAST(json_extract(record_json,'$.created_at') AS INTEGER) DESC, sort_order DESC, id DESC").map_err(|_|StoreError::Io)?;
-        let rows = query
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|_| StoreError::Io)?;
         let mut records = Vec::new();
-        for row in rows {
-            let (id, text) = row.map_err(|_| StoreError::Io)?;
-            let record = serde_json::from_str(&text).map_err(|_| StoreError::CorruptWindow)?;
-            self.validate_record(&id, &record)?;
-            records.push(record);
+        match connection_id {
+            Some(cid) => {
+                let mut query = db
+                    .prepare(
+                        "SELECT id, group_id, record_json FROM profile_records
+                         WHERE connection_id = ?1
+                         ORDER BY CAST(json_extract(record_json,'$.created_at') AS INTEGER) DESC, sort_order DESC, id DESC",
+                    )
+                    .map_err(|_| StoreError::Io)?;
+                let rows = query
+                    .query_map([cid], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    })
+                    .map_err(|_| StoreError::Io)?;
+                for row in rows {
+                    let (id, group_id, text) = row.map_err(|_| StoreError::Io)?;
+                    let record =
+                        serde_json::from_str(&text).map_err(|_| StoreError::CorruptWindow)?;
+                    self.validate_record(&id, &record)?;
+                    records.push((record, group_id));
+                }
+            }
+            None => {
+                let mut query = db
+                    .prepare(
+                        "SELECT id, group_id, record_json FROM profile_records
+                         ORDER BY CAST(json_extract(record_json,'$.created_at') AS INTEGER) DESC, sort_order DESC, id DESC",
+                    )
+                    .map_err(|_| StoreError::Io)?;
+                let rows = query
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    })
+                    .map_err(|_| StoreError::Io)?;
+                for row in rows {
+                    let (id, group_id, text) = row.map_err(|_| StoreError::Io)?;
+                    let record =
+                        serde_json::from_str(&text).map_err(|_| StoreError::CorruptWindow)?;
+                    self.validate_record(&id, &record)?;
+                    records.push((record, group_id));
+                }
+            }
         }
         Ok(records)
     }
@@ -657,6 +1033,7 @@ impl WindowStore {
         if record.schema_version != 2
             || record.id != id
             || Uuid::parse_str(id).is_err()
+            || (record.temporary && record.protected)
             || record.binding.connection_id.is_empty()
             || record.binding.profile_id.is_empty()
             || !record.provider_config.is_object()
@@ -773,6 +1150,19 @@ fn sort_order_high_water(db: &Connection) -> Result<i64, StoreError> {
 }
 
 pub fn validate_draft(record: &WindowRecord) -> Result<(), StoreError> {
+    if let Some(color) = record.color.as_deref()
+        && !valid_profile_color(color)
+    {
+        return Err(StoreError::InvalidSettings);
+    }
+    if let Some(ids) = record.tag_ids.as_ref()
+        && (ids.len() > 64
+            || ids
+                .iter()
+                .any(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control)))
+    {
+        return Err(StoreError::InvalidSettings);
+    }
     if record.settings.shardbrowser.is_some()
         && !matches!(
             record.binding.provider_id,
@@ -785,6 +1175,16 @@ pub fn validate_draft(record: &WindowRecord) -> Result<(), StoreError> {
     }
     if record.settings.cloakbrowser.is_some()
         && record.binding.provider_id != BrowserProviderId::CloakBrowser
+    {
+        return Err(StoreError::InvalidSettings);
+    }
+    if !record.settings.extra_launch_args.is_empty()
+        && record.binding.provider_id != BrowserProviderId::ShardBrowser
+    {
+        return Err(StoreError::InvalidSettings);
+    }
+    if record.settings.shardbrowser_camera.is_some()
+        && record.binding.provider_id != BrowserProviderId::ShardBrowser
     {
         return Err(StoreError::InvalidSettings);
     }
@@ -896,6 +1296,10 @@ pub fn validate_settings(settings: &WindowSettings) -> Result<(), StoreError> {
             settings.alias_engine.as_deref(),
             None | Some("chromium" | "firefox")
         )
+        || !matches!(
+            settings.shardbrowser_camera.as_deref(),
+            None | Some("virtual" | "obs" | "host")
+        )
     {
         return Err(StoreError::InvalidSettings);
     }
@@ -909,6 +1313,8 @@ pub fn validate_settings(settings: &WindowSettings) -> Result<(), StoreError> {
             return Err(StoreError::InvalidSettings);
         }
     }
+    super::launch_args::parse(&settings.extra_launch_args)
+        .map_err(|_| StoreError::InvalidSettings)?;
     Ok(())
 }
 
@@ -1120,6 +1526,187 @@ fn validate_proxy(server: &str) -> Result<(), StoreError> {
         || url.fragment().is_some()
     {
         return Err(StoreError::InvalidProxy);
+    }
+    Ok(())
+}
+
+impl WindowStore {
+    pub(crate) fn sync_live_tags_into_record(
+        &self,
+        record: &mut WindowRecord,
+    ) -> Result<(), StoreError> {
+        let db = open_database(&self.database_path()).map_err(|_| StoreError::Io)?;
+        sync_live_tags_from_db(&db, record)
+    }
+}
+
+fn kernel_relative_tail(path: &Path) -> Option<(&'static str, PathBuf)> {
+    const KERNEL_DIRS: &[&str] = &["shardbrowser-kernels", "aliasmode-kernels", "cloakbrowser"];
+    let components: Vec<_> = path.components().collect();
+    for (index, component) in components.iter().enumerate() {
+        let std::path::Component::Normal(name) = component else {
+            continue;
+        };
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if let Some(&dir) = KERNEL_DIRS.iter().find(|&&candidate| candidate == name_str) {
+            let mut rel = PathBuf::new();
+            for part in &components[index + 1..] {
+                rel.push(part.as_os_str());
+            }
+            if !rel.as_os_str().is_empty() {
+                return Some((dir, rel));
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn same_managed_binary_binding(
+    previous: &Option<PathBuf>,
+    current: &Option<PathBuf>,
+) -> bool {
+    if previous == current {
+        return true;
+    }
+    let (Some(prev), Some(curr)) = (previous.as_deref(), current.as_deref()) else {
+        return false;
+    };
+    matches!(
+        (kernel_relative_tail(prev), kernel_relative_tail(curr)),
+        (Some(left), Some(right)) if left == right
+    )
+}
+
+fn sync_secret_refs(
+    tx: &rusqlite::Transaction<'_>,
+    record: &WindowRecord,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM profile_secret_refs WHERE profile_id=?1",
+        [&record.id],
+    )
+    .map_err(|_| StoreError::Io)?;
+    if let Some(proxy_id) = record.proxy_id.as_deref().filter(|id| !id.is_empty()) {
+        tx.execute(
+            "INSERT OR IGNORE INTO profile_secret_refs(profile_id,kind,ref_id) VALUES(?1,'proxy',?2)",
+            params![record.id, proxy_id],
+        )
+        .map_err(|_| StoreError::Io)?;
+    }
+    if record.proxy_mode == ProxyMode::Plugin
+        && let Some(plugin_id) = record.proxy_plugin.as_deref().filter(|id| !id.is_empty())
+    {
+        let ref_id = format!(
+            "{plugin_id}:{}",
+            record
+                .proxy_endpoint
+                .map(|endpoint| endpoint.to_string())
+                .unwrap_or_else(|| "default".into())
+        );
+        tx.execute(
+            "INSERT OR IGNORE INTO profile_secret_refs(profile_id,kind,ref_id) VALUES(?1,'plugin_proxy',?2)",
+            params![record.id, ref_id],
+        )
+        .map_err(|_| StoreError::Io)?;
+    }
+    if let Some(extensions) = record
+        .settings
+        .shardbrowser
+        .as_ref()
+        .and_then(|value| value.pointer("/_meta/extensions"))
+        .and_then(Value::as_array)
+    {
+        for ext in extensions.iter().filter_map(Value::as_str) {
+            if !ext.is_empty() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO profile_secret_refs(profile_id,kind,ref_id) VALUES(?1,'extension',?2)",
+                    params![record.id, ext],
+                )
+                .map_err(|_| StoreError::Io)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn filter_existing_record_tags(
+    db: &rusqlite::Connection,
+    record: &mut WindowRecord,
+) -> Result<(), StoreError> {
+    let legacy = record.legacy_tag_ids();
+    if record.tag_ids.is_none() && legacy.is_none() {
+        return Ok(());
+    }
+    let mut stmt = db
+        .prepare("SELECT id FROM browser_tags WHERE connection_id=?1")
+        .map_err(|_| StoreError::Io)?;
+    let valid: std::collections::HashSet<String> = stmt
+        .query_map([&record.binding.connection_id], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|_| StoreError::Io)?
+        .collect::<Result<_, _>>()
+        .map_err(|_| StoreError::Io)?;
+    let source = record.tag_ids.take().or(legacy).unwrap_or_default();
+    let mut filtered = Vec::new();
+    for id in source {
+        if valid.contains(&id) && !filtered.contains(&id) {
+            filtered.push(id);
+        }
+    }
+    record.tag_ids = (!filtered.is_empty()).then_some(filtered);
+    if let Some(meta) = record
+        .settings
+        .shardbrowser
+        .as_mut()
+        .and_then(|config| config.get_mut("_meta"))
+        .and_then(Value::as_object_mut)
+    {
+        meta.remove("raccoon_tag_ids");
+        meta.remove("raccoon_tags");
+    }
+    Ok(())
+}
+
+fn sync_live_tags_from_table(
+    tx: &rusqlite::Transaction<'_>,
+    record: &mut WindowRecord,
+) -> Result<(), StoreError> {
+    sync_live_tags_from_db(tx, record)
+}
+
+fn sync_live_tags_from_db(
+    db: &rusqlite::Connection,
+    record: &mut WindowRecord,
+) -> Result<(), StoreError> {
+    let mut stmt = db
+        .prepare(
+            "SELECT tag_id FROM browser_profile_tags
+             WHERE connection_id=?1 AND profile_id=?2
+             ORDER BY position ASC",
+        )
+        .map_err(|_| StoreError::Io)?;
+    let live_tags: Vec<String> = stmt
+        .query_map(params![record.binding.connection_id, record.id], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|_| StoreError::Io)?
+        .collect::<Result<_, _>>()
+        .map_err(|_| StoreError::Io)?;
+    if !live_tags.is_empty() || record.tag_ids.is_some() || record.legacy_tag_ids().is_some() {
+        record.tag_ids = (!live_tags.is_empty()).then_some(live_tags);
+    }
+    if let Some(meta) = record
+        .settings
+        .shardbrowser
+        .as_mut()
+        .and_then(|config| config.get_mut("_meta"))
+        .and_then(Value::as_object_mut)
+    {
+        meta.remove("raccoon_tag_ids");
+        meta.remove("raccoon_tags");
     }
     Ok(())
 }

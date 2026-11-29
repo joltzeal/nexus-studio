@@ -87,6 +87,7 @@ fn snapshot() -> JobSnapshot {
         provider_id: "cloakbrowser".into(),
         connection_id: "builtin".into(),
         profile_id: id(),
+        confirm_direct: false,
         platform_origin: "https://www.vinted.com".into(),
         account: json!({"accountId":id(),"bindingRevision":id(),"account":"fixture-account","status":"active",
             "homepageUrl":"https://www.vinted.com/member/42-fixture","platformUserId":"42"}),
@@ -98,6 +99,7 @@ fn input(snapshot: &JobSnapshot, preset: Preset) -> BatchCreateInput {
     BatchCreateInput {
         operation_id: id(),
         preset,
+        confirm_direct: false,
         instruction: String::new(),
         concurrency: 3,
         assignments: vec![Assignment {
@@ -508,6 +510,9 @@ mod window_ownership {
                 .update(UpdateWindowInput {
                     id: record.id.clone(),
                     name: "Changed by manual operation".into(),
+                    color: None,
+                    pinned: None,
+                    tag_ids: None,
                     proxy_mode: record.proxy_mode,
                     proxy: record.proxy.clone(),
                     proxy_id: record.proxy_id.clone(),

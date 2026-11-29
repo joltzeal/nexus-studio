@@ -2,7 +2,7 @@ import { t } from "../../shared/i18n";
 import {
   AddIcon, ChangePasswordIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon, CopyIcon, DeleteIcon, DownloadIcon, EditIcon, FolderIcon, FolderMinusIconApp, IdCardIcon,
   PasswordIcon, PeekIcon, PinIconApp, PlayIcon, RegenerateIcon, RemovePasswordIcon, RenameIcon, RouteIcon, StopIcon, SyncIcon, SyncedIcon, SyncOffIcon, TagIcon,
-  UnpinIconApp, UploadIcon,
+  TemplateIcon, UnpinIconApp, UploadIcon,
 } from "../../shared/icons";
 import { syncConnected, useSync } from "../../entities/sync";
 import { openHereInstead, setProfilesSync } from "../profile-sync";
@@ -12,7 +12,7 @@ import { toast } from "../../shared/model/toast";
 import { useNav } from "../../shared/model/navigation";
 import { defineCommands, type Command, type RunFrom, type Subject } from "../../shared/commands";
 import {
-  cloneRefusal, findView, folderNamesOf, isProtected, isTeamRow, lockedRefusal, moveRefusal, profileRefusal, resolveId, selectVisible, setContinueByHand, startRefusal, syncBlockReason,
+  cloneRefusal, findView, folderNamesOf, isProtected, isTeamRow, lockedRefusal, moveRefusal, profileRefusal, resolveId, selectVisible, setContinueByHand, settingsRefusal, startRefusal, syncBlockReason,
   useOverviewFolds, useProfile, useProfileUi, viewFolds, type ProfileMeta, type ProfileRight,
 } from "../../entities/profile";
 import { createAnywhereRefusal, inTeam } from "../../entities/space";
@@ -20,6 +20,9 @@ import { rowActionIcons } from "../../shared/ui/rowActionIcons";
 import { openProfileForm } from "../profile-form/model/useProfileForm";
 import { changePassword, removePassword, setPassword } from "../profile-lock";
 import { passwordsOn } from "../../entities/settings";
+import { isNativeRaccoon } from "../../raccoon/runtime";
+import { workspace } from "../../raccoon/store";
+import { openNativeAttachProfiles } from "../../raccoon/attach/store";
 
 const data = () => useProfile.getState();
 const ui = () => useProfileUi.getState();
@@ -80,9 +83,16 @@ const personalRows = (s: Subject) => metas(s).every((p) => !isTeamRow(p));
 /** Why none of them may: each is protected by a password (#127). */
 const allLocked = (s: Subject) => noneMay(metas(s), lockedRefusal);
 /** One row, protected; a password's own commands. */
-const oneLocked = (s: Subject) => s.ids.length === 1 && metas(s).some(isProtected);
+const passwordProviderEligible = (s: Subject) =>
+  metas(s).every((p) => !isNativeRaccoon() || p.providerId === "shardbrowser");
+const oneLocked = (s: Subject) =>
+  s.ids.length === 1 && passwordProviderEligible(s) && metas(s).some(isProtected);
 /** A password's commands wait for the browser to close (the backend's "close the profile first"). */
-const stopFirst = (s: Subject) => (s.ids.some(isRunning) ? t("profileRow.stopFirst") : null);
+const stopFirst = (s: Subject) =>
+  s.ids.some(isRunning) ||
+  metas(s).some((p) => isNativeRaccoon() && p.nativeState !== undefined && p.nativeState !== "stopped")
+    ? t("profileRow.stopFirst")
+    : null;
 
 /// Every run follows the registry's contract (`Command.run`): the ids a run
 /// answers with are the ones that failed, which its own toast already names,
@@ -254,6 +264,17 @@ export const PROFILE_COMMANDS: readonly Command[] = [
     run: (s) => data().cloneProfile(s.ids[0]),
   },
   {
+    ...LIST, id: "profile.saveAsTemplate", scope: "active", group: "open", icon: TemplateIcon,
+    label: () => t("commands.saveAsTemplate"),
+    surfaces: ["rowMenu", "paletteActions", "peekMenu"],
+    disabled: (s) => noneMay(metas(s), (p) => lockedRefusal(p) ?? settingsRefusal(p)),
+    run: async (s) => {
+      if (!isNativeRaccoon()) return;
+      const { openNativeSaveTemplateFromProfile } = await import("../../raccoon/SaveTemplateDialog");
+      await openNativeSaveTemplateFromProfile(s.ids[0]);
+    },
+  },
+  {
     ...LIST, id: "profile.pin", scope: "active", group: "open", icon: PinIconApp,
     label: () => t("commands.pin"),
     surfaces: ["rowMenu", "hover", "paletteActions", "peekMenu"],
@@ -373,7 +394,7 @@ export const PROFILE_COMMANDS: readonly Command[] = [
     ...LIST, id: "profile.setPassword", scope: "active", group: "organize", icon: PasswordIcon,
     label: () => t("commands.setPassword"),
     surfaces: ["rowMenu", "paletteActions", "peekMenu"],
-    when: (s) => passwordsOn() && s.ids.length === 1 && personalRows(s) && metas(s).some((p) => !isProtected(p)),
+    when: (s) => passwordsOn() && s.ids.length === 1 && passwordProviderEligible(s) && personalRows(s) && metas(s).some((p) => !isProtected(p)),
     // Sync carries a profile open between computers: the backend asks for it off first.
     disabled: (s) => stopFirst(s) ?? (metas(s).some((p) => p.sync?.on) ? t("errors.passwordSyncOn") : null),
     run: async (s) => { const p = metas(s)[0]; if (p) await setPassword(p); },
@@ -522,6 +543,21 @@ export const PROFILE_COMMANDS: readonly Command[] = [
     surfaces: ["pageMenu", "palette"],
     disabled: createRefusal,
     run: async () => { if (await useNav.getState().setSection("profiles")) await data().importFromClipboard(); },
+  },
+  {
+    ...LIST, id: "profile.attachExisting", scope: "page", group: "create", icon: DownloadIcon,
+    focusAfter: true,
+    label: () => t("raccoon.attach.command"),
+    surfaces: ["pageMenu", "palette"],
+    when: () => {
+      if (!isNativeRaccoon()) return false;
+      const conn = workspace.state.connections.find((row) => row.id === workspace.state.connectionId);
+      return !!conn?.capabilities.attach;
+    },
+    disabled: () => workspace.attachBlockReason(),
+    run: async () => {
+      if (await useNav.getState().setSection("profiles")) openNativeAttachProfiles();
+    },
   },
   // Edit view: a custom View's own filters are locked on the list; this opens
   // them for change, with Save view and Cancel beside the title. Listed only

@@ -1,0 +1,6 @@
+build/
+RaccoonVirtualCamera.plugin/
+*.dSYM/
+.DS_Store
+RaccoonVirtualCamera.xcodeproj/xcuserdata/
+RaccoonVirtualCamera.xcodeproj/project.xcworkspace/xcuserdata/

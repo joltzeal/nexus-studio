@@ -146,7 +146,7 @@ describe('product library picker metadata and selection', () => {
     ).toHaveLength(0)
   })
 
-  it('keeps cross-page picks while displaying the metadata of each fetched page', async () => {
+  it('loads multi-page catalogs automatically without manual pagination controls', async () => {
     const firstPage = [
       summary(),
       ...Array.from({ length: 19 }, (_, index) =>
@@ -168,12 +168,13 @@ describe('product library picker metadata and selection', () => {
     const secondDetail = { ...product, id: second.id, name: second.name }
     vi.mocked(readPickedProducts).mockResolvedValue([product, secondDetail])
     await settle()
-    checkbox(product.name).props.onCheckedChange?.(true)
-    components(render(), Button)
-      .find((node) => node.props['aria-label'] === '下一页商品库')!
-      .props.onClick?.({} as React.MouseEvent<HTMLButtonElement>)
-    await settle()
+    expect(
+      components(render(), Button).find(
+        (node) => node.props['aria-label'] === '下一页商品库',
+      ),
+    ).toBeUndefined()
     expect(text(render())).toContain('1 小时前')
+    checkbox(product.name).props.onCheckedChange?.(true)
     checkbox(second.name).props.onCheckedChange?.(true)
     expect(text(render())).toContain('已选 2 件')
     const add = components(render(), Button).find(

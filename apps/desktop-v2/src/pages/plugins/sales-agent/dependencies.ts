@@ -1,5 +1,4 @@
 import { BrowserWindowSchema } from '@nexus/contracts/browser'
-import { nativeApi } from '../../../raccoon/api'
 import { accountsApi } from '../../../raccoon/plugins/vinted-accounts/api'
 import { productApi } from '../../../raccoon/plugins/products/api'
 
@@ -12,6 +11,7 @@ export const getProduct = productApi.get
 
 export async function listBrowserWindows(connectionId: string) {
   if (!connectionId) throw new Error('请先选择 Workspace。')
+  const { nativeApi } = await import('../../../raccoon/api')
   const profiles = BrowserWindowSchema.array().parse(
     await nativeApi.call('browser_window_list', { connectionId }),
   )

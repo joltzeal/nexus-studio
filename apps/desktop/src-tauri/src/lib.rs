@@ -59,6 +59,9 @@ pub fn run() {
             core::workbench_settings::initialize(app.handle()).map_err(std::io::Error::other)?;
             core::automation::host::initialize(app).map_err(std::io::Error::other)?;
             core::automation::http::initialize(app).map_err(std::io::Error::other)?;
+            if let Some(windows) = app.try_state::<Arc<core::window_service::WindowService>>() {
+                windows.set_app_handle(app.handle().clone());
+            }
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
                 let ns_window = window.ns_window()?;
@@ -117,6 +120,11 @@ pub fn run() {
             core::workbench_settings::workbench_settings_set,
             core::workbench_settings::workbench_info,
             core::workbench_settings::workbench_storage_reveal,
+            core::data_root::data_root_get,
+            core::data_root::data_root_migrate,
+            core::profile_templates::browser_profile_template_list,
+            core::profile_templates::browser_profile_template_save,
+            core::profile_templates::browser_profile_template_delete,
             core::external_url::external_url_open,
             core::configuration_service::configuration_file_export,
             core::plugin_pdf_export::plugin_pdf_export,
@@ -125,6 +133,11 @@ pub fn run() {
             core::browser::proxy_library::browser_proxy_save,
             core::browser::proxy_library::browser_proxy_delete,
             core::browser::proxy_library::browser_proxy_usage,
+            core::window_service::browser_plugin_proxy_usage,
+            core::browser::proxy_library::browser_proxy_rotation_ids,
+            core::browser::proxy_library::browser_proxy_rotation_get,
+            core::browser::proxy_library::browser_proxy_rotation_set,
+            core::browser::proxy_library::browser_proxy_change_ip,
             core::browser::proxy_library::browser_proxy_full_test,
             core::browser::proxy_library::browser_proxy_last_test,
             core::browser::proxy_library::browser_proxy_history,
@@ -134,6 +147,7 @@ pub fn run() {
             core::clipboard::browser_clipboard_read,
             core::clipboard::browser_clipboard_write,
             core::window_service::browser_window_list,
+            core::window_service::browser_workspace_poll,
             core::workbench_tags::browser_tag_list,
             core::workbench_tags::browser_tag_save,
             core::workbench_tags::browser_tag_delete,
@@ -144,12 +158,27 @@ pub fn run() {
             core::workbench_trash::browser_trash_purge,
             core::workbench_trash::browser_trash_empty,
             core::window_service::browser_window_create,
+            core::profile_copy::browser_window_copy_prepare,
+            core::profile_copy::browser_window_copy,
             core::window_service::browser_window_update,
             core::window_service::browser_window_update_note,
             core::window_service::browser_window_move_group,
             core::window_service::browser_window_delete,
             core::window_service::browser_window_start,
+            core::window_service::launch_cancel,
             core::window_service::browser_window_stop,
+            core::window_service::browser_profile_protect,
+            core::window_service::browser_profile_unlock,
+            core::window_service::browser_profile_seal,
+            core::window_service::browser_profile_unprotect,
+            core::window_service::browser_profile_change_password,
+            core::browser::sync::browser_sync_start,
+            core::browser::sync::browser_sync_status,
+            core::browser::sync::browser_sync_set_paused,
+            core::browser::sync::browser_sync_arrange,
+            core::browser::sync::browser_sync_stop,
+            core::browser::sync::browser_sync_set_excluded,
+            core::browser::sync::browser_sync_close_panel,
             core::window_service::browser_cloakbrowser_cleanup,
             core::window_service::browser_cloakbrowser_sessions,
             core::window_service::browser_connection_list,
@@ -157,9 +186,16 @@ pub fn run() {
             core::window_service::browser_managed_aliasmode_set,
             core::window_service::browser_managed_shardbrowser_set,
             core::shardbrowser_kernels::shardbrowser_kernel_status,
+            core::shardbrowser_kernels::shardbrowser_kernel_check_latest,
             core::shardbrowser_kernels::shardbrowser_kernel_download,
+            core::shardbrowser_kernels::shardbrowser_kernel_ensure,
+            core::shardbrowser_kernels::shardbrowser_kernel_cancel,
             core::shardbrowser_kernels::shardbrowser_kernel_delete,
+            core::shardbrowser_kernels::shardbrowser_kernel_repair,
+            core::shardbrowser_kernels::shardbrowser_fingerprint_status,
+            core::shardbrowser_kernels::shardbrowser_fingerprint_sync,
             core::shardbrowser_fingerprints::shardbrowser_fingerprint_list,
+            core::shardbrowser_fingerprints::shardbrowser_fingerprint_library,
             core::shardbrowser_fingerprints::shardbrowser_fingerprint_import,
             core::shardbrowser_fingerprints::shardbrowser_fingerprint_delete,
             core::shardbrowser_fingerprints::shardbrowser_fingerprint_dir,
@@ -228,10 +264,6 @@ pub fn run() {
             core::license_service::license_remove,
             core::network_proxy::network_proxy_get,
             core::network_proxy::network_proxy_set,
-            core::group_store::group_list,
-            core::group_store::group_create,
-            core::group_store::group_update,
-            core::group_store::group_delete,
             core::group_store::browser_folder_list,
             core::group_store::browser_folder_create,
             core::group_store::browser_folder_update,
@@ -288,7 +320,7 @@ pub fn run() {
                 && let Some(windows) = app.try_state::<Arc<core::window_service::WindowService>>()
             {
                 if *code == Some(tauri::RESTART_EXIT_CODE) {
-                    windows.builtin.shutdown();
+                    windows.shutdown_all();
                 } else if exit_phase.load(Ordering::Acquire) != EXIT_BROWSERS_HANDLED {
                     api.prevent_exit();
                     if exit_phase
@@ -301,11 +333,11 @@ pub fn run() {
                         .is_ok()
                     {
                         let app = app.clone();
-                        let browser = windows.builtin.clone();
+                        let windows = Arc::clone(&windows);
                         let exit_phase = exit_phase.clone();
                         let code = code.unwrap_or(0);
                         tauri::async_runtime::spawn_blocking(move || {
-                            browser.shutdown();
+                            windows.shutdown_all();
                             exit_phase.store(EXIT_BROWSERS_HANDLED, Ordering::Release);
                             app.exit(code);
                         });

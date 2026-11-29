@@ -71,7 +71,6 @@ export function OrderWatch({
   const [history, setHistory] = useState<Awaited<
     ReturnType<typeof accountsApi.orderWatchHistory>
   > | null>(null)
-  const [historyPage, setHistoryPage] = useState(1)
   const [detail, setDetail] = useState<{
     id: string
     page: number
@@ -111,9 +110,7 @@ export function OrderWatch({
       historyAccount.current === accountId &&
       records.value
     ) {
-      const values = records.value
-      setHistory(values)
-      setHistoryPage((page) => Math.min(page, Math.max(1, Math.ceil(values.length / 10))))
+      setHistory(records.value)
     }
     if (summaries.status === 'rejected') throw summaries.reason
     if (records.status === 'rejected') throw records.reason
@@ -123,7 +120,6 @@ export function OrderWatch({
     setSettings(null)
     setItems([])
     setHistory(null)
-    setHistoryPage(1)
     setDetail(null)
     setError(null)
     setBusy(false)
@@ -167,18 +163,27 @@ export function OrderWatch({
       await operation()
       if (current()) await readWatchState(current)
     })
-  async function loadItems(id: string, page: number) {
+  async function loadItems(id: string, page: number, append = false) {
     await runTask(async (current) => {
       const request = ++detailRequest.current
       const result = await accountsApi.orderWatchItems(id, page)
       if (current() && detailRequest.current === request)
-        setDetail({
-          id,
-          page,
-          items: result.items,
-          total: result.total,
-          lastError: result.lastError,
-          lastCompleteAt: result.lastCompleteAt,
+        setDetail((previous) => {
+          const base =
+            append && previous?.id === id ? previous.items : []
+          const seen = new Set(base.map((entry) => entry.id))
+          const merged = [
+            ...base,
+            ...result.items.filter((entry) => !seen.has(entry.id)),
+          ]
+          return {
+            id,
+            page,
+            items: merged,
+            total: result.total,
+            lastError: result.lastError,
+            lastCompleteAt: result.lastCompleteAt,
+          }
         })
     })
   }
@@ -186,7 +191,6 @@ export function OrderWatch({
     await runTask(async (current) => {
       historyAccount.current = id
       setHistory(null)
-      setHistoryPage(1)
       const result = await accountsApi.orderWatchHistory(id)
       if (current() && historyAccount.current === id) {
         setHistory(result)
@@ -319,7 +323,7 @@ export function OrderWatch({
                     {account?.account ?? item.accountId}
                   </strong>
                   <p className="m-0 text-secondary text-text-soft-400">
-                    {item.soldCount} 已售 · {item.pendingCount} 待确认 ·{' '}
+                    {item.soldCount} 已售 / {item.pendingCount} 待确认 /{' '}
                     {item.running ? '检查中' : item.enabled ? '已启用' : '已暂停'}
                   </p>
                   <dl className="mb-0 mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-micro text-text-soft-400">
@@ -391,7 +395,7 @@ export function OrderWatch({
                     mode="stroke"
                     variant="neutral"
                     disabled={locked}
-                    onClick={() => void loadItems(item.accountId, 1)}
+                    onClick={() => void loadItems(item.accountId, 1, false)}
                   >
                     查看商品
                   </Button>
@@ -401,9 +405,11 @@ export function OrderWatch({
           })}
         </div>
         {detail && (
-          <section className="max-h-52 overflow-y-auto rounded-control bg-bg-weak-50 p-3">
+          <section className="max-h-[240px] overflow-y-auto rounded-control bg-bg-weak-50 p-3">
             <div className="flex justify-between">
-              <strong>监控商品 · {detail.total}</strong>
+              <strong>
+                监控商品 / {detail.items.length} / {detail.total}
+              </strong>
               <Button
                 size="3xsmall"
                 mode="ghost"
@@ -417,7 +423,7 @@ export function OrderWatch({
               </Button>
             </div>
             <p className="mb-1 mt-2 text-micro text-text-soft-400">
-              最近完整扫描 · {formatTime(detail.lastCompleteAt, '尚未完整扫描')}
+              最近完整扫描 / {formatTime(detail.lastCompleteAt, '尚未完整扫描')}
             </p>
             {detail.items.map((item) => {
               const url = orderWatchHttpUrl(item.url)
@@ -434,35 +440,25 @@ export function OrderWatch({
               )
             })}
             {detail.lastError && <p className="text-error-text">{detail.lastError}</p>}
-            <div className="mt-3 flex items-center justify-end gap-2">
-              <span className="text-secondary text-text-soft-400">
-                第 {detail.page} / {Math.max(1, Math.ceil(detail.total / 10))} 页
-              </span>
-              <Button
-                size="xsmall"
-                mode="stroke"
-                variant="neutral"
-                disabled={locked || detail.page <= 1}
-                onClick={() => void loadItems(detail.id, detail.page - 1)}
-              >
-                上一页
-              </Button>
-              <Button
-                size="xsmall"
-                mode="stroke"
-                variant="neutral"
-                disabled={locked || detail.page * 10 >= detail.total}
-                onClick={() => void loadItems(detail.id, detail.page + 1)}
-              >
-                下一页
-              </Button>
-            </div>
+            {detail.page * 10 < detail.total && (
+              <div className="mt-3 flex items-center justify-end gap-2">
+                <Button
+                  size="xsmall"
+                  mode="stroke"
+                  variant="neutral"
+                  disabled={locked}
+                  onClick={() => void loadItems(detail.id, detail.page + 1, true)}
+                >
+                  加载更多
+                </Button>
+              </div>
+            )}
           </section>
         )}
         {history && (
-          <section className="flex max-h-80 flex-col gap-2 overflow-y-auto rounded-control bg-bg-weak-50 p-3">
+          <section className="flex max-h-[320px] flex-col gap-2 overflow-y-auto rounded-control bg-bg-weak-50 p-3">
             <div className="flex items-center justify-between">
-              <strong>最近核查记录（最多 100 条）</strong>
+              <strong>最近核查记录（共 {history.length} 条）</strong>
               <Button
                 size="3xsmall"
                 mode="ghost"
@@ -478,7 +474,7 @@ export function OrderWatch({
             {!history.length && (
               <p className="m-0 text-secondary text-text-soft-400">暂无核查记录</p>
             )}
-            {history.slice((historyPage - 1) * 10, historyPage * 10).map((item) => {
+            {history.map((item) => {
               const url = orderWatchHttpUrl(item.itemUrl)
               return (
                 <div key={item.id} className="border-b border-stroke-soft-200 py-2">
@@ -495,7 +491,7 @@ export function OrderWatch({
                     ) : (
                       item.title || item.itemId
                     )}{' '}
-                    ·{' '}
+                    /{' '}
                     {
                       { pending: '待确认', sold: '已售', reappeared: '重新出现' }[
                         item.status
@@ -509,14 +505,14 @@ export function OrderWatch({
                     <dd className="m-0">{formatTime(item.missingAt)}</dd>
                   </dl>
                   <p className="m-0 text-secondary text-text-sub-600">
-                    核查 ·{' '}
+                    核查 /{' '}
                     {item.checkedAt
                       ? new Date(item.checkedAt).toLocaleString()
                       : '尚未核查'}
                     {item.checkError ? `；${item.checkError}` : ''}
                   </p>
                   <p className="m-0 text-secondary text-text-soft-400">
-                    Bark ·{' '}
+                    Bark /{' '}
                     {item.notifiedAt
                       ? new Date(item.notifiedAt).toLocaleString()
                       : '未发送'}
@@ -525,29 +521,6 @@ export function OrderWatch({
                 </div>
               )
             })}
-            <div className="flex items-center justify-end gap-2">
-              <span className="text-secondary text-text-soft-400">
-                第 {historyPage} / {Math.max(1, Math.ceil(history.length / 10))} 页
-              </span>
-              <Button
-                size="xsmall"
-                mode="stroke"
-                variant="neutral"
-                disabled={historyPage <= 1}
-                onClick={() => setHistoryPage(historyPage - 1)}
-              >
-                上一页
-              </Button>
-              <Button
-                size="xsmall"
-                mode="stroke"
-                variant="neutral"
-                disabled={historyPage * 10 >= history.length}
-                onClick={() => setHistoryPage(historyPage + 1)}
-              >
-                下一页
-              </Button>
-            </div>
           </section>
         )}
       </div>

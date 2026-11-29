@@ -913,6 +913,35 @@ export const handlers: Record<string, Handler> = {
   proxy_bulk_parse: ({ text, kind }) => parseProxyLines(String(text ?? ""), kind),
   proxy_bulk_save: ({ entries }, ctx) => addProxies(entries as ProxyEntry[], ctx),
   proxy_bulk_import: ({ text, kind }, ctx) => addProxies(parseProxyLines(String(text ?? ""), kind), ctx),
+  proxy_rotation_ids: (_a, { state }) =>
+    Object.entries((state as MockState & { rotationUrls?: Record<string, string> }).rotationUrls ?? {})
+      .filter(([, url]) => Boolean(url))
+      .map(([id]) => id),
+  proxy_rotation_get: ({ id }, { state }) =>
+    ((state as MockState & { rotationUrls?: Record<string, string> }).rotationUrls ?? {})[String(id)] ?? null,
+  proxy_rotation_set: ({ id, url }, ctx) => {
+    const bag = ((ctx.state as MockState & { rotationUrls?: Record<string, string> }).rotationUrls ??= {});
+    const trimmed = String(url ?? "").trim();
+    if (trimmed) bag[String(id)] = trimmed;
+    else delete bag[String(id)];
+    ctx.save();
+    return null;
+  },
+  proxy_change_ip: async ({ id }, ctx) => {
+    const entry = ctx.state.proxies.find((p) => p.id === id);
+    if (!entry) throw `proxy ${id} not found`;
+    const hist = ctx.state.snapshots[entry.id] ?? [];
+    const before = hist[hist.length - 1]?.ip ?? null;
+    await sleep(120);
+    const snap = testSnapshot(entry);
+    ctx.state.snapshots[entry.id] = [...hist, snap].slice(-20);
+    ctx.save();
+    return {
+      before,
+      after: snap.ip ? { ip: snap.ip, country_code: snap.country_code, city: snap.city } : null,
+      changed: Boolean(snap.ip && snap.ip !== before),
+    };
+  },
 
   // ---- fingerprints -----------------------------------------------------------
   // The library ships with the engine: empty until the first-run download.

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Button, ProgressBar, Tooltip } from "@proxyshard/shardx-ui-kit";
 import { FolderIcon } from "../../../shared/icons";
 import { toast } from "../../../shared/model/toast";
@@ -9,7 +8,7 @@ import { confirmModal } from "../../../shared/lib/confirm";
 import { middleEllipsis } from "../../../shared/lib/middleEllipsis";
 import { t, useT } from "../../../shared/i18n";
 import {
-  dataRootGet, dataRootMigrate,
+  dataRootGet, dataRootMigrate, dataRootReveal,
   type DataRootInfo, type MigrationProgress,
 } from "../../../entities/settings";
 
@@ -29,6 +28,7 @@ export function DataRootCard() {
   const t = useT();
   const [info, setInfo] = useState<DataRootInfo | null>(null);
   const [progress, setProgress] = useState<MigrationProgress | null>(null);
+  const [restarting, setRestarting] = useState(false);
 
   const refresh = () => dataRootGet().then(setInfo).catch(() => {});
   useEffect(() => { refresh(); }, []);
@@ -42,7 +42,7 @@ export function DataRootCard() {
     return () => { disposed = true; un?.(); };
   }, []);
 
-  const running = progress !== null;
+  const running = progress !== null || restarting;
 
   const move = async () => {
     const dir = await open({ directory: true, title: t("dataRootCard.pickFolderTitle") });
@@ -60,11 +60,12 @@ export function DataRootCard() {
     setProgress({ phase: "scan", done: 0, total: 0, percent: 0, current: "" });
     try {
       const n = await dataRootMigrate(dir);
+      setRestarting(true);
+      setProgress(null);
       toast.ok(n === 1 ? t("dataRootCard.movedOne") : t("dataRootCard.movedMany", { n }));
     } catch (e) {
-      toast.fail({ title: t("dataRootCard.moveFailed"), detail: e });
-    } finally {
       setProgress(null);
+      toast.fail({ title: t("dataRootCard.moveFailed"), detail: e });
       refresh();
     }
   };
@@ -90,7 +91,7 @@ export function DataRootCard() {
           </Tooltip>
           <Button
             variant="neutral" mode="stroke" size="xsmall" disabled={!info || running}
-            onClick={() => info && revealItemInDir(info.path).catch(() => toast.err(t("dataRootCard.openFailed")))}
+            onClick={() => dataRootReveal().catch(() => toast.err(t("dataRootCard.openFailed")))}
           >
             {t("dataRootCard.reveal")}
           </Button>

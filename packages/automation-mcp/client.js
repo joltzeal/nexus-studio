@@ -29,24 +29,7 @@ export function createApiClient({ endpoint, token, fetchImpl = fetch }) {
     )
   }
 
-  return async function api(path, { connectionId, method = 'GET', body } = {}) {
-    if (
-      typeof connectionId !== 'string' ||
-      !connectionId ||
-      connectionId.length > 256 ||
-      connectionId.trim() !== connectionId ||
-      Array.from(connectionId).some(
-        (character) => character.codePointAt(0) < 32 || character.codePointAt(0) === 127,
-      )
-    ) {
-      throw new Error('Every automation request requires an explicit connectionId')
-    }
-    if (!path.startsWith('/automation/') || path.includes('?') || path.includes('#')) {
-      throw new Error('Invalid automation route')
-    }
-    const url = new URL(base)
-    url.pathname = path
-    url.searchParams.set('connectionId', connectionId)
+  async function send(url, { method = 'GET', body } = {}) {
     let response
     try {
       response = await fetchImpl(url, {
@@ -80,4 +63,100 @@ export function createApiClient({ endpoint, token, fetchImpl = fetch }) {
     }
     return data
   }
+
+  async function listConnections() {
+    const url = new URL(base)
+    url.pathname = '/connections'
+    return send(url)
+  }
+
+  async function api(path, { connectionId, method = 'GET', body, query } = {}) {
+    if (path === '/connections') {
+      if (
+        method !== 'GET' ||
+        connectionId !== undefined ||
+        body !== undefined ||
+        query !== undefined
+      ) {
+        throw new Error('Invalid automation query')
+      }
+      return listConnections()
+    }
+    if (
+      typeof connectionId !== 'string' ||
+      !connectionId ||
+      connectionId.length > 256 ||
+      connectionId.trim() !== connectionId ||
+      Array.from(connectionId).some(
+        (character) => character.codePointAt(0) < 32 || character.codePointAt(0) === 127,
+      )
+    ) {
+      throw new Error('Every automation request requires an explicit connectionId')
+    }
+    if (!acceptedRoute(path)) {
+      throw new Error('Invalid automation route')
+    }
+    const url = new URL(base)
+    url.pathname = path
+    url.searchParams.set('connectionId', connectionId)
+    for (const [key, value] of Object.entries(query ?? {})) {
+      if (
+        !/^[A-Za-z][A-Za-z0-9]*$/.test(key) ||
+        key === 'connectionId' ||
+        !['string', 'number', 'boolean'].includes(typeof value)
+      ) {
+        throw new Error('Invalid automation query')
+      }
+      url.searchParams.set(key, String(value))
+    }
+    return send(url, { method, body })
+  }
+
+  api.listConnections = listConnections
+  return api
+}
+
+function acceptedRoute(path) {
+  if (typeof path !== 'string' || path.includes('?') || path.includes('#')) {
+    return false
+  }
+  if (path.startsWith('/automation/')) {
+    return true
+  }
+  if (
+    path === '/profiles' ||
+    path === '/running' ||
+    path === '/trash' ||
+    path === '/folders' ||
+    path === '/tags' ||
+    path === '/templates' ||
+    path === '/fingerprints' ||
+    path === '/fingerprint/new' ||
+    path === '/proxies' ||
+    path === '/extensions' ||
+    path === '/extensions/updates' ||
+    path === '/extensions/updates/check' ||
+    path === '/extensions/updates/apply' ||
+    path === '/bookmarks'
+  ) {
+    return true
+  }
+  return (
+    /^\/profiles\/[^/]+$/.test(path) ||
+    /^\/profiles\/[^/]+\/(?:start|stop|launch-cancel)$/.test(path) ||
+    /^\/profiles\/[^/]+\/cookies$/.test(path) ||
+    /^\/profiles\/[^/]+\/tags$/.test(path) ||
+    /^\/trash\/[^/]+$/.test(path) ||
+    /^\/trash\/[^/]+\/restore$/.test(path) ||
+    /^\/folders\/[^/]+$/.test(path) ||
+    /^\/folders\/[^/]+\/profiles$/.test(path) ||
+    /^\/tags\/[^/]+$/.test(path) ||
+    /^\/templates\/[^/]+$/.test(path) ||
+    /^\/templates\/[^/]+\/profiles$/.test(path) ||
+    /^\/fingerprint\/new\/[^/]+$/.test(path) ||
+    /^\/proxies\/[^/]+$/.test(path) ||
+    /^\/proxies\/[^/]+\/change-ip$/.test(path) ||
+    /^\/extensions\/[^/]+$/.test(path) ||
+    /^\/bookmarks\/[^/]+$/.test(path)
+  )
 }

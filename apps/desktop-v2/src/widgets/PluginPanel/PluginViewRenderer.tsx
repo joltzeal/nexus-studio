@@ -17,6 +17,7 @@ import {
   PropertyValue,
 } from '../../shared/ui/peek'
 import { CopyIcon, ExternalLinkIcon } from '../../shared/icons'
+import { useT } from '../../shared/i18n'
 import { clip } from '../../shared/lib/clipboard'
 import { toast } from '../../shared/model/toast'
 import { confirmModal } from '../../shared/lib/confirm'
@@ -40,6 +41,7 @@ export function PluginViewRenderer({
     values: Record<string, string>,
   ) => Promise<PluginUiView | null>
 }) {
+  const t = useT()
   const initial = Object.fromEntries(
     view.sections.flatMap((section) =>
       section.fields.map((field) => [field.id, field.value]),
@@ -81,13 +83,13 @@ export function PluginViewRenderer({
       pluginUiRuntime.cancel(current.target, action.cancelTasks)
       void current
         .dispatch(refreshActionId, {})
-        .catch(() => setLocalError('插件内容刷新失败，请重试'))
+        .catch(() => setLocalError(t('raccoon.pluginPanel.refreshFailed')))
         .finally(() => {
           submitting.current = false
         })
     }, refreshIntervalMs)
     return () => clearInterval(timer)
-  }, [refreshActionId, refreshIntervalMs])
+  }, [refreshActionId, refreshIntervalMs, t])
   async function run(action: PluginUiAction): Promise<boolean> {
     if (busy || submitting.current || action.disabled) return false
     if (
@@ -95,9 +97,9 @@ export function PluginViewRenderer({
       dirty &&
       saveAction &&
       !(await confirmModal({
-        title: '放弃未保存的修改',
-        message: '继续操作将离开当前表单。',
-        confirmLabel: '放弃修改',
+        title: t('raccoon.pluginPanel.discardTitle'),
+        message: t('raccoon.pluginPanel.discardMessage'),
+        confirmLabel: t('raccoon.pluginPanel.discardConfirm'),
       }))
     )
       return false
@@ -107,7 +109,7 @@ export function PluginViewRenderer({
         .flatMap((section) => section.fields)
         .find((field) => field.required && !values[field.id]?.trim())
     if (missing) {
-      setLocalError(`请填写${missing.label}`)
+      setLocalError(t('raccoon.pluginPanel.fieldRequired', { field: missing.label }))
       return false
     }
     submitting.current = true
@@ -171,7 +173,9 @@ export function PluginViewRenderer({
       </Tooltip>
     ))
   const effect = (operation: Promise<unknown>) => {
-    void operation.catch(() => toast.fail({ title: '操作失败，请重试' }))
+    void operation.catch(() =>
+      toast.fail({ title: t('raccoon.pluginPanel.operationFailed') }),
+    )
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col" aria-busy={busy}>
@@ -237,7 +241,9 @@ export function PluginViewRenderer({
                             {property.copyable && (
                               <IconButton
                                 size="3xsmall"
-                                label={`复制${property.label}`}
+                                label={t('raccoon.pluginPanel.copyProperty', {
+                                  label: property.label,
+                                })}
                                 icon={<CopyIcon className="size-3.5" />}
                                 onClick={() => effect(clip.write(property.value))}
                               />
@@ -245,7 +251,9 @@ export function PluginViewRenderer({
                             {property.href && (
                               <IconButton
                                 size="3xsmall"
-                                label={`打开${property.label}`}
+                                label={t('raccoon.pluginPanel.openProperty', {
+                                  label: property.label,
+                                })}
                                 icon={<ExternalLinkIcon className="size-3.5" />}
                                 onClick={() =>
                                   effect(

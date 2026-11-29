@@ -50,7 +50,7 @@ export async function markAllMailboxRead(
     } catch (cause) {
       if (!current()) return null
       const message = cause instanceof Error ? cause.message : '结果未确认'
-      result.incomplete.push(`${folders[folder]} · ${message}`)
+      result.incomplete.push(`${folders[folder]} / ${message}`)
     }
   }
   return current() ? result : null

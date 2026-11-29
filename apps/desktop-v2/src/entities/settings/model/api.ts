@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Settings, ApiInfo, DataRootInfo } from "./types";
 import { useProfilePasswords } from "./profilePasswords";
+import { isNativeRaccoon } from "../../../raccoon/runtime";
+import { nativeApi } from "../../../raccoon/api";
 
 /** The settings file, minus the API signing key. The form must never hold
  *  it: a Save would write an old key back after Regenerate token, and a
@@ -42,9 +44,19 @@ export const apiInfo = () => {
 export const apiRegenerateToken = () => invoke<ApiInfo>("api_regenerate_token");
 export const mcpDownload = (dir: string) => invoke<string>("mcp_download", { dir });
 
-export const dataRootGet = () => invoke<DataRootInfo>("data_root_get");
+export const dataRootGet = () =>
+  isNativeRaccoon()
+    ? (nativeApi.call("data_root_get") as Promise<DataRootInfo>)
+    : invoke<DataRootInfo>("data_root_get");
 /** Moves the data; progress arrives as `data-migration` events. */
-export const dataRootMigrate = (path: string) => invoke<number>("data_root_migrate", { path });
+export const dataRootMigrate = (path: string) =>
+  isNativeRaccoon()
+    ? (nativeApi.call("data_root_migrate", { path }) as Promise<number>)
+    : invoke<number>("data_root_migrate", { path });
+export const dataRootReveal = () =>
+  isNativeRaccoon()
+    ? (nativeApi.call("workbench_storage_reveal") as Promise<void>)
+    : invoke<void>("data_root_reveal");
 /** What Delete all data would move out of ShardBrowser, counted (reset.rs). Reads only. */
 export type ResetPlan = {
   /** Handed back to `appReset`: the reset refuses when the disk no longer matches it. */

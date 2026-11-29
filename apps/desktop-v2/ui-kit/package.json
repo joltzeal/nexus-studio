@@ -9,7 +9,8 @@
     "**/*.css"
   ],
   "files": [
-    "dist"
+    "dist",
+    "src/styles/tokens.css"
   ],
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -24,7 +25,7 @@
       "import": "./dist/icons/index.js"
     },
     "./styles.css": "./dist/styles.css",
-    "./tokens.css": "./dist/tokens.css"
+    "./tokens.css": "./src/styles/tokens.css"
   },
   "publishConfig": {
     "registry": "https://npm.pkg.github.com"

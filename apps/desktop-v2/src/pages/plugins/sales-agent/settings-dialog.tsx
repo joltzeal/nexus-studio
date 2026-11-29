@@ -80,7 +80,7 @@ export function AgentSettingsDialog({
           </DialogDescription>
         </DialogHeader>
         {result.loading ? (
-          <Skeleton className="h-32 w-full" aria-label="读取模型配置" />
+          <Skeleton className="h-[128px] w-full" aria-label="读取模型配置" />
         ) : null}
         {result.error ? (
           <Alert variant="destructive">
@@ -212,7 +212,7 @@ export function AgentSettingsForm({
             {(['decision', 'generation'] as const).map((kind) => (
               <FieldSet key={kind} disabled={busy !== null}>
                 <FieldLegend>
-                  {kind === 'decision' ? '判断模型' : '生成模型 · 识图与英文文案'}
+                  {kind === 'decision' ? '判断模型' : '生成模型 — 识图与英文文案'}
                 </FieldLegend>
                 <FieldGroup className="grid min-w-0 grid-cols-2 gap-3">
                   {kind === 'decision' ? (

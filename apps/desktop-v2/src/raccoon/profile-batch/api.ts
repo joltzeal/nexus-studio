@@ -2,15 +2,14 @@ import {
   BrowserConnectionSchema,
   BrowserConnectionProbeSchema,
   BrowserProxyEntrySchema,
-  BrowserWindowSchema,
   BrowserOperationSchema,
   type BrowserConnection,
   type BrowserConnectionProbe,
   type BrowserProxyEntry,
-  type BrowserWindow,
   type BrowserOperation,
 } from '@nexus/contracts/browser'
 import { nativeApi, type NativeFolder } from '../api'
+import { RaccoonWindowSchema, type RaccoonWindow } from '../profile-metadata'
 import { isNativeRaccoon } from '../runtime'
 import {
   batchConnectionProblem,
@@ -24,7 +23,7 @@ import { loadNativeProfileDefaults, type WorkbenchSettings } from '../settings-a
 export type ProfileBatchContext = {
   connection: BrowserConnection
   probe: BrowserConnectionProbe
-  profiles: BrowserWindow[]
+  profiles: RaccoonWindow[]
   operations: BrowserOperation[]
   folders: NativeFolder[]
   proxies: BrowserProxyEntry[]
@@ -65,9 +64,9 @@ export function contextProblem(context: ProfileBatchContext): string | null {
   if (context.probe.scopeId !== context.connection.scopeId)
     return '当前厂商账号或 Workspace 与已确认的范围不一致，请到设置重新确认'
   if (context.connection.providerId === 'shardbrowser' && !context.kernels.length)
-    return '请先在实验室下载 ShardBrowser 内核'
+    return '请先在实验室下载浏览器内核'
   if (context.connection.providerId === 'shardbrowser' && !context.fingerprints.length)
-    return 'ShardBrowser 指纹库为空，请先导入可用指纹'
+    return '浏览器指纹库为空，请先导入可用指纹'
   if (context.connection.providerId === 'cloakbrowser' && !context.licenseConfigured)
     return '请先配置 CloakBrowser 激活码'
   return null
@@ -91,7 +90,7 @@ export const profileBatchApi = {
         loadNativeProfileDefaults(),
         nativeApi.call('browser_operation_list', { connectionId }),
       ])
-    const profiles = BrowserWindowSchema.array().parse(profileRows)
+    const profiles = RaccoonWindowSchema.array().parse(profileRows)
     const folders = folderRows as NativeFolder[]
     if (
       profiles.some((profile) => profile.connectionId !== connectionId) ||
@@ -206,8 +205,8 @@ export const profileBatchApi = {
   },
   async create(
     input: Parameters<ProfileBatchPorts['create']>[0],
-  ): Promise<BrowserWindow> {
-    return BrowserWindowSchema.parse(
+  ): Promise<RaccoonWindow> {
+    return RaccoonWindowSchema.parse(
       await nativeApi.call('browser_window_create', { input }),
     )
   },
@@ -215,8 +214,8 @@ export const profileBatchApi = {
     const result = await nativeApi.call('browser_operation_get', { operationId })
     return result === null ? null : BrowserOperationSchema.parse(result)
   },
-  async reconcile(operationId: string): Promise<BrowserWindow | null> {
+  async reconcile(operationId: string): Promise<RaccoonWindow | null> {
     const result = await nativeApi.call('browser_operation_reconcile', { operationId })
-    return result === null ? null : BrowserWindowSchema.parse(result)
+    return result === null ? null : RaccoonWindowSchema.parse(result)
   },
 }

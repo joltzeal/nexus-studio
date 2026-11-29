@@ -23,16 +23,32 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-eval' https://maps.googleapis.com https://maps.gstatic.com; connect-src 'self' ipc: http://ipc.localhost https://*.googleapis.com https://*.gstatic.com https://*.google.com; img-src 'self' asset: http://asset.localhost data: blob: https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.googleusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-src 'none'",
-      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-eval' https://maps.googleapis.com https://maps.gstatic.com; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:1422 ws://127.0.0.1:1422 https://*.googleapis.com https://*.gstatic.com https://*.google.com; img-src 'self' asset: http://asset.localhost data: blob: https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.googleusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-src 'none'"
+      "csp": "default-src 'self'; script-src 'self' https://maps.googleapis.com https://maps.gstatic.com; connect-src 'self' ipc: http://ipc.localhost https://*.googleapis.com https://*.gstatic.com https://*.google.com; img-src 'self' asset: http://asset.localhost data: blob: https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.googleusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-src 'none'",
+      "devCsp": "default-src 'self'; script-src 'self' https://maps.googleapis.com https://maps.gstatic.com; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:1422 ws://127.0.0.1:1422 https://*.googleapis.com https://*.gstatic.com https://*.google.com; img-src 'self' asset: http://asset.localhost data: blob: https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.googleusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-src 'none'"
+    }
+  },
+  "bundle": {
+    "windows": {
+      "wix": {
+        "upgradeCode": "9f4e7c28-6b34-4d89-9a21-5c8e3f104b72"
+      },
+      "nsis": {
+        "template": "installers/windows.v2.nsi",
+        "installMode": "currentUser"
+      }
     }
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["raccoon"]
+      }
+    },
     "updater": {
       "requireSignedVersion": true,
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNBMEFEQzI1RTExRUM3Q0YKUldUUHh4N2hKZHdLT292dzh1TTRIc1pLaVc2RDllNytidGVGZ2IySDhxK2JXcWVmbTJtU0lLQXcK",
       "endpoints": [
-        "https://github.com/joltzeal/nexus-studio/releases/latest/download/latest.json"
+        "https://github.com/joltzeal/nexus-studio/releases/download/raccoon-v2/latest.json"
       ]
     }
   }

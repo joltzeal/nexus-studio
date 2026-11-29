@@ -29,8 +29,16 @@ export async function callPlugin<T>(
       },
     });
   } catch (cause) {
-    if (cause && typeof cause === "object" && !Array.isArray(cause)) {
-      const error = cause as Record<string, unknown>;
+    let raw = cause;
+    if (typeof raw === "string") {
+      try {
+        raw = JSON.parse(raw);
+      } catch {
+        raw = cause;
+      }
+    }
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const error = raw as Record<string, unknown>;
       if (typeof error.code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)
         && typeof error.message === "string" && error.message.length <= 4096
         && typeof error.retryable === "boolean") {

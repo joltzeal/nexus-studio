@@ -163,7 +163,7 @@ export function ExecutionSettings({
               <NumberSetting
                 key={`${kind}-${key}`}
                 id={`agent-price-${kind}-${key}`}
-                label={`${kind === 'decision' ? '判断' : '生成 / 识图'} · ${key === 'inputPerMillionUsd' ? '输入' : '输出'}价格（USD / 百万 Token）`}
+                label={`${kind === 'decision' ? '判断' : '生成 / 识图'} — ${key === 'inputPerMillionUsd' ? '输入' : '输出'}价格（USD / 百万 Token）`}
                 value={draft.pricing[kind][key]}
                 min={0}
                 max={100000}

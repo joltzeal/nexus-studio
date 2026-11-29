@@ -1,7 +1,7 @@
 import { useAgentRequestScope } from './scope'
 import { useState } from 'react'
 import type { Product, ProductSummary } from '@nexus/plugin-contracts/products'
-import { ChevronLeft, ChevronRight, RefreshCw } from './icons'
+import { RefreshCw } from './icons'
 import {
   Alert,
   AlertDescription,
@@ -22,7 +22,7 @@ import {
 
 import { Checkbox, Tooltip, Input } from '@proxyshard/shardx-ui-kit'
 
-import { listProducts } from './dependencies'
+import { fetchAllPickerProducts } from './fetch-all'
 import { agentError, readPickedProducts } from './api'
 import { useAgentQuery } from './use-query'
 import { AgentProductCover } from './product-cover'
@@ -38,23 +38,14 @@ export function ProductPicker({
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
-  const [page, setPage] = useState(1)
   const [attempt, setAttempt] = useState(0)
   const [selected, setSelected] = useState<Map<string, ProductSummary>>(() => new Map())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const scope = useAgentRequestScope()
-  const key = JSON.stringify([query, page, attempt])
-  const list = useAgentQuery(key, () =>
-    listProducts({
-      query,
-      page,
-      pageSize: 20,
-    }),
-  )
+  const key = JSON.stringify([query, attempt])
+  const list = useAgentQuery(key, () => fetchAllPickerProducts(query))
   const data = list.data
-  const currentPage = data?.page ?? page
-  const pages = Math.max(1, Math.ceil((data?.total ?? 0) / 20))
   const existing = new Set(existingIds)
 
   async function add() {
@@ -99,10 +90,7 @@ export function ProductPicker({
             value={query}
             maxLength={200}
             disabled={busy}
-            onChange={(event) => {
-              setQuery(event.target.value)
-              setPage(1)
-            }}
+            onChange={(event) => setQuery(event.target.value)}
           />
           <Button
             variant="outline"
@@ -122,14 +110,14 @@ export function ProductPicker({
           className="max-h-[min(480px,55svh)] overflow-auto overscroll-contain"
           aria-busy={list.loading}
         >
-          {list.loading ? <Skeleton className="h-24 w-full" /> : null}
+          {list.loading ? <Skeleton className="h-[96px] w-full" /> : null}
           {data?.items.map((product) => {
             const unavailable = existing.has(product.id) || product.status === 'archived'
             const addedAt = productAddedTime(product.createdAt)
             return (
               <div
                 key={product.id}
-                className="flex min-w-0 items-center gap-2 border-b border-stroke-soft-200 p-2 text-help aria-selected:bg-bg-weak-50 [&[draggable=true]]:cursor-grab"
+                className="flex min-w-0 items-center gap-2 border-b border-stroke-soft-200 p-2 text-help aria-selected:bg-bg-active [&[draggable=true]]:cursor-grab"
               >
                 <Checkbox
                   checked={existing.has(product.id) || selected.has(product.id)}
@@ -152,13 +140,15 @@ export function ProductPicker({
                 {product.cover ? (
                   <AgentProductCover image={product.cover} />
                 ) : (
-                  <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-control bg-bg-weak-50 text-micro text-text-soft-400">
+                  <span className="inline-flex size-[40px] shrink-0 items-center justify-center rounded-control bg-bg-weak-50 text-micro text-text-soft-400">
                     无图
                   </span>
                 )}
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere [&>span]:text-help [&>span]:text-text-sub-600">
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
                   <strong>{product.name}</strong>
-                  <span>{product.title || '尚未填写标题'}</span>
+                  <span className="text-help text-text-sub-600">
+                    {product.title || '尚未填写标题'}
+                  </span>
                 </span>
                 <div className="ml-auto flex shrink-0 flex-col gap-1 text-right text-text-sub-600">
                   <span>
@@ -201,10 +191,9 @@ export function ProductPicker({
             <AlertDescription>商品库未启用持久存储，不能创建上架批次。</AlertDescription>
           </Alert>
         ) : null}
-        <div className="flex min-w-0 shrink-0 items-center justify-end gap-2 overflow-x-auto border-t border-stroke-soft-200 py-2 text-help tabular-nums [&>*]:shrink-0">
-          <span>
-            已选 {selected.size} 件 · 共 {data?.total ?? '…'} 件 · 第 {currentPage} /{' '}
-            {pages} 页
+        <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-t border-stroke-soft-200 py-2 text-help tabular-nums">
+          <span className="text-text-sub-600">
+            已选 {selected.size} 件 — 共 {data?.total ?? '…'} 件
           </span>
           <Button
             variant="ghost"
@@ -212,24 +201,6 @@ export function ProductPicker({
             onClick={() => setSelected(new Map())}
           >
             清空勾选
-          </Button>
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label="上一页商品库"
-            disabled={busy || list.loading || currentPage <= 1}
-            onClick={() => setPage(currentPage - 1)}
-          >
-            <ChevronLeft />
-          </Button>
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label="下一页商品库"
-            disabled={busy || list.loading || currentPage >= pages}
-            onClick={() => setPage(currentPage + 1)}
-          >
-            <ChevronRight />
           </Button>
         </div>
         <DialogFooter>

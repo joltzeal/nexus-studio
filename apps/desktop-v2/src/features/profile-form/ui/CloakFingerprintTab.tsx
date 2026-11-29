@@ -1,6 +1,7 @@
 import { useId, type ReactNode } from 'react'
 import { Input, Switch } from '@proxyshard/shardx-ui-kit'
 import { AUTO_LANG, AUTO_TZ, LOCALES, TIMEZONES } from '../../../shared/constants'
+import { useT } from '../../../shared/i18n'
 import { SelectField } from '../../../shared/ui/SelectField'
 import {
   patchCloak,
@@ -22,45 +23,41 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-const viewports = [
-  { value: 'default' as const, label: '浏览器默认' },
-  { value: '1440x900' as const, label: '1440 × 900' },
-  { value: '1920x1080' as const, label: '1920 × 1080' },
-] as const
-
-const platformIdentities = [
-  { value: '' as const, label: '跟随内核默认' },
-  { value: 'windows' as const, label: 'Windows' },
-  { value: 'macos' as const, label: 'macOS' },
-  { value: 'linux' as const, label: 'Linux' },
-] as const
-
-const gpuVendors = [
-  { value: '' as const, label: '随种子生成' },
-  { value: 'nvidia' as const, label: 'NVIDIA' },
-  { value: 'intel' as const, label: 'Intel' },
-] as const
-
-const timezoneOptions = TIMEZONES.map((timezone) =>
-  timezone === AUTO_TZ
-    ? { value: '', label: '自动（根据代理出口）' }
-    : { value: timezone, label: timezone },
-)
-
-const localeOptions = LOCALES.map((locale) =>
-  locale.code === AUTO_LANG
-    ? { value: '', label: '自动（根据代理出口）' }
-    : { value: locale.code, label: locale.label },
-)
-
 /// CloakBrowser's fingerprint: the same groups, field grid and help lines as
 /// ShardBrowser's Fingerprint tab. Empty values are not forwarded, so the
 /// kernel keeps its seed-derived value; explicit values override the seed.
 export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
+  const t = useT()
   const tried = useProfileForm((s) => s.tried)
   const mode = useProfileForm((s) => s.mode)
   const problems = problemsOf(draft).cloak ?? {}
   const cloak = draft.cloak!
+  const viewports = [
+    { value: 'default' as const, label: t('raccoon.form.viewportDefault') },
+    { value: '1440x900' as const, label: '1440 × 900' },
+    { value: '1920x1080' as const, label: '1920 × 1080' },
+  ]
+  const platformIdentities = [
+    { value: '' as const, label: t('raccoon.cloakForm.followEngineDefault') },
+    { value: 'windows' as const, label: 'Windows' },
+    { value: 'macos' as const, label: 'macOS' },
+    { value: 'linux' as const, label: 'Linux' },
+  ]
+  const gpuVendors = [
+    { value: '' as const, label: t('raccoon.cloakForm.fromSeed') },
+    { value: 'nvidia' as const, label: 'NVIDIA' },
+    { value: 'intel' as const, label: 'Intel' },
+  ]
+  const timezoneOptions = TIMEZONES.map((timezone) =>
+    timezone === AUTO_TZ
+      ? { value: '', label: t('raccoon.form.autoFromProxy') }
+      : { value: timezone, label: timezone },
+  )
+  const localeOptions = LOCALES.map((locale) =>
+    locale.code === AUTO_LANG
+      ? { value: '', label: t('raccoon.form.autoFromProxy') }
+      : { value: locale.code, label: locale.label },
+  )
   const timezones = timezoneOptions.some((option) => option.value === cloak.timezone)
     ? timezoneOptions
     : [{ value: cloak.timezone, label: cloak.timezone }, ...timezoneOptions]
@@ -70,31 +67,31 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
 
   return (
     <div className="flex flex-col gap-6">
-      <Group title="身份">
+      <Group title={t('raccoon.form.groupIdentity')}>
         <Switch
-          label="使用本机真实指纹"
+          label={t('raccoon.cloakForm.useRealFingerprint')}
           checked={cloak.nativeFingerprint}
           onChange={(nativeFingerprint) => patchCloak({ nativeFingerprint })}
         />
         <div className="grid grid-cols-2 gap-[12px]">
           <SelectField
-            label="平台身份（系统、UA、GPU 池）"
+            label={t('raccoon.cloakForm.platformIdentity')}
             value={cloak.platformIdentity}
-            options={[...platformIdentities]}
+            options={platformIdentities}
             onChange={(platformIdentity) => patchCloak({ platformIdentity })}
           />
           <SelectField
-            label="GPU 厂商（留空随种子）"
+            label={t('raccoon.cloakForm.gpuVendor')}
             value={cloak.gpuVendor}
-            options={[...gpuVendors]}
+            options={gpuVendors}
             onChange={(gpuVendor) => patchCloak({ gpuVendor })}
           />
           <Input
-            label="平台版本"
+            label={t('raccoon.cloakForm.platformVersion')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             maxLength={32}
-            placeholder="例如 10.0.0"
+            placeholder={t('raccoon.cloakForm.platformVersionHint')}
             aria-invalid={!!problems.platformVersion || undefined}
             value={cloak.platformVersion}
             error={tried ? problems.platformVersion : undefined}
@@ -102,15 +99,15 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           />
         </div>
       </Group>
-      <Group title="硬件与屏幕">
+      <Group title={t('profileForm.groupHardware')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <Input
-            label="指纹种子"
+            label={t('raccoon.form.fingerprintSeed')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
             maxLength={5}
-            placeholder={mode === 'create' ? '留空自动生成' : undefined}
+            placeholder={mode === 'create' ? t('raccoon.form.autoGenerated') : undefined}
             disabled={mode === 'edit' || cloak.nativeFingerprint}
             aria-invalid={!!problems.seed || undefined}
             value={cloak.seed}
@@ -118,13 +115,13 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             onChange={(event) => patchCloak({ seed: event.target.value })}
           />
           <SelectField
-            label="窗口尺寸"
+            label={t('raccoon.form.windowSize')}
             value={cloak.viewport}
-            options={[...viewports]}
+            options={viewports}
             onChange={(viewport) => patchCloak({ viewport })}
           />
           <Input
-            label="CPU 线程数"
+            label={t('raccoon.form.cpuThreads')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
@@ -135,7 +132,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             onChange={(event) => patchCloak({ hardwareConcurrency: event.target.value })}
           />
           <Input
-            label="设备内存 GB"
+            label={t('raccoon.form.deviceMemoryGb')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
@@ -146,7 +143,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             onChange={(event) => patchCloak({ deviceMemory: event.target.value })}
           />
           <Input
-            label="屏幕宽"
+            label={t('raccoon.form.screenWidth')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
@@ -157,7 +154,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             onChange={(event) => patchCloak({ screenWidth: event.target.value })}
           />
           <Input
-            label="屏幕高"
+            label={t('raccoon.form.screenHeight')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
@@ -168,7 +165,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             onChange={(event) => patchCloak({ screenHeight: event.target.value })}
           />
           <Input
-            label="任务栏高度"
+            label={t('raccoon.cloakForm.taskbarHeight')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
@@ -179,7 +176,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             onChange={(event) => patchCloak({ taskbarHeight: event.target.value })}
           />
           <Input
-            label="触摸点数"
+            label={t('raccoon.cloakForm.maxTouchPoints')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
@@ -191,16 +188,16 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           />
         </div>
       </Group>
-      <Group title="区域与出口">
+      <Group title={t('raccoon.form.groupRegion')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <SelectField
-            label="时区"
+            label={t('inlineEditor.timezoneLabel')}
             value={cloak.timezone}
             options={timezones}
             onChange={(timezone) => patchCloak({ timezone })}
           />
           <SelectField
-            label="语言"
+            label={t('inlineEditor.languageLabel')}
             value={cloak.locale}
             options={locales}
             onChange={(locale) => patchCloak({ locale })}
@@ -210,7 +207,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             maxLength={45}
-            placeholder="auto 或明确 IP"
+            placeholder={t('raccoon.cloakForm.webrtcIpHint')}
             aria-invalid={!!problems.webrtcIp || undefined}
             value={cloak.webrtcIp}
             error={tried ? problems.webrtcIp : undefined}
@@ -223,39 +220,39 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           </p>
         )}
         <Switch
-          label="根据代理出口匹配时区、语言和 WebRTC IP"
+          label={t('raccoon.cloakForm.matchGeo')}
           checked={cloak.geoip}
           onChange={(geoip) => patchCloak({ geoip })}
         />
       </Group>
-      <Group title="噪声与兼容">
+      <Group title={t('raccoon.cloakForm.groupNoiseCompat')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <Switch
-            label="关闭画布 / WebGL / 音频噪声"
+            label={t('raccoon.cloakForm.disableNoise')}
             checked={cloak.noiseOff}
             onChange={(noiseOff) => patchCloak({ noiseOff })}
           />
           <Switch
-            label="允许第三方 Cookie"
+            label={t('raccoon.cloakForm.allowThirdPartyCookies')}
             checked={cloak.allowThirdPartyCookies}
             onChange={(allowThirdPartyCookies) => patchCloak({ allowThirdPartyCookies })}
           />
           <Switch
-            label="关闭 Windows 语音列表"
+            label={t('raccoon.cloakForm.disableWindowsVoices')}
             checked={cloak.sapiVoicesOff}
             onChange={(sapiVoicesOff) => patchCloak({ sapiVoicesOff })}
           />
           <Switch
-            label="可移植 Cookie"
+            label={t('raccoon.cloakForm.portableCookies')}
             checked={cloak.portableCookies}
             onChange={(portableCookies) => patchCloak({ portableCookies })}
           />
         </div>
       </Group>
-      <Group title="存储与代理兼容">
+      <Group title={t('raccoon.cloakForm.groupStorageProxy')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <Input
-            label="存储配额 MB"
+            label={t('raccoon.cloakForm.storageQuotaMb')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
@@ -266,11 +263,11 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             onChange={(event) => patchCloak({ storageQuota: event.target.value })}
           />
           <Input
-            label="默认搜索引擎"
+            label={t('raccoon.cloakForm.defaultSearchEngine')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             maxLength={512}
-            placeholder="google、bing、duckduckgo、none 或网址"
+            placeholder={t('raccoon.cloakForm.searchEngineHint')}
             aria-invalid={!!problems.searchEngine || undefined}
             value={cloak.searchEngine}
             error={tried ? problems.searchEngine : undefined}
@@ -278,16 +275,16 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           />
         </div>
         <Switch
-          label="增强透明代理兼容"
+          label={t('raccoon.cloakForm.transparentProxy')}
           checked={cloak.transparentProxy}
           onChange={(transparentProxy) => patchCloak({ transparentProxy })}
         />
         <Input
-          label="透明代理 DNS"
+          label={t('raccoon.cloakForm.transparentProxyDns')}
           inputSize="xsmall"
           wrapperClassName="gap-[6px]"
           maxLength={512}
-          placeholder="local 或 DoH 网址"
+          placeholder={t('raccoon.cloakForm.transparentProxyDnsHint')}
           disabled={!cloak.transparentProxy}
           aria-invalid={!!problems.transparentProxyDns || undefined}
           value={cloak.transparentProxyDns}

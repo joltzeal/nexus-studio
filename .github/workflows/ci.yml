@@ -30,6 +30,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm build:packages
+      - run: pnpm --filter @raccoon/desktop-v2 run build:ui-kit
       - run: pnpm -r typecheck && pnpm exec tsc -p tsconfig.tests.json
       - run: pnpm exec vitest run
       - run: pnpm --filter @raccoon/desktop-v2 run build

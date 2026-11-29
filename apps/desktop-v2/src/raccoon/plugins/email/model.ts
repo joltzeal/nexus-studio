@@ -7,6 +7,7 @@ export const EMAIL_METHODS = {
     'email.accounts.save',
     'email.accounts.import',
     'email.accounts.remove',
+    'email.accounts.removeMany',
     'email.refresh.queue',
     'email.receive.queue',
     'email.settings.get',
@@ -64,6 +65,7 @@ export interface MailboxView {
   email: string
   clientId: string
   note: string
+  group: string
   enabled: boolean
   status: MailboxStatus
   hasPassword: boolean
@@ -81,7 +83,7 @@ export interface MailboxView {
   createdAt: string
   updatedAt: string
 }
-export type MailboxPageSize = 20 | 50
+export type MailboxPageSize = 20 | 50 | 2000
 export interface MailboxQuery {
   query?: string
   status?: MailboxStatus
@@ -104,12 +106,17 @@ export interface MailboxInput {
   password?: string
   refreshToken?: string
   note: string
+  group: string
   enabled: boolean
 }
 export interface MailboxIdentity {
   id: string
   email: string
   enabled: boolean
+}
+export interface MailboxRemoveResult {
+  removed: number
+  missing: string[]
 }
 export interface MailboxExportFile {
   filename: string

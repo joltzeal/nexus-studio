@@ -4,7 +4,7 @@ import { duplicateLabels, proxyAddressHint, proxyLabel, type ProxyEntry } from "
 import { bindRefusal, useAccess, useInTeam } from "../../../entities/space";
 import { useT } from "../../../shared/i18n";
 import { ProxyFlag } from "../../../shared/ui/ProxyFlag";
-import { poolProxyEndpoint } from "../../../raccoon/profile-proxy";
+import { isPoolProxyChoice } from "../../../raccoon/profile-proxy";
 
 /// Library choices show each proxy by its name with host:port kept whole as the hint, its flag (a
 /// globe in the same slot when it has none, so the names line up), and its
@@ -22,7 +22,7 @@ export function useProxyOptions(proxies: ProxyEntry[], value?: string | null): C
   return useMemo(() => {
     const shared = duplicateLabels(proxies);
     return [
-      ...(value && poolProxyEndpoint(value) === null && !proxies.some((p) => p.id === value)
+      ...(value && !isPoolProxyChoice(value) && !proxies.some((p) => p.id === value)
         ? [{ value, label: team ? t("profileRow.proxyHidden") : t("profileRow.proxyMissing"), disabled: true }]
         : []),
       ...proxies.map((p) => {

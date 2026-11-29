@@ -1,6 +1,13 @@
 import { t } from "../../../shared/i18n";
 import { toast } from "../../../shared/model/toast";
 import { askPassword } from "../../../shared/model/passwordAsk";
+import { isNativeRaccoon } from "../../../raccoon/runtime";
+import { workspace } from "../../../raccoon/store";
+import {
+  nativeProfileChangePassword,
+  nativeProfileProtect,
+  nativeProfileUnprotect,
+} from "../../../raccoon/profile-lock-api";
 import {
   forgetForm, profileChangePassword, profileProtect, profileUnprotect, resolveId, useProfile, type ProfileMeta,
 } from "../../../entities/profile";
@@ -24,7 +31,12 @@ export async function setPassword(p: ProfileMeta): Promise<boolean> {
     confirmLabel: t("profileLock.setConfirm"),
     attempt: async ({ newPassword }) => {
       const id = await realId(p);
-      useProfile.getState().applyRows([await profileProtect(id, newPassword)]);
+      if (isNativeRaccoon()) {
+        await nativeProfileProtect(id, newPassword);
+        await workspace.refresh();
+      } else {
+        useProfile.getState().applyRows([await profileProtect(id, newPassword)]);
+      }
       // Peek's copy of the fingerprint goes: a sealed profile shows none.
       forgetForm(id);
     },
@@ -40,7 +52,15 @@ export async function changePassword(p: ProfileMeta): Promise<boolean> {
     title: t("profileLock.changeTitle", { name: p.name }),
     message: t("profileLock.changeMessage"),
     confirmLabel: t("profileLock.changeConfirm"),
-    attempt: async ({ password, newPassword }) => { await profileChangePassword(await realId(p), password, newPassword); },
+    attempt: async ({ password, newPassword }) => {
+      const id = await realId(p);
+      if (isNativeRaccoon()) {
+        await nativeProfileChangePassword(id, password, newPassword);
+        await workspace.refresh();
+      } else {
+        await profileChangePassword(id, password, newPassword);
+      }
+    },
   });
   if (done) toast.ok(t("profileLock.changeDone", { name: p.name }));
   return !!done;
@@ -53,7 +73,15 @@ export async function removePassword(p: ProfileMeta): Promise<boolean> {
     title: t("profileLock.removeTitle", { name: p.name }),
     message: t("profileLock.removeMessage"),
     confirmLabel: t("profileLock.removeConfirm"),
-    attempt: async ({ password }) => { useProfile.getState().applyRows([await profileUnprotect(await realId(p), password)]); },
+    attempt: async ({ password }) => {
+      const id = await realId(p);
+      if (isNativeRaccoon()) {
+        await nativeProfileUnprotect(id, password);
+        await workspace.refresh();
+      } else {
+        useProfile.getState().applyRows([await profileUnprotect(id, password)]);
+      }
+    },
   });
   if (done) toast.ok(t("profileLock.removeDone", { name: p.name }));
   return !!done;

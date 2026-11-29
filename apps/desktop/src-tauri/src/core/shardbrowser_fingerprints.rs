@@ -17,6 +17,19 @@ use tauri::State;
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 static CUSTOM_WRITES: Mutex<()> = Mutex::new(());
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FingerprintLibrarySummary {
+    pub official_count: usize,
+    pub kernel_count: usize,
+    pub custom_count: usize,
+    pub total_count: usize,
+    pub phase: &'static str,
+    pub error: Option<String>,
+    pub etag: Option<String>,
+    pub checked_at: Option<u64>,
+}
+
 #[derive(Clone, Serialize)]
 pub struct FingerprintEntry {
     pub id: String,
@@ -105,6 +118,10 @@ fn custom_dir(service: &WindowService, connection_id: &str) -> BrowserResult<Pat
     Ok(dir)
 }
 
+fn official_dir(service: &WindowService) -> PathBuf {
+    service.shard.kernels.official_fingerprints_dir()
+}
+
 fn entry(id: String, payload: Value, builtin: bool) -> FingerprintEntry {
     let string = |path: &str| {
         payload
@@ -184,6 +201,9 @@ fn read_directory(
         if path.extension().and_then(|s| s.to_str()) != Some("json") || safe_id(id).is_err() {
             continue;
         }
+        if builtin && shardx::retired_template_successor(id).is_some() {
+            continue;
+        }
         let meta = item.metadata().map_err(|_| storage())?;
         if !item.file_type().map_err(|_| storage())?.is_file() || meta.len() > MAX_CONFIG_BYTES {
             continue;
@@ -205,20 +225,272 @@ pub(crate) fn list(
     connection_id: &str,
 ) -> BrowserResult<Vec<FingerprintEntry>> {
     connection(service, connection_id)?;
+    let installed = service.shard.kernels.installed().map_err(|_| storage())?;
+    list_with_installed(service, connection_id, &installed)
+}
+
+fn list_with_installed(
+    service: &WindowService,
+    connection_id: &str,
+    installed: &[crate::core::shardbrowser_kernels::ShardKernel],
+) -> BrowserResult<Vec<FingerprintEntry>> {
     let mut entries = BTreeMap::new();
+    read_directory(&official_dir(service), true, &mut entries)?;
     // Pinned runtimes only. Calling SDK list_profiles would install resources.
-    for installed in service.shard.kernels.installed().map_err(|_| storage())? {
-        let sdk = service
-            .shard
-            .kernels
-            .pinned(&installed.version)
-            .map_err(|_| storage())?;
-        read_directory(&sdk.runtime.fingerprints_dir(), true, &mut entries)?;
+    for kernel in installed {
+        read_kernel(service, &kernel.version, &mut entries)?;
     }
     read_directory(&custom_dir(service, connection_id)?, false, &mut entries)?;
+    Ok(sorted(entries))
+}
+
+fn read_kernel(
+    service: &WindowService,
+    version: &str,
+    entries: &mut BTreeMap<String, FingerprintEntry>,
+) -> BrowserResult<()> {
+    let sdk = service
+        .shard
+        .kernels
+        .pinned(version)
+        .map_err(|_| storage())?;
+    read_directory(&sdk.runtime.fingerprints_dir(), true, entries)
+}
+
+pub(crate) fn list_for_kernel(
+    service: &WindowService,
+    connection_id: &str,
+    version: &str,
+) -> BrowserResult<Vec<FingerprintEntry>> {
+    connection(service, connection_id)?;
+    let installed = service.shard.kernels.installed().map_err(|_| storage())?;
+    if !installed.iter().any(|item| item.version == version) {
+        return Err(BrowserError::new(
+            "unavailable",
+            "所选 ShardBrowser 内核尚未安装",
+        ));
+    }
+    let mut entries = BTreeMap::new();
+    read_directory(&official_dir(service), true, &mut entries)?;
+    read_kernel(service, version, &mut entries)?;
+    read_directory(&custom_dir(service, connection_id)?, false, &mut entries)?;
+    Ok(sorted(entries))
+}
+
+fn count_directory(dir: &Path, builtin: bool) -> BrowserResult<usize> {
+    let _ = builtin;
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(_) => return Err(storage()),
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(storage());
+    }
+    Ok(fs::read_dir(dir)
+        .map_err(|_| storage())?
+        .flatten()
+        .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .count())
+}
+
+pub(crate) fn summary(
+    service: &WindowService,
+    connection_id: &str,
+) -> BrowserResult<FingerprintLibrarySummary> {
+    connection(service, connection_id)?;
+    let official_count = count_directory(&official_dir(service), true)?;
+    let installed = service.shard.kernels.installed().map_err(|_| storage())?;
+    let kernel_count = if let Some(kernel) = installed.first() {
+        let mut entries = BTreeMap::new();
+        read_kernel(service, &kernel.version, &mut entries)?;
+        entries.len()
+    } else {
+        0
+    };
+    let custom_count = count_directory(&custom_dir(service, connection_id)?, false)?;
+    // The effective library is deduplicated by template id: official entries
+    // first, installed kernels second, then connection-scoped custom entries.
+    // Counting the directories separately would report duplicates as if they
+    // were additional devices.
+    let total_count = list_with_installed(service, connection_id, &installed)?.len();
+    let sync = service
+        .shard
+        .kernels
+        .fingerprint_status()
+        .map_err(|_| storage())?;
+    Ok(FingerprintLibrarySummary {
+        official_count,
+        kernel_count,
+        custom_count,
+        total_count,
+        phase: sync.phase,
+        error: sync.error,
+        etag: sync.etag,
+        checked_at: sync.checked_at,
+    })
+}
+
+fn platform_matches(value: &str, requested: &str) -> bool {
+    let requested = requested.trim().to_ascii_lowercase();
+    let value = value.to_ascii_lowercase();
+    match requested.as_str() {
+        "win" | "windows" => value.contains("windows"),
+        "osx" | "mac" | "macos" | "darwin" => {
+            value.contains("macos") || value.contains("mac os") || value.contains("osx")
+        }
+        "linux" => value.contains("linux"),
+        "phone" | "mobile" | "android" => {
+            value.contains("android") || value.contains("phone") || value.contains("mobile")
+        }
+        _ => false,
+    }
+}
+
+/// Return a fresh, unsaved fingerprint in the same shape as the official
+/// launcher. `preset` keeps the template source; `platform` narrows a random
+/// pick when no preset is given.
+pub(crate) fn generate(
+    service: &WindowService,
+    connection_id: &str,
+    platform: Option<&str>,
+    preset: Option<&str>,
+) -> BrowserResult<Value> {
+    generate_with_source(service, connection_id, platform, preset).map(|(_, config)| config)
+}
+
+fn pick_uniform<'a>(candidates: &[&'a FingerprintEntry]) -> Option<&'a FingerprintEntry> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    match candidates {
+        [] => None,
+        [only] => Some(*only),
+        many => {
+            let mut bytes = [0u8; 8];
+            let index = if SystemRandom::new().fill(&mut bytes).is_ok() {
+                (u64::from_le_bytes(bytes) % (many.len() as u64)) as usize
+            } else {
+                0
+            };
+            many.get(index).copied()
+        }
+    }
+}
+
+fn platform_source<'a>(
+    entries: &'a [FingerprintEntry],
+    platform: Option<&str>,
+) -> Option<&'a FingerprintEntry> {
+    let host = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    };
+    let wanted = platform.unwrap_or(host);
+    let mobile = matches!(
+        wanted.to_ascii_lowercase().as_str(),
+        "phone" | "mobile" | "android"
+    );
+    let tier_one: Vec<&FingerprintEntry> = entries
+        .iter()
+        .filter(|entry| platform_matches(&entry.platform, wanted))
+        .filter(|entry| {
+            let touch = entry
+                .payload
+                .pointer("/navigator/max_touch_points")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if mobile { touch > 0 } else { touch == 0 }
+        })
+        .collect();
+    if let Some(chosen) = pick_uniform(&tier_one) {
+        return Some(chosen);
+    }
+    let tier_two: Vec<&FingerprintEntry> = entries
+        .iter()
+        .filter(|entry| platform_matches(&entry.platform, wanted))
+        .collect();
+    if let Some(chosen) = pick_uniform(&tier_two) {
+        return Some(chosen);
+    }
+    // The official template fallback also uses the whole library when no
+    // entry matches the requested OS.
+    let tier_three: Vec<&FingerprintEntry> = entries.iter().collect();
+    pick_uniform(&tier_three)
+}
+
+fn select_source<'a>(
+    entries: &'a [FingerprintEntry],
+    platform: Option<&str>,
+    preset: Option<&str>,
+    allow_source_fallback: bool,
+) -> BrowserResult<&'a FingerprintEntry> {
+    if let Some(id) = preset {
+        let resolved = shardx::retired_template_successor(id).unwrap_or(id);
+        if let Some(entry) = entries
+            .iter()
+            .find(|entry| entry.id == id || entry.id == resolved)
+        {
+            return Ok(entry);
+        }
+        if !allow_source_fallback {
+            return Err(BrowserError::new("not_found", "指纹不存在"));
+        }
+    }
+    platform_source(entries, platform)
+        .ok_or_else(|| BrowserError::new("not_found", "指纹库中没有可用指纹"))
+}
+
+fn generate_selected(
+    service: &WindowService,
+    connection_id: &str,
+    platform: Option<&str>,
+    preset: Option<&str>,
+    allow_source_fallback: bool,
+) -> BrowserResult<(String, Value)> {
+    let entries = list(service, connection_id)?;
+    let selected = select_source(&entries, platform, preset, allow_source_fallback)?;
+    let source_id = selected.id.clone();
+    let mut config = selected.payload.clone();
+    if !config.is_object() {
+        return Err(invalid());
+    }
+    shardx::randomize_platform_version(&mut config);
+    shardx::randomize_hardware(&mut config, Some(&selected.id));
+    if let Some(object) = config.as_object_mut() {
+        object.remove("_meta");
+    }
+    Ok((source_id, config))
+}
+
+/// Generate a fingerprint and retain the library entry it came from. The
+/// source id is safe public metadata; the generated payload is the profile's
+/// frozen identity and is never shared between two creations.
+pub(crate) fn generate_with_source(
+    service: &WindowService,
+    connection_id: &str,
+    platform: Option<&str>,
+    preset: Option<&str>,
+) -> BrowserResult<(String, Value)> {
+    generate_selected(service, connection_id, platform, preset, false)
+}
+
+/// Template creation follows the official launcher: an unavailable library
+/// source falls back to the template OS, then to the whole library.
+pub(crate) fn generate_with_source_fallback(
+    service: &WindowService,
+    connection_id: &str,
+    platform: Option<&str>,
+    preset: Option<&str>,
+) -> BrowserResult<(String, Value)> {
+    generate_selected(service, connection_id, platform, preset, true)
+}
+
+fn sorted(entries: BTreeMap<String, FingerprintEntry>) -> Vec<FingerprintEntry> {
     let mut entries: Vec<_> = entries.into_values().collect();
     entries.sort_by(|a, b| a.label.cmp(&b.label).then_with(|| a.id.cmp(&b.id)));
-    Ok(entries)
+    entries
 }
 
 fn import(
@@ -313,6 +585,17 @@ pub async fn shardbrowser_fingerprint_list(
 }
 
 #[tauri::command]
+pub async fn shardbrowser_fingerprint_library(
+    state: State<'_, Arc<WindowService>>,
+    connection_id: String,
+) -> BrowserResult<FingerprintLibrarySummary> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || summary(&state, &connection_id))
+        .await
+        .map_err(interrupted)?
+}
+
+#[tauri::command]
 pub async fn shardbrowser_fingerprint_import(
     state: State<'_, Arc<WindowService>>,
     connection_id: String,
@@ -396,13 +679,15 @@ pub async fn shardbrowser_fingerprint_enrich_picks(
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
         safe_id(&preset_id)?;
+        let resolved = shardx::retired_template_successor(&preset_id).unwrap_or(&preset_id);
         let selected = list(&state, &connection_id)?
             .into_iter()
-            .find(|item| item.id == preset_id)
+            .find(|item| item.id == preset_id || item.id == resolved)
             .ok_or_else(|| BrowserError::new("not_found", "指纹不存在"))?;
+        let selected_id = selected.id.clone();
         let mut payload = selected.payload;
         shardx::randomize_platform_version(&mut payload);
-        shardx::randomize_hardware(&mut payload, Some(&preset_id));
+        shardx::randomize_hardware(&mut payload, Some(&selected_id));
         let nav = &payload["navigator"];
         let mut picks = serde_json::Map::new();
         for key in ["hardware_concurrency", "device_memory", "platform_version"] {
@@ -425,15 +710,20 @@ pub async fn shardbrowser_profile_config(
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
         let connection = connection(&state, &connection_id)?;
-        let record = state
+        let stored = state
             .store
             .get(&id)
             .map_err(|_| BrowserError::new("not_found", "Profile 不存在"))?;
-        if record.binding.connection_id != connection_id
-            || record.binding.provider_id != BrowserProviderId::ShardBrowser
+        if stored.binding.connection_id != connection_id
+            || stored.binding.provider_id != BrowserProviderId::ShardBrowser
         {
             return Err(BrowserError::new("scope_mismatch", "Profile 不属于此接入"));
         }
+        let record = if stored.protected {
+            state.require_unlocked(&id)?.record
+        } else {
+            stored
+        };
         state
             .shard
             .editable_profile(&connection, &record)
@@ -457,25 +747,116 @@ pub async fn shardbrowser_host_hardware(
 }
 
 #[tauri::command]
-pub fn shardbrowser_host_screen(
+pub async fn shardbrowser_host_screen(
     state: State<'_, Arc<WindowService>>,
     connection_id: String,
     window: tauri::WebviewWindow,
 ) -> BrowserResult<Option<(i64, i64, f64)>> {
-    connection(&state, &connection_id)?;
-    let monitor = window
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.current_monitor().ok().flatten());
-    Ok(monitor.and_then(|monitor| {
-        let scale = monitor.scale_factor();
-        if !scale.is_finite() || scale <= 0.0 {
-            return None;
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        connection(&state, &connection_id)?;
+        let monitor = window
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| window.current_monitor().ok().flatten());
+        Ok(monitor.and_then(|monitor| {
+            let scale = monitor.scale_factor();
+            if !scale.is_finite() || scale <= 0.0 {
+                return None;
+            }
+            let size = monitor.size();
+            let width = (f64::from(size.width) / scale).round() as i64;
+            let height = (f64::from(size.height) / scale).round() as i64;
+            (width > 0 && height > 0).then_some((width, height, scale))
+        }))
+    })
+    .await
+    .map_err(interrupted)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, platform: &str, touch_points: u64) -> FingerprintEntry {
+        FingerprintEntry {
+            id: id.into(),
+            label: id.into(),
+            platform: platform.into(),
+            chrome: String::new(),
+            gpu: String::new(),
+            tag_color: String::new(),
+            builtin: true,
+            payload: json!({
+                "navigator": {
+                    "max_touch_points": touch_points
+                }
+            }),
         }
-        let size = monitor.size();
-        let width = (f64::from(size.width) / scale).round() as i64;
-        let height = (f64::from(size.height) / scale).round() as i64;
-        (width > 0 && height > 0).then_some((width, height, scale))
-    }))
+    }
+
+    #[test]
+    fn explicit_source_is_strict_unless_template_fallback_is_enabled() {
+        let entries = vec![entry("mac-a", "macOS", 0), entry("win-a", "Windows", 0)];
+        let error = match select_source(&entries, None, Some("missing"), false) {
+            Ok(_) => panic!("a missing explicit source must fail"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "not_found");
+        assert_eq!(
+            select_source(&entries, Some("windows"), Some("missing"), true)
+                .unwrap()
+                .id,
+            "win-a"
+        );
+        assert_eq!(
+            select_source(&entries, None, Some("mac-a"), false)
+                .unwrap()
+                .id,
+            "mac-a"
+        );
+    }
+
+    #[test]
+    fn template_fallback_uses_the_whole_library_after_os_matching() {
+        let entries = vec![entry("win-a", "Windows", 0)];
+        assert_eq!(
+            select_source(&entries, Some("android"), Some("missing"), true)
+                .unwrap()
+                .id,
+            "win-a"
+        );
+    }
+
+    #[test]
+    fn platform_source_samples_across_matching_tier_candidates() {
+        let entries = vec![
+            entry("mac-a", "macOS", 0),
+            entry("mac-b", "macOS", 0),
+            entry("mac-c", "macOS", 0),
+            entry("mac-touch", "macOS", 5),
+            entry("win-a", "Windows", 0),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..64 {
+            let picked = platform_source(&entries, Some("macos")).unwrap();
+            assert!(matches!(picked.id.as_str(), "mac-a" | "mac-b" | "mac-c"));
+            seen.insert(picked.id.clone());
+        }
+        assert!(
+            seen.len() > 1,
+            "expected uniform sampling across multiple candidates"
+        );
+
+        let touch_only = vec![
+            entry("mac-touch-1", "macOS", 5),
+            entry("mac-touch-2", "macOS", 5),
+        ];
+        let picked_tier_two = platform_source(&touch_only, Some("macos")).unwrap();
+        assert!(matches!(
+            picked_tier_two.id.as_str(),
+            "mac-touch-1" | "mac-touch-2"
+        ));
+    }
 }

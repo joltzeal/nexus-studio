@@ -21,12 +21,14 @@ export function MailboxForm({
   const [password, setPassword] = useState('')
   const [refreshToken, setRefreshToken] = useState('')
   const [note, setNote] = useState('')
+  const [group, setGroup] = useState('')
   const [enabled, setEnabled] = useState(true)
   useEffect(() => {
     setTransport(mailbox?.transport ?? 'graph')
     setEmail(mailbox?.email ?? '')
     setClientId(mailbox?.clientId ?? '')
     setNote(mailbox?.note ?? '')
+    setGroup(mailbox?.group ?? '')
     setEnabled(mailbox?.enabled ?? true)
     setPassword('')
     setRefreshToken('')
@@ -40,6 +42,7 @@ export function MailboxForm({
     ...(password ? { password } : {}),
     ...(refreshToken ? { refreshToken } : {}),
     note: note.trim(),
+    group: group.trim(),
     enabled,
   }
   const valid =
@@ -53,7 +56,7 @@ export function MailboxForm({
       subtitle="密码仅作资料保存，不会用于密码登录；Refresh token 和 Client ID 保存在邮箱插件私有目录。"
       size="md"
       dirty={
-        Boolean(email || clientId || password || refreshToken || note) &&
+        Boolean(email || clientId || password || refreshToken || note || group) &&
         JSON.stringify(input) !== JSON.stringify(mailbox)
       }
       isLoading={busy}
@@ -120,6 +123,14 @@ export function MailboxForm({
           label="备注"
           value={note}
           onChange={(event) => setNote(event.target.value)}
+        />
+        <Input
+          inputSize="xsmall"
+          label="分组"
+          maxLength={64}
+          value={group}
+          onChange={(event) => setGroup(event.target.value)}
+          hint="留空为未分组；输入新名称即可创建分组"
         />
         <Select
           label="邮箱状态"

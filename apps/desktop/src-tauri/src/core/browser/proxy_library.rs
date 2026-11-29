@@ -7,15 +7,14 @@ use crate::core::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::{
     io::Read,
-    net::IpAddr,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tauri::State;
+use tokio::runtime::Builder;
 use uuid::Uuid;
 
 const MAX_ENTRIES: usize = 10_000;
@@ -71,6 +70,16 @@ pub struct ProxyTestSnapshot {
     pub udp_error: Option<String>,
     pub geo_error: Option<String>,
     pub provider: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeIpResult {
+    pub before: String,
+    pub ip: String,
+    pub country: String,
+    pub city: String,
+    pub changed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -211,6 +220,19 @@ impl ProxyLibrary {
         tx.commit().map_err(storage)?;
         Ok(entry)
     }
+    /// Official proxy adds reuse an identical stored endpoint. The id itself is
+    /// not part of the identity, so callers may submit an empty draft id.
+    pub fn save_dedup(&self, entry: ProxyEntry) -> BrowserResult<ProxyEntry> {
+        let candidate = entry.normalize()?;
+        if let Some(existing) = self
+            .list()?
+            .into_iter()
+            .find(|stored| stored.same_endpoint(&candidate))
+        {
+            return Ok(existing);
+        }
+        self.save(candidate)
+    }
     pub(crate) fn save_inline(
         &self,
         connection_url: &str,
@@ -303,6 +325,7 @@ impl ProxyLibrary {
             .map_err(storage)?;
         let referenced: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM profile_records WHERE json_extract(record_json,'$.proxy_id')=?1)
+             OR EXISTS(SELECT 1 FROM profile_secret_refs WHERE kind='proxy' AND ref_id=?1)
              OR EXISTS(SELECT 1 FROM browser_operations WHERE phase NOT IN('committed','failed','cancelled')
                AND (json_extract(record_json,'$.payload.record.proxy_id')=?1 OR json_extract(record_json,'$.payload.previous.proxy_id')=?1))",
             [id], |row| row.get(0),
@@ -349,9 +372,56 @@ impl ProxyLibrary {
             .map(|row| serde_json::from_str(&row.map_err(storage)?).map_err(storage))
             .collect()
     }
-    pub fn full_test(&self, entry: ProxyEntry) -> BrowserResult<ProxyTestSnapshot> {
-        let entry = entry.normalize()?;
-        let mut snapshot = probe(&entry)?;
+    pub fn rotation_ids(&self) -> BrowserResult<Vec<String>> {
+        let db = self.db()?;
+        let mut query = db
+            .prepare("SELECT proxy_id FROM browser_proxy_rotation ORDER BY proxy_id")
+            .map_err(storage)?;
+        query
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(storage)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage)
+    }
+    pub fn rotation_get(&self, id: &str) -> BrowserResult<Option<String>> {
+        self.db()?
+            .query_row(
+                "SELECT url FROM browser_proxy_rotation WHERE proxy_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)
+    }
+    pub fn rotation_set(&self, id: &str, url: Option<&str>) -> BrowserResult<()> {
+        let db = self.db()?;
+        read_entry(&db, id)?.ok_or_else(missing)?;
+        match rotation_url(url)? {
+            Some(url) => db
+                .execute(
+                    "INSERT INTO browser_proxy_rotation(proxy_id,url) VALUES(?1,?2)
+                     ON CONFLICT(proxy_id) DO UPDATE SET url=excluded.url",
+                    params![id, url],
+                )
+                .map_err(storage)?,
+            None => db
+                .execute("DELETE FROM browser_proxy_rotation WHERE proxy_id=?1", [id])
+                .map_err(storage)?,
+        };
+        Ok(())
+    }
+    fn probe_targets(&self) -> (Option<String>, Option<String>) {
+        crate::core::workbench_settings::load_from_path(&self.path)
+            .ok()
+            .map(|s| (s.geo_custom_url, s.stun_server))
+            .unwrap_or((None, None))
+    }
+    fn persist_snapshot(
+        &self,
+        entry: &ProxyEntry,
+        mut snapshot: ProxyTestSnapshot,
+        carry_udp: bool,
+    ) -> BrowserResult<ProxyTestSnapshot> {
         if entry.id.is_empty() {
             return Ok(snapshot);
         }
@@ -359,15 +429,34 @@ impl ProxyLibrary {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
-        // Draft tests and tests racing an edit must never replace the saved endpoint's history.
         if let Some(mut saved) = read_entry(&tx, &entry.id)?
-            && saved.same_endpoint(&entry)
+            && saved.same_endpoint(entry)
         {
-            let first: Option<String> = tx.query_row(
+            if carry_udp && entry.kind == ProxyKind::Socks5 {
+                let prev: Option<String> = tx
+                    .query_row(
+                        "SELECT record_json FROM browser_proxy_tests WHERE proxy_id=?1 ORDER BY sequence DESC LIMIT 1",
+                        [&entry.id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(storage)?;
+                if let Some(prev) =
+                    prev.and_then(|raw| serde_json::from_str::<ProxyTestSnapshot>(&raw).ok())
+                {
+                    snapshot.udp_ms = prev.udp_ms;
+                    snapshot.udp_error = prev.udp_error;
+                }
+            }
+            let first: Option<String> = tx
+                .query_row(
                     "SELECT json_extract(record_json,'$.first_seen') FROM browser_proxy_tests
                      WHERE proxy_id=?1 AND json_extract(record_json,'$.ip')=?2 ORDER BY sequence LIMIT 1",
-                    params![entry.id,snapshot.ip], |row| row.get(0),
-                ).optional().map_err(storage)?;
+                    params![entry.id, snapshot.ip],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(storage)?;
             if !snapshot.ip.is_empty()
                 && let Some(first) = first
             {
@@ -378,7 +467,11 @@ impl ProxyLibrary {
                 params![entry.id, serde_json::to_string(&snapshot).map_err(storage)?],
             )
             .map_err(storage)?;
-            tx.execute("DELETE FROM browser_proxy_tests WHERE proxy_id=?1 AND sequence NOT IN(SELECT sequence FROM browser_proxy_tests WHERE proxy_id=?1 ORDER BY sequence DESC LIMIT 20)", [&entry.id]).map_err(storage)?;
+            tx.execute(
+                "DELETE FROM browser_proxy_tests WHERE proxy_id=?1 AND sequence NOT IN(SELECT sequence FROM browser_proxy_tests WHERE proxy_id=?1 ORDER BY sequence DESC LIMIT 20)",
+                [&entry.id],
+            )
+            .map_err(storage)?;
             if !snapshot.country_code.is_empty()
                 && (saved.country.is_empty() || saved.country == "—")
             {
@@ -389,7 +482,146 @@ impl ProxyLibrary {
         tx.commit().map_err(storage)?;
         Ok(snapshot)
     }
+    /// Run the provider's Change IP link and report the exit actually observed.
+    /// A provider refusal is reported once; rotation links are rate-limited.
+    pub fn change_ip(&self, id: &str) -> BrowserResult<ChangeIpResult> {
+        let entry = self.get(id)?;
+        let url = self
+            .rotation_get(id)?
+            .ok_or_else(|| invalid("绑定代理尚未配置换 IP 链接"))?;
+        let (geo_url, _) = self.probe_targets();
+        // A cached result may be old, and a first ever change has none. Read
+        // the exit before the provider rotates so "success" always means the
+        // proxy's address actually moved, never merely that it could be read.
+        let before = exit_ip(&entry, geo_url.as_deref())
+            .map_err(|_| BrowserError::new("change_ip_failed", "换 IP 前无法读取代理出口 IP"))?;
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|_| invalid("无法初始化换 IP 请求"))?;
+        let response = client
+            .get(&url)
+            .send()
+            .map_err(|_| BrowserError::new("change_ip_failed", "换 IP 链接无响应或超时"))?;
+        let status = response.status();
+        let mut bytes = Vec::new();
+        response
+            .take(MAX_BODY + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| BrowserError::new("change_ip_failed", "无法读取换 IP 响应"))?;
+        if bytes.len() as u64 > MAX_BODY {
+            return Err(BrowserError::new("change_ip_failed", "换 IP 响应过大"));
+        }
+        let said = String::from_utf8_lossy(&bytes);
+        if !status.is_success() {
+            let detail: String = said.trim().chars().take(200).collect();
+            return Err(BrowserError::new(
+                "change_ip_failed",
+                if detail.is_empty() {
+                    format!("换 IP 服务拒绝请求（{status}）")
+                } else {
+                    format!("换 IP 服务拒绝请求（{status}）：{detail}")
+                },
+            ));
+        }
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let mut after = None;
+        let mut after_elapsed = Duration::from_millis(1);
+        while Instant::now() < deadline {
+            let pause = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_secs(3));
+            std::thread::sleep(pause);
+            let started = Instant::now();
+            let Ok(after_geo) = exit_geo(&entry, geo_url.as_deref()) else {
+                continue;
+            };
+            after_elapsed = started.elapsed();
+            let changed = before != after_geo.ip;
+            after = Some(after_geo);
+            if changed {
+                break;
+            }
+        }
+        let after = after.ok_or_else(|| {
+            BrowserError::new(
+                "change_ip_failed",
+                "换 IP 请求已接受，但无法读取代理出口 IP",
+            )
+        })?;
+        let stamp = format!("@{}", now_seconds());
+        let _ = self.persist_snapshot(
+            &entry,
+            ProxyTestSnapshot {
+                first_seen: stamp.clone(),
+                last_seen: stamp,
+                ip: after.ip.clone(),
+                country_code: after.country_code.clone(),
+                country: after.country.clone(),
+                region: after.region.clone(),
+                city: after.city.clone(),
+                isp: after.isp.clone(),
+                timezone: after.timezone.clone(),
+                latitude: after.latitude,
+                longitude: after.longitude,
+                tcp_ms: Some(after_elapsed.as_millis().max(1) as u64),
+                udp_ms: None,
+                udp_error: if entry.kind == ProxyKind::Socks5 {
+                    None
+                } else {
+                    Some("UDP 检测仅适用于 SOCKS5 代理".into())
+                },
+                geo_error: None,
+                provider: after.provider.clone(),
+            },
+            true,
+        );
+        Ok(ChangeIpResult {
+            before: before.clone(),
+            changed: before != after.ip,
+            ip: after.ip,
+            country: after.country_code,
+            city: after.city,
+        })
+    }
+    pub fn full_test(&self, entry: ProxyEntry) -> BrowserResult<ProxyTestSnapshot> {
+        let entry = entry.normalize()?;
+        let (geo_url, stun_server) = self.probe_targets();
+        let snapshot = probe_with(&entry, geo_url.as_deref(), stun_server.as_deref())?;
+        self.persist_snapshot(&entry, snapshot, false)
+    }
 }
+
+/// The provider's rotation endpoint lives beside the proxy, never inside its
+/// record: it may carry a secret and must not be copied by a proxy export.
+fn rotation_url(raw: Option<&str>) -> BrowserResult<Option<String>> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if raw.len() > 2048 || raw.chars().any(char::is_control) {
+        return Err(invalid("换 IP 链接格式无效"));
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| invalid("换 IP 链接格式无效"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(invalid("换 IP 链接必须使用 http:// 或 https://"));
+    }
+    Ok(Some(parsed.to_string()))
+}
+
+/// One proxied exit-IP read, for the browser's Change IP action.
+pub(crate) fn probe_exit_ip(entry: &ProxyEntry) -> BrowserResult<String> {
+    let snapshot = probe(entry)?;
+    if snapshot.ip.is_empty() {
+        return Err(BrowserError::new(
+            "proxy_test_failed",
+            "代理出口 IP 无法读取",
+        ));
+    }
+    Ok(snapshot.ip)
+}
+
 fn decode(text: &str) -> BrowserResult<ProxyEntry> {
     let entry: ProxyEntry = serde_json::from_str(text).map_err(storage)?;
     entry.normalize().map_err(storage)
@@ -497,46 +729,87 @@ fn parse_line(line: &str, default_kind: &ProxyKind) -> BrowserResult<ProxyEntry>
     .normalize()
 }
 
-fn read_json(client: &reqwest::blocking::Client, endpoint: &str) -> BrowserResult<Value> {
-    let response = client
-        .get(endpoint)
-        .send()
-        .map_err(|_| BrowserError::new("proxy_test_failed", "代理请求失败或超时"))?;
-    if !response.status().is_success() {
-        return Err(BrowserError::new(
-            "proxy_test_failed",
-            "代理检测服务返回错误状态",
-        ));
-    }
-    let mut bytes = Vec::new();
-    response
-        .take(MAX_BODY + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| BrowserError::new("proxy_test_failed", "无法读取代理检测结果"))?;
-    if bytes.len() as u64 > MAX_BODY {
-        return Err(BrowserError::new("proxy_test_failed", "代理检测响应过大"));
-    }
-    serde_json::from_slice(&bytes)
-        .map_err(|_| BrowserError::new("proxy_test_failed", "代理检测响应格式无效"))
+fn exit_ip(entry: &ProxyEntry, geo_url: Option<&str>) -> BrowserResult<String> {
+    Ok(exit_geo(entry, geo_url)?.ip)
 }
-fn probe(entry: &ProxyEntry) -> BrowserResult<ProxyTestSnapshot> {
+
+fn geo_failure(error: impl std::fmt::Display) -> BrowserError {
+    BrowserError::new("proxy_geo_failed", format!("代理出口检测失败：{error}"))
+}
+
+fn parsed_proxy(entry: &ProxyEntry) -> BrowserResult<shardx::ParsedProxy> {
     let raw = entry.connection_url()?;
-    // Remote DNS for SOCKS keeps detection traffic inside the selected proxy.
-    let raw = if entry.kind == ProxyKind::Socks5 {
-        raw.replacen("socks5://", "socks5h://", 1)
-    } else {
-        raw
-    };
-    let proxy = reqwest::Proxy::all(&raw).map_err(|_| invalid("代理配置无效"))?;
-    let client = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .proxy(proxy)
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
+    shardx::parse_proxy(&raw).map_err(|_| invalid("代理配置无效"))
+}
+
+fn geo_for_entry(entry: &ProxyEntry, geo_url: Option<&str>) -> BrowserResult<shardx::GeoInfo> {
+    let parsed = parsed_proxy(entry)?;
+    let runtime = Builder::new_current_thread()
+        .enable_all()
         .build()
-        .map_err(|_| invalid("无法初始化代理检测"))?;
+        .map_err(|_| BrowserError::new("proxy_test_failed", "无法初始化代理检测"))?;
+    runtime
+        .block_on(shardx::geo_check_via(Some(&parsed), geo_url.unwrap_or("")))
+        .map_err(geo_failure)
+}
+
+fn exit_geo(entry: &ProxyEntry, geo_url: Option<&str>) -> BrowserResult<shardx::GeoInfo> {
+    geo_for_entry(entry, geo_url)
+}
+
+fn probe(entry: &ProxyEntry) -> BrowserResult<ProxyTestSnapshot> {
+    probe_with(entry, None, None)
+}
+
+fn probe_with(
+    entry: &ProxyEntry,
+    geo_url: Option<&str>,
+    stun_server: Option<&str>,
+) -> BrowserResult<ProxyTestSnapshot> {
+    let parsed = parsed_proxy(entry)?;
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| BrowserError::new("proxy_test_failed", "无法初始化代理检测"))?;
     let stamp = format!("@{}", now_seconds());
+    let (geo, udp) = runtime.block_on(async {
+        let geo = async {
+            let started = Instant::now();
+            let result = shardx::geo_check_via(Some(&parsed), geo_url.unwrap_or("")).await;
+            (result, started.elapsed())
+        };
+        let udp = async {
+            if entry.kind != ProxyKind::Socks5 {
+                return (None, Some("UDP 检测仅适用于 SOCKS5 代理".into()));
+            }
+            match tokio::time::timeout(
+                Duration::from_secs(15),
+                shardx::probe_udp_with_stun(&parsed, 6_000, stun_server),
+            )
+            .await
+            {
+                Ok(Ok(ms)) => (Some(u64::try_from(ms).unwrap_or(u64::MAX)), None),
+                Ok(Err(error)) => {
+                    let text = error.to_string();
+                    let message = if text.contains("UDP reply timeout") {
+                        "SOCKS5 代理未转发 UDP，QUIC 将关闭"
+                    } else if text.contains("UDP_ASSOCIATE refused") {
+                        "SOCKS5 代理拒绝 UDP ASSOCIATE，QUIC 将关闭"
+                    } else if text.contains("auth failed") {
+                        "SOCKS5 代理认证失败，无法检测 UDP"
+                    } else if text.contains("STUN") {
+                        "无法连接 STUN 服务，UDP 检测未完成"
+                    } else {
+                        "SOCKS5 UDP 检测失败，QUIC 将关闭"
+                    };
+                    (None, Some(message.into()))
+                }
+                Err(_) => (None, Some("SOCKS5 UDP 检测超时，QUIC 将关闭".into())),
+            }
+        };
+        tokio::join!(geo, udp)
+    });
+
     let mut snapshot = ProxyTestSnapshot {
         first_seen: stamp.clone(),
         last_seen: stamp,
@@ -550,42 +823,28 @@ fn probe(entry: &ProxyEntry) -> BrowserResult<ProxyTestSnapshot> {
         latitude: 0.0,
         longitude: 0.0,
         tcp_ms: None,
-        udp_ms: None,
-        udp_error: Some("UDP 未检测（当前仅检测经代理的 HTTPS 连接）".into()),
+        udp_ms: udp.0,
+        udp_error: udp.1,
         geo_error: None,
-        provider: "ipify / ipwho.is".into(),
+        provider: "ip-api.com / ipapi.co / ipwho.is".into(),
     };
-    let started = Instant::now();
-    let result = (|| -> BrowserResult<()> {
-        let ip_data = read_json(&client, "https://api.ipify.org?format=json")?;
-        let ip: IpAddr = ip_data["ip"]
-            .as_str()
-            .and_then(|ip| ip.parse().ok())
-            .ok_or_else(|| BrowserError::new("proxy_test_failed", "出口 IP 响应无效"))?;
-        snapshot.ip = ip.to_string();
-        snapshot.tcp_ms = Some(started.elapsed().as_millis().max(1) as u64);
-        let geo = read_json(&client, &format!("https://ipwho.is/{ip}"))?;
-        if geo["success"].as_bool() != Some(true)
-            || geo["ip"].as_str().and_then(|ip| ip.parse::<IpAddr>().ok()) != Some(ip)
-        {
-            return Err(BrowserError::new(
-                "proxy_geo_failed",
-                "出口 IP 地理位置查询失败",
-            ));
+    match geo {
+        (Ok(info), elapsed) => {
+            snapshot.ip = info.ip;
+            snapshot.country_code = info.country_code;
+            snapshot.country = info.country;
+            snapshot.region = info.region;
+            snapshot.city = info.city;
+            snapshot.isp = info.isp;
+            snapshot.timezone = info.timezone;
+            snapshot.latitude = info.latitude;
+            snapshot.longitude = info.longitude;
+            snapshot.provider = info.provider;
+            snapshot.tcp_ms = Some(elapsed.as_millis().max(1) as u64);
         }
-        let text = |key: &str| geo[key].as_str().unwrap_or("").to_string();
-        snapshot.country_code = text("country_code");
-        snapshot.country = text("country");
-        snapshot.region = text("region");
-        snapshot.city = text("city");
-        snapshot.isp = geo["connection"]["isp"].as_str().unwrap_or("").into();
-        snapshot.timezone = geo["timezone"]["id"].as_str().unwrap_or("").into();
-        snapshot.latitude = geo["latitude"].as_f64().unwrap_or(0.0);
-        snapshot.longitude = geo["longitude"].as_f64().unwrap_or(0.0);
-        Ok(())
-    })();
-    if let Err(error) = result {
-        snapshot.geo_error = Some(error.message);
+        (Err(error), _) => {
+            snapshot.geo_error = Some(format!("代理出口检测失败：{error}"));
+        }
     }
     snapshot.last_seen = format!("@{}", now_seconds());
     Ok(snapshot)
@@ -630,6 +889,41 @@ pub async fn browser_proxy_usage(
 ) -> BrowserResult<Vec<ProxyUsage>> {
     let lib = library(&state);
     run(move || lib.usage()).await
+}
+#[tauri::command]
+pub async fn browser_proxy_rotation_ids(
+    state: State<'_, Arc<WindowService>>,
+) -> BrowserResult<Vec<String>> {
+    let lib = library(&state);
+    run(move || lib.rotation_ids()).await
+}
+#[tauri::command]
+pub async fn browser_proxy_rotation_get(
+    state: State<'_, Arc<WindowService>>,
+    id: String,
+) -> BrowserResult<Option<String>> {
+    let lib = library(&state);
+    run(move || lib.rotation_get(&id)).await
+}
+#[tauri::command]
+pub async fn browser_proxy_rotation_set(
+    state: State<'_, Arc<WindowService>>,
+    id: String,
+    url: Option<String>,
+) -> BrowserResult<()> {
+    let lib = library(&state);
+    run(move || lib.rotation_set(&id, url.as_deref())).await
+}
+#[tauri::command]
+pub async fn browser_proxy_change_ip(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<WindowService>>,
+    id: String,
+) -> BrowserResult<ChangeIpResult> {
+    let lib = library(&state);
+    let result = run(move || lib.change_ip(&id)).await?;
+    let _ = tauri::Emitter::emit(&app, "store-changed", "proxies");
+    Ok(result)
 }
 #[tauri::command]
 pub async fn browser_proxy_bulk_parse(

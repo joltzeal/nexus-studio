@@ -36,11 +36,10 @@ import {
   deleteAgentWorkspace,
   getAgentWorkspace,
   listAgentTargets,
-  listAgentWorkspaces,
   readPickedProducts,
   saveAgentWorkspace,
 } from './api'
-import { AgentPagination } from './agent-pagination'
+import { fetchAllAgentWorkspaces } from './fetch-all'
 import type { AgentDraft } from './assignment'
 import { useAgentQuery } from './use-query'
 import { useAgentConnection, useAgentRequestScope } from './scope'
@@ -67,8 +66,6 @@ export function WorkspaceLibrary({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
   const [attempt, setAttempt] = useState(0)
   const [loadId, setLoadId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<{
@@ -82,8 +79,8 @@ export function WorkspaceLibrary({
     return () => onLockChange(false)
   }, [busy, pending, onLockChange])
   const list = useAgentQuery(
-    JSON.stringify([open, kind, page, pageSize, attempt]),
-    async () => (open ? listAgentWorkspaces(kind, page, pageSize) : null),
+    JSON.stringify([connectionId, open, kind, attempt]),
+    async () => (open ? fetchAllAgentWorkspaces(kind, connectionId) : null),
   )
 
   function confirmed(entry: AgentWorkspaceEntry) {
@@ -92,7 +89,7 @@ export function WorkspaceLibrary({
     setPending(null)
     setError(null)
     setNotice(
-      `${entry.kind === 'draft' ? '草稿' : '模板'}已保存 · 修订 ${entry.revision}`,
+      `${entry.kind === 'draft' ? '草稿' : '模板'}已保存 — 修订 ${entry.revision}`,
     )
     setAttempt((value) => value + 1)
   }
@@ -108,7 +105,7 @@ export function WorkspaceLibrary({
               kind,
               name: name.trim(),
               expectedRevision: update && active ? active.revision : 0,
-              data: planFromDraft(draft),
+              data: planFromDraft(draft, connectionId),
             }
       if (!input.name) throw new Error('请填写草稿或模板名称。')
     } catch (cause) {
@@ -121,7 +118,7 @@ export function WorkspaceLibrary({
     setError(null)
     setNotice(null)
     try {
-      const entry = await saveAgentWorkspace(input)
+      const entry = await saveAgentWorkspace(input, connectionId)
       if (current()) confirmed(entry)
     } catch (cause) {
       if (current())
@@ -137,7 +134,7 @@ export function WorkspaceLibrary({
     const current = scope.begin()
     setBusy(true)
     try {
-      const entry = await getAgentWorkspace(pending.id)
+      const entry = await getAgentWorkspace(pending.id, connectionId)
       if (!current()) return
       const outcome = workspaceSaveOutcome(pending, entry)
       if (outcome === 'saved') confirmed(entry)
@@ -162,7 +159,12 @@ export function WorkspaceLibrary({
     setBusy(true)
     setError(null)
     try {
-      const entry = await getAgentWorkspace(loadId)
+      const entry = await getAgentWorkspace(loadId, connectionId)
+      if (
+        (entry.connectionId && entry.connectionId !== connectionId) ||
+        (entry.data.connectionId && entry.data.connectionId !== connectionId)
+      )
+        throw new Error('此草稿或模板属于其他 Workspace，请切换到对应 Workspace 后载入。')
       const [products, targets] = await Promise.all([
         readPickedProducts(entry.data.productIds),
         listAgentTargets(connectionId),
@@ -192,7 +194,7 @@ export function WorkspaceLibrary({
     const current = scope.begin()
     setBusy(true)
     try {
-      await deleteAgentWorkspace(deleting.id, deleting.revision)
+      await deleteAgentWorkspace(deleting.id, deleting.revision, connectionId)
       if (!current()) return
       if (active?.id === deleting.id) setActive(null)
       setDeleting(null)
@@ -217,7 +219,7 @@ export function WorkspaceLibrary({
         </Button>
         {active ? (
           <span className="text-text-sub-600">
-            已载入 {active.name} · 修订 {active.revision}
+            已载入 {active.name} — 修订 {active.revision}
           </span>
         ) : null}
         {notice ? (
@@ -254,7 +256,6 @@ export function WorkspaceLibrary({
                 onValueChange={(value) => {
                   if (value === 'draft' || value === 'template') {
                     setKind(value)
-                    setPage(1)
                   }
                 }}
               />
@@ -297,6 +298,11 @@ export function WorkspaceLibrary({
             >
               刷新列表
             </Button>
+            {list.data ? (
+              <span className="ml-auto text-text-sub-600 tabular-nums">
+                共 {list.data.items.length} 条记录
+              </span>
+            ) : null}
           </div>
           {error || list.error ? (
             <Alert variant="destructive">
@@ -337,7 +343,7 @@ export function WorkspaceLibrary({
                   <TableRow key={entry.id}>
                     <TableCell>{entry.name}</TableCell>
                     <TableCell>
-                      {entry.revision} · {new Date(entry.updatedAt).toLocaleString()}
+                      {entry.revision} — {new Date(entry.updatedAt).toLocaleString()}
                     </TableCell>
                     <TableCell>
                       <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
@@ -369,20 +375,6 @@ export function WorkspaceLibrary({
               <p className="text-help text-text-sub-600">暂无保存记录。</p>
             ) : null}
           </div>
-          {list.data ? (
-            <AgentPagination
-              label="保存记录"
-              total={list.data.total}
-              page={list.data.page}
-              pageSize={pageSize}
-              busy={busy || !!pending}
-              onPage={setPage}
-              onPageSize={(size) => {
-                setPageSize(size)
-                setPage(1)
-              }}
-            />
-          ) : null}
         </DialogContent>
       </Dialog>
       <AlertDialog

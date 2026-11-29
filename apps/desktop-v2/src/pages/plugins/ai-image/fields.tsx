@@ -64,6 +64,37 @@ export function Section({ title, children }: { title: string; children: ReactNod
   )
 }
 
+export function FormSection({
+  title,
+  description,
+  actions,
+  children,
+  className = '',
+}: {
+  title: string
+  description?: ReactNode
+  actions?: ReactNode
+  children: ReactNode
+  className?: string
+}) {
+  return (
+    <section
+      className={`flex min-w-0 flex-col gap-3 rounded-control border border-stroke-soft-200 p-4 ${className}`}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <h3 className="m-0 text-panel-title text-text-strong-950">{title}</h3>
+          {description && (
+            <p className="m-0 text-help text-text-sub-600">{description}</p>
+          )}
+        </div>
+        {actions}
+      </div>
+      {children}
+    </section>
+  )
+}
+
 export function FullText({
   label,
   text,

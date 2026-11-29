@@ -178,8 +178,9 @@ Do Not Track 和最大化合入初始表单，由原有 `show` 同时建立 `dra
 内部自动化已接入 HTTP API/MCP 设置及 ShardBrowser 原生助手入口，具体范围与
 实际证据见[浏览器接入](05-browser-integration.md)和[质量记录](09-quality-and-testing.md)。
 云同步和团队服务继续显示各自未接入说明。
-开机自启动、扩展自动检查、Profile 密码、通用附加启动参数、数据目录迁移、
-删除全部数据、遥测和正式更新安装仍缺少对应 0.2 完整闭环，当前设置页不开放写入控件。
+ShardBrowser 专属的扩展库、Profile 模板、附加启动参数与允许清单、可选 Profile 密码密封
+（`profile_vault`）以及数据目录迁移（`data_root`）已在源码接入并按 Provider 边界收敛；
+开机自启动、删除全部数据和遥测仍未开放写入控件。
 
 此范围的轻量检查为定向 ESLint、无产物 TypeScript 和 Rustfmt。
 未执行应用构建、打包、Rust 编译/测试、浏览器启停或真实下载，平台窗口行为、

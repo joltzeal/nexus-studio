@@ -54,6 +54,24 @@ test("run retries reuse the same operation ID after an unknown transport result"
   assert.deepEqual(ids, ["operation-0", "operation-0", "operation-2"]);
 });
 
+test("definitive structured run rejections release the operation ID for the next run", async () => {
+  const ids: unknown[] = [];
+  let attempt = 0;
+  const client = new NativeAutomationClient({
+    async call(_command, args) {
+      ids.push(args?.operationId);
+      if (attempt++ === 0) {
+        throw Object.assign(new Error("direct launch requires confirmation"), { code: "invalid_request" });
+      }
+      return null;
+    },
+  }, () => `operation-${attempt}`);
+  client.select("a");
+  await assert.rejects(client.request("run", { projectId: "project-a" }), /confirmation/);
+  await client.request("run", { projectId: "project-a" });
+  assert.deepEqual(ids, ["operation-0", "operation-1"]);
+});
+
 test("cleanup remains bound to its captured connection after selection changes", async () => {
   const calls: unknown[] = [];
   const client = new NativeAutomationClient({ async call(command, args) { calls.push([command, args]); return null; } });

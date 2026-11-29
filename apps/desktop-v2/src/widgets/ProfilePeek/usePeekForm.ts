@@ -29,7 +29,11 @@ export function usePeekForm(given: string | null) {
     (s) => !!given && isProtected(s.profiles.find((p) => p.id === given)),
   )
   const provider = workspace.profiles.find((row) => row.id === given)?.providerId
-  const settingsOnly = provider === 'cloakbrowser' || provider === 'bitbrowser'
+  // Fingerprint forms belong to ShardBrowser. Other native Providers only
+  // show the fields their list row/settings already carry.
+  const settingsOnly = isNativeRaccoon()
+    ? provider !== 'shardbrowser'
+    : provider === 'cloakbrowser' || provider === 'bitbrowser'
   const id = locked || settingsOnly ? null : given
   // Keyed by the profile asked for: a read that lands after Peek moved on
   // never shows on the next one.

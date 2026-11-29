@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, EmptyState, Modal } from '@proxyshard/shardx-ui-kit'
 import type {
-  ProductPublicationPage,
+  ProductPublication,
   ProductSummary,
 } from '@nexus/plugin-contracts/products'
-import { openPublication, productApi } from '../../../raccoon/plugins/products/api'
+import {
+  listAllProductPublications,
+  openPublication,
+} from '../../../raccoon/plugins/products/api'
 import { productError } from '../../../raccoon/plugins/products/form'
 import { productTime } from '../../../raccoon/plugins/products/model'
 import { toast } from '../../../shared/model/toast'
-import { Pager } from './Pager'
 import { AgentHistoryAction } from '../../../raccoon/plugins/AgentHistoryAction'
 
 export function PublicationHistory({
@@ -18,31 +20,27 @@ export function PublicationHistory({
   product: ProductSummary
   onClose: () => void
 }) {
-  const [request, setRequest] = useState<{ page: number; pageSize: 20 | 50 }>({
-    page: 1,
-    pageSize: 20,
-  })
+  const [reload, setReload] = useState(0)
   const [result, setResult] = useState<{
-    request: typeof request
-    data?: ProductPublicationPage
+    reload: number
+    items?: ProductPublication[]
     error?: string
   } | null>(null)
-  const current = result?.request === request ? result : null
+  const current = result?.reload === reload ? result : null
   const { id } = product
   useEffect(() => {
     let live = true
-    void productApi
-      .listPublications({ productId: id, ...request })
+    void listAllProductPublications(id)
       .then((data) => {
-        if (live) setResult({ request, data })
+        if (live) setResult({ reload, items: data.items })
       })
       .catch((cause) => {
-        if (live) setResult({ request, error: productError(cause) })
+        if (live) setResult({ reload, error: productError(cause) })
       })
     return () => {
       live = false
     }
-  }, [id, request])
+  }, [id, reload])
   return (
     <Modal
       open
@@ -70,61 +68,51 @@ export function PublicationHistory({
               mode="stroke"
               variant="neutral"
               className="self-start"
-              onClick={() => setRequest({ ...request })}
+              onClick={() => setReload((value) => value + 1)}
             >
               重试
             </Button>
           </>
         )}
-        {current?.data && (
-          <>
-            {current.data.items.length === 0 ? (
-              <EmptyState title="暂无发布记录" />
-            ) : (
-              <ol className="m-0 max-h-96 list-none divide-y divide-stroke-soft-200 overflow-auto p-0">
-                {current.data.items.map((entry) => (
-                  <li
-                    key={entry.id}
-                    className="flex flex-col gap-1 py-3 text-secondary text-text-sub-600"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <strong className="break-all font-medium text-text-strong-950">
-                        {entry.platform} · {entry.listingId}
-                      </strong>
-                      <Button
-                        size="xsmall"
-                        mode="stroke"
-                        variant="neutral"
-                        onClick={() =>
-                          void openPublication(entry).catch(() =>
-                            toast.err('无法打开刊登链接'),
-                          )
-                        }
-                      >
-                        打开刊登链接
-                      </Button>
-                    </div>
-                    <span className="break-all">
-                      Profile：{entry.windowName} · {entry.windowId}
-                    </span>
-                    <span>
-                      发布于 {productTime(entry.publishedAt)} · 商品修订{' '}
-                      {entry.productRevision}
-                    </span>
-                    <span>记录于 {productTime(entry.recordedAt)}</span>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </>
-        )}
-        <Pager
-          page={current?.data?.page ?? request.page}
-          pageSize={current?.data?.pageSize ?? request.pageSize}
-          total={current?.data?.total}
-          busy={!current}
-          onChange={(page, pageSize) => setRequest({ page, pageSize })}
-        />
+        {current?.items &&
+          (current.items.length === 0 ? (
+            <EmptyState title="暂无发布记录" />
+          ) : (
+            <ol className="m-0 max-h-[384px] list-none divide-y divide-stroke-soft-200 overflow-auto p-0">
+              {current.items.map((entry) => (
+                <li
+                  key={entry.id}
+                  className="flex flex-col gap-1 py-3 text-secondary text-text-sub-600"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong className="break-all font-medium text-text-strong-950">
+                      {entry.platform} / {entry.listingId}
+                    </strong>
+                    <Button
+                      size="xsmall"
+                      mode="stroke"
+                      variant="neutral"
+                      onClick={() =>
+                        void openPublication(entry).catch(() =>
+                          toast.err('无法打开刊登链接'),
+                        )
+                      }
+                    >
+                      打开刊登链接
+                    </Button>
+                  </div>
+                  <span className="break-all">
+                    Profile：{entry.windowName} / {entry.windowId}
+                  </span>
+                  <span>
+                    发布于 {productTime(entry.publishedAt)} / 商品修订{' '}
+                    {entry.productRevision}
+                  </span>
+                  <span>记录于 {productTime(entry.recordedAt)}</span>
+                </li>
+              ))}
+            </ol>
+          ))}
       </div>
     </Modal>
   )

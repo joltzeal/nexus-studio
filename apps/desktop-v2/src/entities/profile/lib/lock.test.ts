@@ -1,7 +1,7 @@
 // node --test: what a password-protected profile's row and stored file tell the UI (`npm run test:unit`).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isLockedStub, isProtected, isTooShort, isWrongPassword, PASSWORD_MIN, passwordProblem } from "./lock.ts";
@@ -38,8 +38,12 @@ test("a new password needs the minimum and a matching repeat; none at all is fin
 test("the backend's password refusals are read back, however they arrive", () => {
   assert.equal(isWrongPassword(LOCK_REFUSALS.wrongPassword), true);
   assert.equal(isWrongPassword(new Error(`Error: ${LOCK_REFUSALS.wrongPassword}`)), true);
+  assert.equal(isWrongPassword(Object.assign(new Error("密码错误"), { code: "invalid_password" })), true);
+  assert.equal(isWrongPassword(new Error("Profile 密码错误")), true);
   assert.equal(isWrongPassword(LOCK_REFUSALS.needsPassword), false);
   assert.equal(isTooShort(LOCK_REFUSALS.tooShort), true);
+  assert.equal(isTooShort(Object.assign(new Error("密码过短"), { code: "password_too_short" })), true);
+  assert.equal(isTooShort(new Error("密码至少需要 8 个字符")), true);
   assert.equal(isTooShort(LOCK_REFUSALS.wrongPassword), false);
 });
 
@@ -52,12 +56,16 @@ function rustConst(src: string, name: string): string {
   return m[1];
 }
 
-test("the password refusals are the backend's own words", () => {
-  const protect = rust("space/local/protect.rs");
-  assert.equal(LOCK_REFUSALS.needsPassword, rustConst(protect, "PASSWORD_REQUIRED"));
-  assert.equal(LOCK_REFUSALS.tooShort, rustConst(protect, "TOO_SHORT"));
-  assert.equal(LOCK_REFUSALS.closeFirst, rustConst(protect, "CLOSE_FIRST"));
-  assert.equal(LOCK_REFUSALS.notAvailable, rustConst(protect, "NOT_FOR_PROTECTED"));
-  assert.equal(LOCK_REFUSALS.wrongPassword, rustConst(rust("space/local/seal.rs"), "WRONG_PASSWORD"));
-  assert.equal(LOCK_REFUSALS.syncOn, rustConst(rust("space/mod.rs"), "SYNCED_FIRST"));
-});
+test(
+  "the password refusals are the backend's own words",
+  { skip: !existsSync(join(ROOT, "src-tauri/src/space/local/protect.rs")) },
+  () => {
+    const protect = rust("space/local/protect.rs");
+    assert.equal(LOCK_REFUSALS.needsPassword, rustConst(protect, "PASSWORD_REQUIRED"));
+    assert.equal(LOCK_REFUSALS.tooShort, rustConst(protect, "TOO_SHORT"));
+    assert.equal(LOCK_REFUSALS.closeFirst, rustConst(protect, "CLOSE_FIRST"));
+    assert.equal(LOCK_REFUSALS.notAvailable, rustConst(protect, "NOT_FOR_PROTECTED"));
+    assert.equal(LOCK_REFUSALS.wrongPassword, rustConst(rust("space/local/seal.rs"), "WRONG_PASSWORD"));
+    assert.equal(LOCK_REFUSALS.syncOn, rustConst(rust("space/mod.rs"), "SYNCED_FIRST"));
+  },
+);

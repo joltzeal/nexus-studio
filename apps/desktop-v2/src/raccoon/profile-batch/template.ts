@@ -3,6 +3,7 @@ import { fromStored, toStored } from '../../entities/profile/model/form'
 import type { ProfileBatchContext } from './api'
 import { batchProxySnapshot } from './proxy'
 import { validBatchKernel, type ProfileBatchTemplate } from './controller'
+import { readProfileColor, readProfileTagIds } from '../profile-metadata'
 
 export type ProfileBatchFields = {
   namePrefix: string
@@ -85,18 +86,21 @@ export function buildBatchTemplate(
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password)
       throw new Error('起始地址需要是无账号密码的 HTTP(S) 地址')
   }
+  const color = source ? readProfileColor(source) : null
+  const tagIds = source ? (readProfileTagIds(source) ?? []) : []
   if (connection.providerId === 'shardbrowser') {
     const fingerprint = context.fingerprints.find(
       (entry) => entry.id === fields.fingerprintId,
     )
     const payload = fingerprint?.payload ?? source?.settings.shardbrowser
     if (!payload || typeof payload !== 'object')
-      throw new Error('请选择可用的 ShardBrowser 指纹模板')
+      throw new Error('请选择可用的浏览器指纹模板')
     const form = fromStored(payload)
     form.id = ''
     form.rev = 0
     form.name = ''
     form.notes = fields.note
+    form.color = color ?? form.color ?? ''
     form.proxy_id = null
     form.gpu_preset_id = fingerprint?.id ?? form.gpu_preset_id
     form.timezone = fields.timezone || 'auto'
@@ -106,7 +110,7 @@ export function buildBatchTemplate(
       form.do_not_track = context.defaults.doNotTrack
       form.maximized = context.defaults.maximized
     }
-    settings.shardbrowser = toStored(
+    const stored = toStored(
       form,
       fingerprint ?? {
         id: form.gpu_preset_id,
@@ -119,8 +123,14 @@ export function buildBatchTemplate(
         payload,
       },
     ) as NonNullable<WindowSettings['shardbrowser']>
+    const meta =
+      stored._meta && typeof stored._meta === 'object' && !Array.isArray(stored._meta)
+        ? (stored._meta as Record<string, unknown>)
+        : {}
+    stored._meta = { ...meta, pinned: false, raccoon_tag_ids: tagIds }
+    settings.shardbrowser = stored
     if (!context.kernels.includes(fields.kernelVersion))
-      throw new Error('请选择已安装的 ShardBrowser 完整内核版本')
+      throw new Error('请选择已安装的完整内核版本')
   } else if (connection.providerId === 'cloakbrowser') {
     settings.shardbrowser = null
     settings.bitbrowser = null
@@ -145,6 +155,9 @@ export function buildBatchTemplate(
   if (fields.groupId && !context.folders.some((folder) => folder.id === fields.groupId))
     throw new Error('所选 Folder 已不存在')
   return {
+    color,
+    pinned: false,
+    tagIds,
     settings,
     groupId: fields.groupId || null,
     ...batchProxySnapshot(fields.proxyId, source, context.proxies, {

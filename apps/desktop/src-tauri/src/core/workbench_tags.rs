@@ -6,7 +6,11 @@ use super::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tauri::State;
 
 const COLORS: &[&str] = &[
@@ -118,16 +122,26 @@ pub(crate) fn ensure_schema(db: &mut Connection) -> Result<(), String> {
         let changed = if event == "INSERT" {
             "1"
         } else {
-            "json_extract(OLD.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') IS NOT json_extract(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids')"
+            "COALESCE(json_extract(OLD.record_json,'$.tag_ids'), json_extract(OLD.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids')) IS NOT COALESCE(json_extract(NEW.record_json,'$.tag_ids'), json_extract(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids')) OR json_type(NEW.record_json,'$.tag_ids') NOT IN ('null','array')"
         };
         tx.execute_batch(&format!(
             "CREATE TRIGGER browser_profile_tags_{suffix} AFTER {event} ON profile_records WHEN {changed}
              BEGIN
-               SELECT CASE WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') IS NOT NULL
-                 AND json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') IS NOT 'array'
-                 THEN RAISE(ABORT,'tag ids must be an array') END;
+               SELECT CASE
+                 WHEN json_type(NEW.record_json,'$.tag_ids') IS NOT NULL
+                   AND json_type(NEW.record_json,'$.tag_ids') NOT IN ('null','array')
+                 THEN RAISE(ABORT,'tag ids must be an array')
+                 WHEN (json_type(NEW.record_json,'$.tag_ids') IS NULL OR json_type(NEW.record_json,'$.tag_ids')='null')
+                   AND json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') IS NOT NULL
+                   AND json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') NOT IN ('null','array')
+                 THEN RAISE(ABORT,'tag ids must be an array')
+               END;
                SELECT CASE WHEN EXISTS(
-                 SELECT 1 FROM json_each(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') AS given
+                 SELECT 1 FROM json_each(COALESCE(
+                   CASE WHEN json_type(NEW.record_json,'$.tag_ids')='array' THEN json_extract(NEW.record_json,'$.tag_ids') END,
+                   CASE WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids')='array' THEN json_extract(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') END,
+                   '[]'
+                 )) AS given
                  WHERE given.type != 'text' OR NOT EXISTS(
                    SELECT 1 FROM browser_tags WHERE connection_id=NEW.connection_id AND id=given.value
                  )
@@ -135,7 +149,11 @@ pub(crate) fn ensure_schema(db: &mut Connection) -> Result<(), String> {
                DELETE FROM browser_profile_tags WHERE profile_id=NEW.id;
                INSERT INTO browser_profile_tags(connection_id,profile_id,tag_id,position)
                  SELECT NEW.connection_id,NEW.id,value,MIN(CAST(key AS INTEGER))
-                 FROM json_each(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') GROUP BY value;
+                 FROM json_each(COALESCE(
+                   CASE WHEN json_type(NEW.record_json,'$.tag_ids')='array' THEN json_extract(NEW.record_json,'$.tag_ids') END,
+                   CASE WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids')='array' THEN json_extract(NEW.record_json,'$.settings.shardbrowser._meta.raccoon_tag_ids') END,
+                   '[]'
+                 )) GROUP BY value;
              END;"
         )).map_err(|_| "无法创建标签关系约束")?;
     }
@@ -147,7 +165,7 @@ pub(crate) fn ensure_schema(db: &mut Connection) -> Result<(), String> {
              BEGIN
                SELECT CASE WHEN EXISTS(
                  SELECT 1 FROM json_tree(NEW.record_json,'$.payload') AS field
-                 WHERE field.key='raccoon_tag_ids' AND (field.type!='array' OR EXISTS(
+                 WHERE field.key IN('tag_ids','tagIds','raccoon_tag_ids') AND field.type!='null' AND (field.type!='array' OR EXISTS(
                    SELECT 1 FROM json_each(field.value) AS given
                    WHERE given.type!='text' OR NOT EXISTS(
                      SELECT 1 FROM browser_tags WHERE connection_id=NEW.connection_id AND id=given.value
@@ -205,7 +223,8 @@ fn import_metadata(db: &Connection) -> BrowserResult<()> {
             .and_then(Value::as_object_mut)
             .ok_or_else(|| invalid("Profile 标签元数据无效"))?;
         meta.remove("raccoon_tags");
-        meta.insert("raccoon_tag_ids".into(), json!(ids));
+        meta.remove("raccoon_tag_ids");
+        record["tag_ids"] = json!(ids);
         db.execute(
             "UPDATE profile_records SET record_json=?2 WHERE id=?1",
             params![profile_id, record.to_string()],
@@ -218,12 +237,138 @@ fn import_metadata(db: &Connection) -> BrowserResult<()> {
     Ok(())
 }
 
-struct TagLibrary {
+pub(crate) fn profile_tags_map(
+    path: &Path,
+    connection_id: Option<&str>,
+) -> BrowserResult<HashMap<String, Vec<String>>> {
+    let db = open_database(path).map_err(storage)?;
+    let mut by_profile: HashMap<String, Vec<String>> = HashMap::new();
+    match connection_id {
+        Some(cid) => {
+            let mut query = db
+                .prepare(
+                    "SELECT profile_id, tag_id FROM browser_profile_tags
+                     WHERE connection_id = ?1
+                     ORDER BY profile_id ASC, position ASC, tag_id ASC",
+                )
+                .map_err(storage)?;
+            let rows = query
+                .query_map([cid], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(storage)?;
+            for row in rows {
+                let (profile_id, tag_id) = row.map_err(storage)?;
+                by_profile.entry(profile_id).or_default().push(tag_id);
+            }
+        }
+        None => {
+            let mut query = db
+                .prepare(
+                    "SELECT profile_id, tag_id FROM browser_profile_tags
+                     ORDER BY profile_id ASC, position ASC, tag_id ASC",
+                )
+                .map_err(storage)?;
+            let rows = query
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(storage)?;
+            for row in rows {
+                let (profile_id, tag_id) = row.map_err(storage)?;
+                by_profile.entry(profile_id).or_default().push(tag_id);
+            }
+        }
+    }
+    Ok(by_profile)
+}
+
+pub(crate) struct TagLibrary {
     path: PathBuf,
 }
 
 impl TagLibrary {
-    fn list(&self, connection_id: &str) -> BrowserResult<TagState> {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// Copy a portable tag set into another Workspace.
+    ///
+    /// Tags are never shared across connections: a same-name tag reuses the
+    /// target row (including its color), while a colliding id gets a new id.
+    /// The write is atomic so a Profile creation cannot observe half a set.
+    pub(crate) fn ensure_copy_tags(
+        &self,
+        connection_id: &str,
+        copies: &[Tag],
+    ) -> BrowserResult<Vec<Tag>> {
+        let mut prepared = Vec::with_capacity(copies.len());
+        for copy in copies {
+            prepared.push(validate_tag(copy.clone())?);
+        }
+        let mut db = open_database(&self.path).map_err(storage)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        require_connection(&tx, connection_id)?;
+        let mut result = Vec::with_capacity(prepared.len());
+        for tag in prepared {
+            let existing: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT id,name,color FROM browser_tags WHERE connection_id=?1 AND name_key=?2",
+                    params![connection_id, tag.name.to_lowercase()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(storage)?;
+            if let Some((id, name, color)) = existing {
+                result.push(Tag { id, name, color });
+                continue;
+            }
+            let mut id = tag.id;
+            loop {
+                let used: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM browser_tags WHERE connection_id=?1 AND id=?2)",
+                        params![connection_id, id],
+                        |row| row.get(0),
+                    )
+                    .map_err(storage)?;
+                if !used {
+                    break;
+                }
+                id = uuid::Uuid::new_v4().to_string();
+            }
+            let position: i64 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(position)+1,0) FROM browser_tags WHERE connection_id=?1",
+                    [connection_id],
+                    |row| row.get(0),
+                )
+                .map_err(storage)?;
+            tx.execute(
+                "INSERT INTO browser_tags(connection_id,id,name,name_key,color,position) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![
+                    connection_id,
+                    id,
+                    tag.name,
+                    tag.name.to_lowercase(),
+                    tag.color,
+                    position
+                ],
+            )
+            .map_err(storage)?;
+            result.push(Tag {
+                id,
+                name: tag.name,
+                color: tag.color,
+            });
+        }
+        tx.commit().map_err(storage)?;
+        Ok(result)
+    }
+
+    pub(crate) fn list(&self, connection_id: &str) -> BrowserResult<TagState> {
         let mut db = open_database(&self.path).map_err(storage)?;
         let tx = db.transaction().map_err(storage)?;
         require_connection(&tx, connection_id)?;
@@ -258,7 +403,12 @@ impl TagLibrary {
         Ok(TagState { tags, by_profile })
     }
 
-    fn save(&self, connection_id: &str, tag: Tag, at: Option<usize>) -> BrowserResult<Tag> {
+    pub(crate) fn save(
+        &self,
+        connection_id: &str,
+        tag: Tag,
+        at: Option<usize>,
+    ) -> BrowserResult<Tag> {
         let tag = validate_tag(tag)?;
         let mut db = open_database(&self.path).map_err(storage)?;
         let tx = db
@@ -294,7 +444,7 @@ impl TagLibrary {
         Ok(tag)
     }
 
-    fn assign(
+    pub(crate) fn assign(
         &self,
         connection_id: &str,
         by_profile: BTreeMap<String, Vec<String>>,
@@ -310,7 +460,7 @@ impl TagLibrary {
         tx.commit().map_err(storage)
     }
 
-    fn delete(&self, connection_id: &str, id: &str) -> BrowserResult<()> {
+    pub(crate) fn delete(&self, connection_id: &str, id: &str) -> BrowserResult<()> {
         let mut db = open_database(&self.path).map_err(storage)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -319,7 +469,7 @@ impl TagLibrary {
         let pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM browser_operations AS operation, json_tree(operation.record_json,'$.payload') AS field
              WHERE operation.connection_id=?1 AND operation.phase NOT IN('committed','cancelled','failed')
-               AND field.key='raccoon_tag_ids' AND field.type='array'
+               AND field.key IN('tag_ids','tagIds','raccoon_tag_ids') AND field.type='array'
                AND EXISTS(SELECT 1 FROM json_each(field.value) WHERE value=?2))",
             params![connection_id, id], |row| row.get(0),
         ).map_err(storage)?;
@@ -406,8 +556,38 @@ fn replace_assignment(
             unique.push(id);
         }
     }
-    // Other Providers keep their independent assignments without a ShardBrowser config.
-    db.execute("UPDATE profile_records SET record_json=json_set(record_json,'$.settings.shardbrowser._meta',json_set(COALESCE(NULLIF(json_extract(record_json,'$.settings.shardbrowser._meta'),'null'),'{}'),'$.raccoon_tag_ids',json(?3))) WHERE id=?1 AND connection_id=?2 AND json_type(record_json,'$.settings.shardbrowser')='object'", params![profile_id, connection_id, json!(unique).to_string()]).map_err(storage)?;
+    if unique.len() > 64 {
+        return Err(invalid("单个 Profile 最多绑定 64 个标签"));
+    }
+    let raw: String = db
+        .query_row(
+            "SELECT record_json FROM profile_records WHERE id=?1 AND connection_id=?2",
+            params![profile_id, connection_id],
+            |row| row.get(0),
+        )
+        .map_err(storage)?;
+    let mut record: super::window_store::WindowRecord =
+        serde_json::from_str(&raw).map_err(storage)?;
+    record.tag_ids = Some(unique.clone());
+    if let Some(meta) = record
+        .settings
+        .shardbrowser
+        .as_mut()
+        .and_then(|config| config.get_mut("_meta"))
+        .and_then(Value::as_object_mut)
+    {
+        meta.remove("raccoon_tag_ids");
+        meta.remove("raccoon_tags");
+    }
+    db.execute(
+        "UPDATE profile_records SET record_json=?3 WHERE id=?1 AND connection_id=?2",
+        params![
+            profile_id,
+            connection_id,
+            serde_json::to_string(&record).map_err(storage)?
+        ],
+    )
+    .map_err(storage)?;
     db.execute(
         "DELETE FROM browser_profile_tags WHERE profile_id=?1",
         [profile_id],
@@ -457,10 +637,16 @@ pub async fn browser_tag_delete(
     connection_id: String,
     id: String,
 ) -> BrowserResult<()> {
-    let lib = TagLibrary {
-        path: state.store.database_path(),
-    };
-    run(move || lib.delete(&connection_id, &id)).await
+    let state = Arc::clone(&state);
+    run(move || {
+        let lib = TagLibrary {
+            path: state.store.database_path(),
+        };
+        lib.delete(&connection_id, &id)?;
+        state.sync_unlocked_tags(&connection_id);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -469,8 +655,14 @@ pub async fn browser_tag_assign(
     connection_id: String,
     by_profile: BTreeMap<String, Vec<String>>,
 ) -> BrowserResult<()> {
-    let lib = TagLibrary {
-        path: state.store.database_path(),
-    };
-    run(move || lib.assign(&connection_id, by_profile)).await
+    let state = Arc::clone(&state);
+    run(move || {
+        let lib = TagLibrary {
+            path: state.store.database_path(),
+        };
+        lib.assign(&connection_id, by_profile)?;
+        state.sync_unlocked_tags(&connection_id);
+        Ok(())
+    })
+    .await
 }

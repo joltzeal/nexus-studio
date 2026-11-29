@@ -1793,6 +1793,13 @@ impl PluginHost {
             self.stop(&id);
         }
     }
+
+    pub fn resume_after_quiesce(self: &Arc<Self>) {
+        self.closing.store(false, Ordering::Release);
+        self.supervise();
+        self.watch_market();
+        self.supervise_once();
+    }
 }
 
 fn parse_proxy_reference(

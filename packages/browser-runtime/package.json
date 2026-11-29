@@ -7,6 +7,7 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
+      "development": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     }
@@ -21,7 +22,7 @@
     "start": "node dist/main.js"
   },
   "dependencies": {
-    "cloakbrowser": "0.6.3",
+    "cloakbrowser": "0.7.3",
     "playwright-core": "1.64.0",
     "socks": "2.8.7",
     "undici": "7.16.0"

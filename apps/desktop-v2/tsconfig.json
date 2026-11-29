@@ -8,6 +8,12 @@
 
     /* Bundler mode */
     "moduleResolution": "bundler",
+    "customConditions": ["development"],
+    "paths": {
+      "@proxyshard/shardx-ui-kit": ["./ui-kit/src/index.ts"],
+      "@proxyshard/shardx-ui-kit/icons": ["./ui-kit/src/icons/index.ts"],
+      "@/*": ["./ui-kit/src/*"]
+    },
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "isolatedModules": true,

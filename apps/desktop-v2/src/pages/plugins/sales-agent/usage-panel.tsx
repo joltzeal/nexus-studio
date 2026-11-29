@@ -9,18 +9,12 @@ import {
   EmptyHeader,
   EmptyTitle,
   Skeleton,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
 } from './controls'
 
 import { Tooltip } from '@proxyshard/shardx-ui-kit'
 
-import { getAgentUsage, listAgentModelRequests } from './api'
-import { AgentPagination } from './agent-pagination'
+import { getAgentUsage } from './api'
+import { fetchAllAgentModelRequests } from './fetch-all'
 import { moneyLabel } from './presentation'
 import { useAgentQuery } from './use-query'
 
@@ -41,10 +35,10 @@ export function UsagePanel({ id, revision }: { id: string; revision: number }) {
   )
   return (
     <section
-      className="flex min-w-0 flex-col gap-3 border-t border-stroke-soft-200 pt-3"
+      className="flex min-w-0 flex-col gap-3"
       aria-label="模型用量与预算"
     >
-      <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+      <div className="flex min-w-0 items-center justify-between gap-2 text-help">
         <strong>模型用量与预算</strong>
         <Button
           size="sm"
@@ -62,7 +56,7 @@ export function UsagePanel({ id, revision }: { id: string; revision: number }) {
       ) : null}
       {result.data ? (
         <>
-          <dl className="m-0 grid grid-cols-3 gap-3 text-help [&_dt]:mb-1 [&_dt]:text-text-sub-600 [&_dd]:m-0 [&_dd]:wrap-anywhere [&_dd]:tabular-nums">
+          <dl className="m-0 grid grid-cols-2 gap-2.5 rounded-control bg-bg-weak-50 p-3 text-help [&_dt]:mb-0.5 [&_dt]:text-text-sub-600 [&_dd]:m-0 [&_dd]:font-medium [&_dd]:wrap-anywhere [&_dd]:tabular-nums">
             <div>
               <dt>模型请求</dt>
               <dd>
@@ -72,7 +66,7 @@ export function UsagePanel({ id, revision }: { id: string; revision: number }) {
             <div>
               <dt>请求结果</dt>
               <dd>
-                成功 {result.data.succeeded} · 失败 {result.data.failed}
+                成功 {result.data.succeeded} / 失败 {result.data.failed}
               </dd>
             </div>
             <div>
@@ -82,7 +76,7 @@ export function UsagePanel({ id, revision }: { id: string; revision: number }) {
             <div>
               <dt>已知 Token</dt>
               <dd>
-                输入 {result.data.inputTokens} · 输出 {result.data.outputTokens}
+                输入 {result.data.inputTokens} / 输出 {result.data.outputTokens}
               </dd>
             </div>
             <div>
@@ -98,7 +92,7 @@ export function UsagePanel({ id, revision }: { id: string; revision: number }) {
               </dd>
             </div>
           </dl>
-          <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-help">
             <Badge
               variant={result.data.notification === 'failed' ? 'destructive' : 'outline'}
             >
@@ -127,21 +121,26 @@ const REQUEST_STATES = {
 } as const
 
 export function ModelRequestHistory({ id, revision }: { id: string; revision: number }) {
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
   const [attempt, setAttempt] = useState(0)
   const result = useAgentQuery(
-    JSON.stringify([id, page, pageSize, revision, attempt]),
-    () => listAgentModelRequests(id, page, pageSize),
+    JSON.stringify([id, revision, attempt]),
+    () => fetchAllAgentModelRequests(id),
     5000,
   )
   return (
     <section
-      className="flex min-w-0 flex-col gap-3 border-t border-stroke-soft-200 pt-3"
+      className="flex min-w-0 flex-col gap-2 border-t border-stroke-soft-200 pt-3"
       aria-label="模型请求明细"
     >
-      <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
-        <strong>模型请求明细</strong>
+      <div className="flex min-w-0 items-center justify-between gap-2 text-help">
+        <div className="flex items-center gap-2">
+          <strong>模型请求明细</strong>
+          {result.data ? (
+            <span className="text-text-sub-600 tabular-nums">
+              共 {result.data.total} 条
+            </span>
+          ) : null}
+        </div>
         <Button
           size="sm"
           variant="ghost"
@@ -156,70 +155,59 @@ export function ModelRequestHistory({ id, revision }: { id: string; revision: nu
           <AlertDescription>{result.error}</AlertDescription>
         </Alert>
       ) : null}
-      {result.loading ? <Skeleton className="h-24 w-full" /> : null}
+      {result.loading ? <Skeleton className="h-[64px] w-full" /> : null}
       {result.data ? (
         <>
-          <div className="min-w-0 overflow-x-auto">
-            <Table aria-label="模型请求分页摘要">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>模型 / 请求</TableHead>
-                  <TableHead>状态 / HTTP</TableHead>
-                  <TableHead>开始时间</TableHead>
-                  <TableHead>耗时</TableHead>
-                  <TableHead>Token 用量</TableHead>
-                  <TableHead>估算费用</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {result.data.items.map((request) => (
-                  <TableRow key={request.requestId}>
-                    <TableCell>
-                      <strong>
-                        {request.kind === 'decision' ? '结构化判断' : '识图与英文文案'}
-                      </strong>
-                      <Tooltip content={request.requestId}>
-                        <p tabIndex={0} className="text-help text-text-sub-600">
-                          请求 {request.requestId.slice(0, 8)}
-                        </p>
-                      </Tooltip>
-                      <Tooltip content={request.jobId}>
-                        <p tabIndex={0} className="text-help text-text-sub-600">
-                          作业 {request.jobId.slice(0, 8)}
-                        </p>
-                      </Tooltip>
-                    </TableCell>
-                    <TableCell>
-                      <Badge
-                        variant={
-                          request.state === 'unknown' || request.state === 'failed'
-                            ? 'destructive'
-                            : 'outline'
-                        }
-                      >
-                        {REQUEST_STATES[request.state]}
-                      </Badge>
-                      <p className="text-help text-text-sub-600">
-                        {request.status === null ? '—' : `HTTP ${request.status}`}
-                      </p>
-                    </TableCell>
-                    <TableCell>
-                      <time dateTime={request.startedAt}>
-                        {new Date(request.startedAt).toLocaleString()}
-                      </time>
-                    </TableCell>
-                    <TableCell>{(request.elapsedMs / 1000).toFixed(1)} 秒</TableCell>
-                    <TableCell>
-                      输入 {request.inputTokens ?? '未知'} · 输出{' '}
+          {result.data.items.length > 0 ? (
+            <div
+              className="flex max-h-[260px] flex-col gap-2 overflow-y-auto overscroll-contain pr-0.5"
+              aria-label="模型请求摘要"
+            >
+              {result.data.items.map((request) => (
+                <div
+                  key={request.requestId}
+                  className="flex flex-col gap-1 rounded-control bg-bg-weak-50 p-2.5 text-help"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong>
+                      {request.kind === 'decision' ? '结构化判断' : '识图与英文文案'}
+                    </strong>
+                    <Badge
+                      variant={
+                        request.state === 'unknown' || request.state === 'failed'
+                          ? 'destructive'
+                          : 'outline'
+                      }
+                    >
+                      {REQUEST_STATES[request.state]}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-text-sub-600 tabular-nums">
+                    <Tooltip content={request.requestId}>
+                      <span tabIndex={0}>请求 {request.requestId.slice(0, 8)}</span>
+                    </Tooltip>
+                    <Tooltip content={request.jobId}>
+                      <span tabIndex={0}>作业 {request.jobId.slice(0, 8)}</span>
+                    </Tooltip>
+                    <span>{request.status === null ? '—' : `HTTP ${request.status}`}</span>
+                    <span>{(request.elapsedMs / 1000).toFixed(1)} 秒</span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-text-sub-600 tabular-nums">
+                    <span>
+                      输入 {request.inputTokens ?? '未知'} / 输出{' '}
                       {request.outputTokens ?? '未知'}
-                    </TableCell>
-                    <TableCell>{moneyLabel(request.estimatedCostUsd)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-          {!result.data.items.length ? (
+                    </span>
+                    <span className="font-medium text-text-strong-950">
+                      {moneyLabel(request.estimatedCostUsd)}
+                    </span>
+                  </div>
+                  <time dateTime={request.startedAt} className="text-micro text-text-soft-400">
+                    {new Date(request.startedAt).toLocaleString()}
+                  </time>
+                </div>
+              ))}
+            </div>
+          ) : (
             <Empty>
               <EmptyHeader>
                 <EmptyTitle>暂无模型请求记录</EmptyTitle>
@@ -228,19 +216,7 @@ export function ModelRequestHistory({ id, revision }: { id: string; revision: nu
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
-          ) : null}
-          <AgentPagination
-            label="模型请求"
-            total={result.data.total}
-            page={result.data.page}
-            pageSize={pageSize}
-            busy={result.loading}
-            onPage={setPage}
-            onPageSize={(size) => {
-              setPageSize(size)
-              setPage(1)
-            }}
-          />
+          )}
         </>
       ) : null}
     </section>

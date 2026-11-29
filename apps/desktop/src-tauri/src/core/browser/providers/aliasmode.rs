@@ -61,6 +61,15 @@ struct SessionReceipt {
     engine: String,
 }
 
+#[derive(Default)]
+struct ProcessTable(Option<Option<HashMap<u32, String>>>);
+
+impl ProcessTable {
+    fn snapshot(&mut self) -> Option<&HashMap<u32, String>> {
+        self.0.get_or_insert_with(snapshot_processes).as_ref()
+    }
+}
+
 pub struct AliasModeProvider {
     root: PathBuf,
     pub kernels: Arc<AliasModeKernelService>,
@@ -89,6 +98,41 @@ impl AliasModeProvider {
             &self.firefox_kernels
         } else {
             &self.kernels
+        }
+    }
+
+    pub(crate) fn shutdown(&self) {
+        let Ok(mut sessions) = self.sessions.lock() else {
+            return;
+        };
+        let ids: Vec<String> = sessions.keys().cloned().collect();
+        for id in ids {
+            if let Some(mut session) = sessions.remove(&id) {
+                #[cfg(unix)]
+                let _ = Command::new("/bin/kill")
+                    .args(["-TERM", &session.child.id().to_string()])
+                    .status();
+                #[cfg(windows)]
+                let _ = session.child.kill();
+                let start = Instant::now();
+                loop {
+                    match session.child.try_wait() {
+                        Ok(Some(_)) | Err(_) => break,
+                        Ok(None) if start.elapsed() >= Duration::from_secs(4) => {
+                            let _ = session.child.kill();
+                            let _ = session.child.wait();
+                            break;
+                        }
+                        Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                    }
+                }
+                if let Ok(profile) = self.profile(&id) {
+                    let _ = fs::remove_file(profile.join(".raccoon-session.json"));
+                    let data = profile.join("user-data");
+                    let _ = fs::remove_file(data.join("SingletonLock"));
+                    let _ = fs::remove_file(data.join("DevToolsActivePort"));
+                }
+            }
         }
     }
 
@@ -203,7 +247,10 @@ impl AliasModeProvider {
             .kernel(engine)
             .binding_path(version)
             .map_err(|e| BrowserError::new("invalid_config", e))?;
-        if record.binary_path.as_ref() != Some(&expected) {
+        if !crate::core::window_store::same_managed_binary_binding(
+            &Some(expected.clone()),
+            &record.binary_path,
+        ) {
             return Err(BrowserError::new(
                 "invalid_config",
                 "内核文件与窗口固定绑定不一致",
@@ -224,6 +271,14 @@ impl AliasModeProvider {
     }
 
     fn observe(&self, id: &str) -> BrowserResult<WindowState> {
+        self.observe_with_processes(id, None)
+    }
+
+    fn observe_with_processes(
+        &self,
+        id: &str,
+        table: Option<&mut ProcessTable>,
+    ) -> BrowserResult<WindowState> {
         let mut sessions = self.sessions.lock().map_err(|_| unavailable())?;
         if let Some(session) = sessions.get_mut(id) {
             match session.child.try_wait() {
@@ -252,7 +307,21 @@ impl AliasModeProvider {
             {
                 return Ok(WindowState::Unknown);
             }
-            match process_identity(receipt.pid, &data, engine) {
+            let (identity, confirmed_dead) = match table {
+                Some(table) => match table.snapshot() {
+                    None => (None, false),
+                    Some(processes) => match processes.get(&receipt.pid) {
+                        Some(cmd) => (Some(command_matches(cmd, &data, engine)), false),
+                        None => process_absent_from_snapshot(receipt.pid, &data, engine),
+                    },
+                },
+                None => {
+                    let identity = process_identity(receipt.pid, &data, engine);
+                    let dead = identity == Some(false) && pid_alive(receipt.pid) == Some(false);
+                    (identity, dead)
+                }
+            };
+            match identity {
                 Some(true) => {
                     if engine == AliasEngine::Firefox {
                         return Ok(WindowState::Running);
@@ -271,7 +340,7 @@ impl AliasModeProvider {
                     return Ok(WindowState::Running);
                 }
                 None => return Ok(WindowState::Unknown),
-                Some(false) if pid_alive(receipt.pid) != Some(false) => {
+                Some(false) if !confirmed_dead => {
                     return Ok(WindowState::Unknown);
                 }
                 Some(false) => {}
@@ -1030,9 +1099,13 @@ impl BrowserProvider for AliasModeProvider {
     ) -> BrowserResult<ObservedProfiles> {
         Self::connection(connection)?;
         let mut states = HashMap::new();
+        let mut processes = ProcessTable::default();
         for record in records {
             self.record(connection, record, false)?;
-            states.insert(record.binding.profile_id.clone(), self.observe(&record.id)?);
+            states.insert(
+                record.binding.profile_id.clone(),
+                self.observe_with_processes(&record.id, Some(&mut processes))?,
+            );
         }
         Ok(ObservedProfiles {
             states,
@@ -1108,6 +1181,73 @@ fn missing_proxy() -> BrowserError {
 }
 
 #[cfg(unix)]
+fn command_matches(command: &str, data: &Path, engine: AliasEngine) -> bool {
+    if engine == AliasEngine::Firefox {
+        command.contains("aliasmode")
+            && command.contains("-profile")
+            && command.contains(&data.display().to_string())
+    } else {
+        command.contains("Chromium")
+            && command.contains(&format!("--user-data-dir={}", data.display()))
+    }
+}
+
+#[cfg(unix)]
+fn parse_ps_snapshot(stdout: &str) -> HashMap<u32, String> {
+    let mut processes = HashMap::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match trimmed.find(char::is_whitespace) {
+            Some(split_idx) => {
+                if let Ok(pid) = trimmed[..split_idx].parse::<u32>()
+                    && pid > 0
+                {
+                    let command = trimmed[split_idx..].trim_start().to_owned();
+                    processes.insert(pid, command);
+                }
+            }
+            None => {
+                if let Ok(pid) = trimmed.parse::<u32>()
+                    && pid > 0
+                {
+                    processes.insert(pid, String::new());
+                }
+            }
+        }
+    }
+    processes
+}
+
+#[cfg(unix)]
+fn snapshot_processes() -> Option<HashMap<u32, String>> {
+    let output = Command::new("/bin/ps")
+        .args(["-axww", "-o", "pid=,command="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Some(parse_ps_snapshot(&stdout))
+}
+
+#[cfg(unix)]
+fn process_absent_from_snapshot(
+    pid: u32,
+    data: &Path,
+    engine: AliasEngine,
+) -> (Option<bool>, bool) {
+    match pid_alive(pid) {
+        Some(false) => (Some(false), true),
+        Some(true) => (process_identity(pid, data, engine), false),
+        None => (None, false),
+    }
+}
+
+#[cfg(unix)]
 fn pid_alive(pid: u32) -> Option<bool> {
     Command::new("/bin/kill")
         .args(["-0", &pid.to_string()])
@@ -1131,14 +1271,7 @@ fn process_identity(pid: u32, data: &Path, engine: AliasEngine) -> Option<bool> 
         return None;
     }
     let command = String::from_utf8(output.stdout).ok()?;
-    Some(if engine == AliasEngine::Firefox {
-        command.contains("aliasmode")
-            && command.contains("-profile")
-            && command.contains(&data.display().to_string())
-    } else {
-        command.contains("Chromium")
-            && command.contains(&format!("--user-data-dir={}", data.display()))
-    })
+    Some(command_matches(&command, data, engine))
 }
 
 #[cfg(unix)]
@@ -1157,13 +1290,103 @@ fn stop_process(pid: u32) -> BrowserResult<()> {
 }
 
 #[cfg(windows)]
-fn pid_alive(pid: u32) -> Option<bool> {
+use std::os::windows::process::CommandExt;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+fn command_matches(command: &str, data: &Path, engine: AliasEngine) -> bool {
+    if engine == AliasEngine::Firefox {
+        command.contains("aliasmode.exe")
+            && command.contains("-profile")
+            && command.contains(&data.display().to_string())
+    } else {
+        command.contains("chrome.exe")
+            && command.contains(&format!("--user-data-dir={}", data.display()))
+    }
+}
+
+#[cfg(windows)]
+fn parse_windows_process_json(stdout: &[u8]) -> Option<HashMap<u32, String>> {
+    let stdout = stdout.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(stdout);
+    let trimmed = stdout.trim_ascii();
+    if trimmed.is_empty() {
+        return Some(HashMap::new());
+    }
+    let value: Value = serde_json::from_slice(trimmed).ok()?;
+    let mut processes = HashMap::new();
+    let mut insert_row = |row: &Value| -> Option<()> {
+        let obj = row.as_object()?;
+        let pid_val = obj
+            .get("ProcessId")
+            .or_else(|| obj.get("processId"))?
+            .as_u64()?;
+        let pid = u32::try_from(pid_val).ok()?;
+        let cmd = match obj.get("CommandLine").or_else(|| obj.get("commandLine")) {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(s)) => s.clone(),
+            _ => return None,
+        };
+        if pid > 0 {
+            processes.insert(pid, cmd);
+        }
+        Some(())
+    };
+    match &value {
+        Value::Null => {}
+        Value::Object(_) => {
+            insert_row(&value)?;
+        }
+        Value::Array(rows) => {
+            for row in rows {
+                insert_row(row)?;
+            }
+        }
+        _ => return None,
+    }
+    Some(processes)
+}
+
+#[cfg(windows)]
+fn snapshot_processes() -> Option<HashMap<u32, String>> {
     let output = Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
         .args([
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            &format!("(Get-Process -Id {pid} -ErrorAction SilentlyContinue).Id"),
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+             $ErrorActionPreference = 'Stop'; \
+             Get-CimInstance Win32_Process | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_windows_process_json(&output.stdout)
+}
+
+#[cfg(windows)]
+fn process_absent_from_snapshot(
+    _pid: u32,
+    _data: &Path,
+    _engine: AliasEngine,
+) -> (Option<bool>, bool) {
+    (Some(false), true)
+}
+
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> Option<bool> {
+    let output = Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-Process -Id {pid} -ErrorAction SilentlyContinue).Id"
+            ),
         ])
         .output()
         .ok()?;
@@ -1179,11 +1402,14 @@ fn process_identity(pid: u32, data: &Path, engine: AliasEngine) -> Option<bool> 
         return Some(false);
     }
     let output = Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
         .args([
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            &format!("(Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}').CommandLine"),
+            &format!(
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}').CommandLine"
+            ),
         ])
         .output()
         .ok()?;
@@ -1191,19 +1417,13 @@ fn process_identity(pid: u32, data: &Path, engine: AliasEngine) -> Option<bool> 
         return None;
     }
     let command = String::from_utf8_lossy(&output.stdout);
-    Some(if engine == AliasEngine::Firefox {
-        command.contains("aliasmode.exe")
-            && command.contains("-profile")
-            && command.contains(&data.display().to_string())
-    } else {
-        command.contains("chrome.exe")
-            && command.contains(&format!("--user-data-dir={}", data.display()))
-    })
+    Some(command_matches(&command, data, engine))
 }
 
 #[cfg(windows)]
 fn stop_process(pid: u32) -> BrowserResult<()> {
     Command::new("taskkill")
+        .creation_flags(CREATE_NO_WINDOW)
         .args(["/PID", &pid.to_string(), "/T"])
         .status()
         .map_err(|_| uncertain())

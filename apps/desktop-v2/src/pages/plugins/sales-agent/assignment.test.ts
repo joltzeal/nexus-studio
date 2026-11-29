@@ -75,6 +75,7 @@ describe('real product and window assignments', () => {
     expect(input).toEqual({
       operationId: ids.operation,
       preset: 'post_listing',
+      confirmDirect: false,
       instruction: '',
       concurrency: 3,
       assignments: [
@@ -98,6 +99,14 @@ describe('real product and window assignments', () => {
       brand: '',
       size: '',
     })
+  })
+  it('freezes the user confirmation only when a direct execution target was confirmed', () => {
+    expect(batchInput(draft(), [target], ids.operation, true).confirmDirect).toBe(true)
+    const submission = new BatchSubmission()
+    const direct = submission.prepare(draft(), [target], true)
+    expect(submission.prepare(draft(), [target], false).operationId).not.toBe(
+      direct.operationId,
+    )
   })
 
   it.each(['', ' ', '0', '-5', 'NaN', '1e999'])(

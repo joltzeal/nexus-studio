@@ -229,7 +229,7 @@ export function ProxyList({ loading }: { loading: boolean }) {
                 title={t("proxyTable.emptyTitle")}
                 hint={(
                   <>
-                    {isNativeRaccoon() ? "添加的代理会持久保存到全局代理库，可供各个浏览器接入的 Profile 选择。" : <>{t("proxyTable.emptyHint")}{" "}<Button variant="neutral" mode="link" size="xsmall" onClick={buyProxies}>{t("proxyTable.emptyBuy")}</Button></>}
+                    {isNativeRaccoon() ? t("raccoon.proxyList.nativeEmptyHint") : <>{t("proxyTable.emptyHint")}{" "}<Button variant="neutral" mode="link" size="xsmall" onClick={buyProxies}>{t("proxyTable.emptyBuy")}</Button></>}
                   </>
                 )}
                 // A team's new proxies need Create on it: the button says why, as the header's does.

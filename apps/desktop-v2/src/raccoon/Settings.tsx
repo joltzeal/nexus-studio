@@ -12,10 +12,11 @@ import {
   type Theme,
 } from '@proxyshard/shardx-ui-kit'
 import { PageBody, PageHeader } from '../widgets/PageHeader'
+import { savedLang, useLang, useT, type T } from '../shared/i18n'
 import { SettingRow, SettingsGroup } from '../pages/settings/SettingRow'
 import { SaveBar } from '../pages/settings/SaveBar'
 import { useUnsaved } from '../shared/model/unsaved'
-import { nativeApi, nativeError } from './api'
+import { nativeApi, nativeError, type FingerprintLibrarySummary } from './api'
 import { workspace, useWorkspace } from './store'
 import {
   loadNativeSettings,
@@ -23,6 +24,8 @@ import {
   useNativeSettings,
 } from './settings-store'
 import {
+  isValidGeoCustomUrl,
+  isValidStunServer,
   workbenchSettingsApi,
   type WorkbenchSettings,
   type NetworkSettings,
@@ -30,11 +33,14 @@ import {
 import {
   NativeGeneral,
   NativeProfileDefaults,
+  NativeShardBrowserDefaults,
   NativeNetwork,
+  NativeProxyProbes,
   NativeTags,
   NativeViews,
   NativeInfo,
 } from './SettingsSections'
+import { NativeProfileTemplates } from './ProfileTemplates'
 import { SelectField } from '../shared/ui/SelectField'
 import { useInterfaceSize, INTERFACE_SIZES } from '../shared/model/interfaceSize'
 import { useMotion } from '../shared/model/motion'
@@ -43,6 +49,7 @@ import { CloakBrowserLab } from './CloakBrowserLab'
 import { AliasModeLab } from './AliasModeLab'
 import { BitBrowserGuide, useBitBrowserLauncher } from './BitBrowserGuide'
 import { useLabUnlock } from './app-meta'
+import { useKernelUpdate } from './kernel-updates'
 
 type SettingsTab =
   | 'general'
@@ -57,32 +64,42 @@ type SettingsTab =
   | 'about'
   | 'laboratory'
   | 'appearance'
-type KernelAction = 'refresh' | 'download' | 'delete'
+type KernelAction = 'cancel' | 'delete'
 
-const settingsTabs = [
-  { value: 'general', label: '通用' },
-  { value: 'appearance', label: '外观' },
-  { value: 'profiles', label: 'Profile 默认设置' },
-  { value: 'tags', label: '标签' },
-  { value: 'views', label: '视图' },
-  { value: 'api', label: 'API' },
-  { value: 'helper', label: '浏览器助手' },
-  { value: 'storage', label: '存储' },
-  { value: 'sync', label: '同步' },
-  { value: 'other', label: '其他' },
-  { value: 'laboratory', label: '实验室' },
-  { value: 'about', label: '关于' },
-]
+function getSettingsTabs(t: T): { value: SettingsTab; label: string }[] {
+  return [
+    { value: 'general', label: t('settings.tabGeneral') },
+    { value: 'appearance', label: t('settings.tabAppearance') },
+    { value: 'profiles', label: t('settings.tabProfiles') },
+    { value: 'tags', label: t('settings.tabTags') },
+    { value: 'views', label: t('settings.tabViews') },
+    { value: 'api', label: t('settings.tabApi') },
+    { value: 'helper', label: t('settings.tabHelper') },
+    { value: 'storage', label: t('settings.tabStorage') },
+    { value: 'sync', label: t('settings.tabSync') },
+    { value: 'other', label: t('settings.tabOther') },
+    { value: 'laboratory', label: t('settings.tabLaboratory') },
+    { value: 'about', label: t('settings.tabAbout') },
+  ]
+}
 
-const capabilityNotes: Partial<Record<SettingsTab, { title: string; help: string }>> = {
-  helper: {
-    title: '浏览器助手',
-    help: 'ShardBrowser Helper 的身份资料和字段填充协议尚未接入 Raccoon。',
-  },
-  sync: {
-    title: '同步与团队',
-    help: '当前 Workspace 使用本机数据。ShardBrowser 团队服务器与云同步协议尚未接入。',
-  },
+function getCapabilityNote(
+  tab: SettingsTab,
+  t: T,
+): { title: string; help: string } | null {
+  if (tab === 'helper') {
+    return {
+      title: t('raccoon.settings.helperCapTitle'),
+      help: t('raccoon.settings.helperCapHelp'),
+    }
+  }
+  if (tab === 'sync') {
+    return {
+      title: t('raccoon.settings.syncCapTitle'),
+      help: t('raccoon.settings.syncCapHelp'),
+    }
+  }
+  return null
 }
 
 async function refreshNativeStatus() {
@@ -97,6 +114,7 @@ async function refreshNativeStatus() {
 }
 
 function NativeAppearance() {
+  const t = useT()
   const { theme, setTheme } = useTheme()
   const size = useInterfaceSize((state) => state.choice)
   const reduce = useMotion((state) => state.reduce)
@@ -104,8 +122,8 @@ function NativeAppearance() {
     <SettingsGroup>
       <SettingRow
         id="native-theme"
-        title="主题"
-        help="立即应用，作为当前界面的本地偏好保存。"
+        title={t('settings.themeTitle')}
+        help={t('raccoon.settings.themeHelp')}
         control={({ labelId, helpId }) => (
           <SegmentControl
             fit
@@ -115,24 +133,27 @@ function NativeAppearance() {
             value={theme}
             onChange={(value) => setTheme(value as Theme)}
             items={[
-              { value: 'light', label: '浅色' },
-              { value: 'dark', label: '深色' },
-              { value: 'system', label: '跟随系统' },
+              { value: 'light', label: t('settings.themeLight') },
+              { value: 'dark', label: t('settings.themeDark') },
+              { value: 'system', label: t('settings.themeSystem') },
             ]}
           />
         )}
       />
       <SettingRow
         id="native-interface-size"
-        title="界面缩放"
-        help="立即应用并保存当前窗口的显示偏好。"
+        title={t('settings.interfaceSizeTitle')}
+        help={t('settings.interfaceSizeHelp')}
         control={({ labelId }) => (
           <div className="w-[200px]">
             <SelectField
               aria-labelledby={labelId}
               value={size}
               options={[
-                { value: 'auto' as const, label: '自动' },
+                {
+                  value: 'auto' as const,
+                  label: t('settings.interfaceSizeAuto', { n: 100 }),
+                },
                 ...INTERFACE_SIZES.map((value) => ({ value, label: `${value}%` })),
               ]}
               onChange={(value) => useInterfaceSize.getState().setSize(value)}
@@ -142,8 +163,8 @@ function NativeAppearance() {
       />
       <SettingRow
         id="native-reduce-motion"
-        title="减少动态效果"
-        help="立即保存并应用于当前界面。"
+        title={t('settings.reduceMotion')}
+        help={t('settings.motionHelp')}
         control={({ labelId }) => (
           <Switch
             aria-labelledby={labelId}
@@ -158,6 +179,7 @@ function NativeAppearance() {
 
 export function NativeSettingsPage() {
   const state = useWorkspace()
+  const shardUpdate = useKernelUpdate('shardbrowser')
   const settings = useNativeSettings((state) => state.value)
   const settingsError = useNativeSettings((state) => state.error)
   const [draftSettings, setDraftSettings] = useState<WorkbenchSettings | null>(null)
@@ -165,6 +187,11 @@ export function NativeSettingsPage() {
   const [draftNetwork, setDraftNetwork] = useState<NetworkSettings | null>(null)
   const [networkError, setNetworkError] = useState<string | null>(null)
   const connection = state.connections.find((row) => row.providerId === 'shardbrowser')
+  const activeProvider = state.connections.find(
+    (row) => row.id === state.connectionId,
+  )?.providerId
+  const shardBrowserWorkspace =
+    activeProvider === 'shardbrowser' && state.connectionId === connection?.id
   const cloakConnection = state.connections.find(
     (row) => row.providerId === 'cloakbrowser',
   )
@@ -174,8 +201,12 @@ export function NativeSettingsPage() {
     bitConnection && state.connectionId === bitConnection.id ? state.probe : null
   const savedCloakEnabled = cloakConnection?.enabled ?? false
   const savedEnabled = connection?.enabled ?? false
-  const [labTab, setLabTab] = useState<'cloakbrowser' | 'aliasmode' | 'shardbrowser' | 'camoufox'>('cloakbrowser')
+  const [labTab, setLabTab] = useState<
+    'cloakbrowser' | 'aliasmode' | 'shardbrowser' | 'camoufox'
+  >('cloakbrowser')
   const tab = useNav((state) => state.settingsTab) as SettingsTab
+  const t = useT()
+  const settingsTabs = getSettingsTabs(t)
   const labUnlocked = useLabUnlock((state) => state.unlocked)
   const unlockLab = useLabUnlock((state) => state.unlock)
   const tabs = labUnlocked
@@ -199,6 +230,9 @@ export function NativeSettingsPage() {
   const [loadingKernels, setLoadingKernels] = useState(true)
   const [deleteVersion, setDeleteVersion] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [fingerprintLibrary, setFingerprintLibrary] =
+    useState<FingerprintLibrarySummary | null>(null)
+  const [fingerprintError, setFingerprintError] = useState<string | null>(null)
   const [bitGroups, setBitGroups] = useState<{ id: string; name: string }[]>([])
   const [bitError, setBitError] = useState<string | null>(null)
   const [bitProbe, setBitProbe] = useState<typeof workspaceBitProbe>(workspaceBitProbe)
@@ -228,19 +262,58 @@ export function NativeSettingsPage() {
     cloakDirty
   const currentSettings = draftSettings ?? settings
   const currentNetwork = draftNetwork ?? network
+  const probeProblem = currentSettings
+    ? !isValidGeoCustomUrl(currentSettings.geoCustomUrl ?? '')
+      ? t('settings.probeBadUrl')
+      : !isValidStunServer(currentSettings.stunServer ?? '')
+        ? t('settings.probeBadHost')
+        : null
+    : null
   const kernelBusy =
     loadingKernels || kernelAction !== null || state.kernels?.downloading === true
   const download = state.kernels?.download
-  const downloading = kernelAction === 'download' || state.kernels?.downloading === true
+  const downloading = state.kernels?.downloading === true
+  const updateDownloading = shardUpdate.phase === 'downloading'
+  const cancelling = kernelAction === 'cancel' || download?.phase === 'cancelling'
   const phaseLabels = {
-    idle: '等待下载开始',
-    preparing: '正在准备',
-    downloading: '正在下载',
-    extracting: '正在解压',
-    verifying: '正在校验',
-    ready: '内核已安装',
-    failed: '下载失败',
+    idle: t('raccoon.settings.phaseIdle'),
+    preparing: t('raccoon.settings.phasePreparing'),
+    downloading: t('raccoon.settings.phaseDownloading'),
+    extracting: t('raccoon.settings.phaseExtracting'),
+    verifying: t('raccoon.settings.phaseVerifying'),
+    cancelling: t('raccoon.settings.phaseCancelling'),
+    cancelled: t('raccoon.settings.phaseCanceled'),
+    ready: t('raccoon.settings.phaseReady'),
+    failed: t('raccoon.settings.phaseFailed'),
   }
+  const upToDateVersion = shardUpdate.installedVersion ?? shardUpdate.latestVersion ?? ''
+  const shardUpdateStatus = loadingKernels
+    ? t('raccoon.lab.readingManifest')
+    : shardUpdate.phase === 'checking'
+      ? t('raccoon.settings.updateCheckingBg')
+      : shardUpdate.phase === 'update_available'
+        ? shardUpdate.latestVersion
+          ? t('raccoon.settings.updateAvailableVersion', {
+              version: shardUpdate.latestVersion,
+            })
+          : t('raccoon.settings.updateAvailable')
+        : shardUpdate.phase === 'downloading'
+          ? shardUpdate.latestVersion
+            ? t('raccoon.settings.downloadingBgVersion', {
+                version: shardUpdate.latestVersion,
+              })
+            : t('raccoon.settings.downloadingBg')
+          : shardUpdate.phase === 'up_to_date'
+            ? upToDateVersion
+              ? t('raccoon.settings.upToDateVersion', { version: upToDateVersion })
+              : t('raccoon.settings.upToDate')
+            : shardUpdate.phase === 'cancelled'
+              ? t('raccoon.settings.bgDownloadCanceled')
+              : shardUpdate.phase === 'failed'
+                ? t('raccoon.settings.autoUpdateFailed')
+                : state.kernels
+                  ? t('raccoon.lab.platformLabel', { platform: state.kernels.platform })
+                  : t('raccoon.settings.waitingBgCheck')
 
   useEffect(() => {
     let active = true
@@ -269,6 +342,7 @@ export function NativeSettingsPage() {
       setBitProbe(null)
       return
     }
+    if (tab !== 'general') return
     let active = true
     const read = async () => {
       try {
@@ -289,7 +363,7 @@ export function NativeSettingsPage() {
       active = false
       clearInterval(timer)
     }
-  }, [bitConnection?.enabled, bitConnection?.id])
+  }, [bitConnection?.enabled, bitConnection?.id, tab])
 
   useEffect(() => {
     if (!bitConnection?.enabled || !bitProbe?.connected) {
@@ -335,7 +409,7 @@ export function NativeSettingsPage() {
           scopeLabel: bitConnection.scopeLabel,
         },
       })
-      await workspace.initialize(bitConnection.id)
+      await workspace.reloadConnections()
     } catch (error) {
       setBitError(nativeError(error).message)
     }
@@ -353,8 +427,10 @@ export function NativeSettingsPage() {
       } finally {
         if (active) {
           setLoadingKernels(false)
-          // Downloads started before opening Settings remain observable.
-          if (kernelAction === 'download' || workspace.state.kernels?.downloading)
+          // A silent background download must remain observable while this
+          // page is open, including the short interval before native status
+          // reports its first active phase.
+          if (workspace.state.kernels?.downloading || updateDownloading)
             timer = setTimeout(read, 1000)
         }
       }
@@ -364,10 +440,47 @@ export function NativeSettingsPage() {
       active = false
       clearTimeout(timer)
     }
-  }, [kernelAction, state.kernels?.downloading])
+  }, [state.kernels?.downloading, updateDownloading])
+
+  useEffect(() => {
+    if (tab !== 'laboratory' || labTab !== 'shardbrowser' || !connection?.enabled) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const read = async () => {
+      try {
+        const value = (await nativeApi.call('shardbrowser_fingerprint_library', {
+          connectionId: connection.id,
+        })) as FingerprintLibrarySummary
+        if (!active) return
+        setFingerprintLibrary(value)
+        setFingerprintError(null)
+        const busy = [
+          'checking',
+          'preparing',
+          'downloading',
+          'extracting',
+          'verifying',
+        ].includes(value.phase)
+        if (busy) {
+          timer = setTimeout(() => void read(), 1500)
+        } else if (value.phase === 'idle' && value.officialCount === 0) {
+          await nativeApi.call('shardbrowser_fingerprint_sync')
+          timer = setTimeout(() => void read(), 30000)
+        }
+      } catch (error) {
+        if (active) setFingerprintError(nativeError(error).message)
+        if (active) timer = setTimeout(() => void read(), 5000)
+      }
+    }
+    void read()
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [tab, labTab, connection?.enabled, connection?.id])
 
   const save = async () => {
-    if (savingLock.current || actionLock.current) return false
+    if (savingLock.current || actionLock.current || probeProblem !== null) return false
     savingLock.current = true
     setSaving(true)
     setSaveError(null)
@@ -389,11 +502,18 @@ export function NativeSettingsPage() {
         setDraftCloakEnabled(null)
       }
       if (draftAliasEnabled !== null) {
-        const result = await nativeApi.call('browser_managed_aliasmode_set', { enabled: aliasEnabled })
-        if (!result || typeof result !== 'object' || !('id' in result) || typeof result.id !== 'string') {
+        const result = await nativeApi.call('browser_managed_aliasmode_set', {
+          enabled: aliasEnabled,
+        })
+        if (
+          !result ||
+          typeof result !== 'object' ||
+          !('id' in result) ||
+          typeof result.id !== 'string'
+        ) {
           throw new Error('AliasMode 接入保存回执无效')
         }
-        await workspace.initialize(aliasEnabled ? result.id : null)
+        await workspace.reloadConnections(aliasEnabled ? result.id : null)
         setDraftAliasEnabled(null)
       }
       if (draftEnabled !== null) {
@@ -418,19 +538,23 @@ export function NativeSettingsPage() {
     setDraftSettings(null)
     setDraftNetwork(null)
     setSaveError(null)
+    useLang.getState().previewLang(savedLang())
   }
-  useUnsaved(dirty ? { id: 'native-settings', label: '应用设置', save, discard } : null)
+  useUnsaved(
+    dirty ? { id: 'native-settings', label: t('settings.title'), save, discard } : null,
+  )
 
   const runKernelAction = async (action: KernelAction) => {
     if (actionLock.current || savingLock.current || loadingKernels) return
-    if (action !== 'refresh' && workspace.state.kernels?.downloading) return
+    if (action === 'delete' && workspace.state.kernels?.downloading) return
+    if (action === 'cancel' && !workspace.state.kernels?.downloading) return
     if (action === 'delete' && !deleteVersion) return
     actionLock.current = true
     setKernelAction(action)
     setKernelError(null)
     setDeleteError(null)
     try {
-      if (action === 'download') await nativeApi.call('shardbrowser_kernel_download')
+      if (action === 'cancel') await nativeApi.call('shardbrowser_kernel_cancel')
       if (action === 'delete') {
         await nativeApi.call('shardbrowser_kernel_delete', { version: deleteVersion })
         setDeleteVersion(null)
@@ -445,7 +569,9 @@ export function NativeSettingsPage() {
         setStatusError(null)
       } catch (error) {
         setStatusError(
-          `状态刷新失败，所显示的信息可能已过期。${nativeError(error).message}`,
+          t('raccoon.settings.statusRefreshFailed', {
+            detail: nativeError(error).message,
+          }),
         )
       }
       actionLock.current = false
@@ -461,12 +587,12 @@ export function NativeSettingsPage() {
 
   return (
     <>
-      <PageHeader title="应用设置" />
+      <PageHeader title={t('settings.title')} />
       <PageBody scrollKey={`native-settings:${tab}`}>
         <div className="grid grid-cols-[180px_minmax(0,1fr)] items-start gap-6">
           <Tabs
             idBase="native-settings"
-            aria-label="设置分类"
+            aria-label={t('settings.sectionsLabel')}
             orientation="vertical"
             className="sticky top-0"
             value={tab}
@@ -493,24 +619,26 @@ export function NativeSettingsPage() {
                   mode="stroke"
                   onClick={() => void loadNativeSettings().catch(() => {})}
                 >
-                  重新读取设置
+                  {t('raccoon.settings.reloadSettings')}
                 </Button>
               </div>
             )}
             {tab === 'general' && (
               <>
-                <SettingsGroup title="默认浏览器">
+                <SettingsGroup title={t('raccoon.settings.defaultBrowserGroup')}>
                   {bitProbe && !bitProbe.connected ? (
                     <BitBrowserGuide variant="settings" />
                   ) : (
                     <>
                       <SettingRow
                         id="native-bitbrowser-status"
-                        title="比特浏览器"
+                        title={t('raccoon.settings.bitBrowserTitle')}
                         help={
                           bitConnection?.endpoint
-                            ? `本地 API ${bitConnection.endpoint}`
-                            : '随应用常开，需要先启动比特浏览器'
+                            ? t('raccoon.settings.bitLocalApi', {
+                                endpoint: bitConnection.endpoint,
+                              })
+                            : t('raccoon.settings.bitAlwaysOnHelp')
                         }
                         control={() => (
                           <Button
@@ -518,7 +646,7 @@ export function NativeSettingsPage() {
                             isLoading={bitLauncher.launching}
                             onClick={() => void bitLauncher.launch()}
                           >
-                            打开比特浏览器
+                            {t('raccoon.bitGuide.openBitBrowser')}
                           </Button>
                         )}
                         below={
@@ -531,8 +659,8 @@ export function NativeSettingsPage() {
                       />
                       <SettingRow
                         id="native-bitbrowser-group"
-                        title="默认分组"
-                        help="新 Profile 创建到该分组"
+                        title={t('raccoon.settings.bitDefaultGroupTitle')}
+                        help={t('raccoon.settings.bitDefaultGroupHelp')}
                         control={({ labelId }) => (
                           <div className="w-[220px]">
                             <SelectField
@@ -542,7 +670,9 @@ export function NativeSettingsPage() {
                               options={[
                                 {
                                   value: '',
-                                  label: bitGroups.length ? '选择分组' : '暂无分组',
+                                  label: bitGroups.length
+                                    ? t('raccoon.settings.bitSelectGroup')
+                                    : t('raccoon.settings.bitNoGroups'),
                                 },
                                 ...bitGroups.map((group) => ({
                                   value: group.id,
@@ -564,37 +694,73 @@ export function NativeSettingsPage() {
                     <NativeGeneral value={currentSettings} change={setDraftSettings} />
                   </fieldset>
                 ) : (
-                  <p role="status">正在读取设置</p>
+                  <p role="status">{t('raccoon.settings.readingSettings')}</p>
                 )}
               </>
             )}
-            {tab === 'profiles' && currentSettings && (
-              <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
-                <NativeProfileDefaults
-                  value={currentSettings}
-                  change={setDraftSettings}
-                />
-              </fieldset>
+            {tab === 'profiles' && (
+              <>
+                {currentSettings ? (
+                  <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
+                    <NativeProfileDefaults
+                      value={currentSettings}
+                      change={setDraftSettings}
+                    />
+                  </fieldset>
+                ) : (
+                  <p role="status">{t('raccoon.settings.readingSettings')}</p>
+                )}
+                {shardBrowserWorkspace && currentSettings ? (
+                  <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
+                    <NativeShardBrowserDefaults
+                      value={currentSettings}
+                      change={setDraftSettings}
+                    />
+                  </fieldset>
+                ) : null}
+                {shardBrowserWorkspace && connection ? (
+                  <NativeProfileTemplates connectionId={connection.id} />
+                ) : (
+                  <SettingsGroup title={t('raccoon.settings.shardEngineSettingsTitle')}>
+                    <SettingRow
+                      id="native-shardbrowser-settings-unavailable"
+                      title={t('raccoon.settings.shardEngineNotUsedTitle')}
+                      help={t('raccoon.settings.shardEngineNotUsedHelp')}
+                    />
+                  </SettingsGroup>
+                )}
+              </>
             )}
             {tab === 'tags' && <NativeTags key={state.connectionId} />}
             {tab === 'views' && <NativeViews key={state.connectionId} />}
             {tab === 'storage' && <NativeInfo storage />}
             {tab === 'about' && <NativeInfo storage={false} />}
             {tab === 'api' && <NativeAutomationApiSettings />}
-            {capabilityNotes[tab] && (
-              <SettingsGroup>
-                <SettingRow
-                  id={`native-capability-${tab}`}
-                  title={capabilityNotes[tab].title}
-                  help={capabilityNotes[tab].help}
-                />
-              </SettingsGroup>
-            )}
+            {(() => {
+              const note = getCapabilityNote(tab, t)
+              return note ? (
+                <SettingsGroup>
+                  <SettingRow
+                    id={`native-capability-${tab}`}
+                    title={note.title}
+                    help={note.help}
+                  />
+                </SettingsGroup>
+              ) : null
+            })()}
             {tab === 'other' && (
               <>
                 {currentNetwork && (
                   <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
                     <NativeNetwork value={currentNetwork} change={setDraftNetwork} />
+                  </fieldset>
+                )}
+                {currentSettings && (
+                  <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
+                    <NativeProxyProbes
+                      value={currentSettings}
+                      change={setDraftSettings}
+                    />
                   </fieldset>
                 )}
                 {networkError && (
@@ -617,7 +783,7 @@ export function NativeSettingsPage() {
                         )
                       }
                     >
-                      重试读取
+                      {t('raccoon.settings.retryRead')}
                     </Button>
                   </div>
                 )}
@@ -628,7 +794,7 @@ export function NativeSettingsPage() {
               <>
                 <Tabs
                   idBase="native-laboratory"
-                  aria-label="实验浏览器"
+                  aria-label={t('raccoon.settings.labBrowsersLabel')}
                   value={labTab}
                   onChange={(value) => setLabTab(value as typeof labTab)}
                   items={[
@@ -638,223 +804,318 @@ export function NativeSettingsPage() {
                     { value: 'camoufox', label: 'Camoufox' },
                   ]}
                 />
-                {labTab === 'cloakbrowser' && <TabPanel
-                  tabsId="native-laboratory"
-                  value="cloakbrowser"
-                  className="flex min-w-0 flex-col gap-3.5"
-                >
-                  <CloakBrowserLab
-                    connection={cloakConnection}
-                    savedEnabled={savedCloakEnabled}
-                    enabled={cloakEnabled}
-                    saving={saving}
-                    probe={
-                      state.connectionId === cloakConnection?.id ? state.probe : null
-                    }
-                    onToggle={(value) => {
-                      setDraftCloakEnabled(value)
-                      setSaveError(null)
-                    }}
-                    onBlockChange={setDeleteBlocked}
-                  />
-                </TabPanel>}
-                {labTab === 'aliasmode' && <TabPanel
-                  tabsId="native-laboratory"
-                  value="aliasmode"
-                  className="flex min-w-0 flex-col gap-3.5"
-                >
-                  <AliasModeLab
-                    connectionEnabled={savedAliasEnabled}
-                    enabled={aliasEnabled}
-                    saving={saving}
-                    probe={state.connectionId === aliasConnection?.id ? state.probe : null}
-                    onToggle={(value) => {
-                      setDraftAliasEnabled(value)
-                      setSaveError(null)
-                    }}
-                  />
-                </TabPanel>}
-                {labTab === 'camoufox' && <TabPanel
-                  tabsId="native-laboratory"
-                  value="camoufox"
-                  className="flex min-w-0 flex-col gap-3.5"
-                >
-                  <SettingsGroup title="Camoufox">
-                    <SettingRow id="native-camoufox-status" title="Provider 状态" help="Camoufox 是占位 Provider。连接、内核和 Profile 生命周期完成接入后才会开放。" control={() => <span className="text-help text-text-soft-400">暂不可用</span>} />
-                    <SettingRow id="native-camoufox-create" title="Profile 创建" help="当前不会创建或启动 Camoufox Profile。" control={() => <span className="text-help text-text-soft-400">未开放</span>} />
-                  </SettingsGroup>
-                </TabPanel>}
-                {labTab === 'shardbrowser' && <TabPanel
-                  tabsId="native-laboratory"
-                  value="shardbrowser"
-                  className="flex min-w-0 flex-col gap-3.5"
-                >
-                  <SettingsGroup title="ShardBrowser">
-                    <SettingRow
-                      id="native-shardbrowser-enable"
-                      title="启用 ShardBrowser"
-                      help="保存后更新浏览器接入和 Workspace 列表。"
-                      control={({ labelId, helpId }) => (
-                        <Switch
-                          aria-labelledby={labelId}
-                          aria-describedby={helpId}
-                          checked={enabled}
-                          disabled={saving || kernelAction !== null || state.loading}
-                          onChange={(value) => {
-                            setDraftEnabled(value)
-                            setSaveError(null)
-                          }}
-                        />
-                      )}
-                    />
-                    <SettingRow
-                      id="native-shardbrowser-connection"
-                      title="已保存的接入状态"
-                      help={state.error ?? (savedEnabled ? '已启用' : '未启用')}
-                      below={
-                        savedEnabled &&
-                        state.probe &&
-                        state.connectionId === connection?.id ? (
-                          <p className="m-0 text-help text-text-sub-600" role="status">
-                            {state.probe.connected ? '接入探测可达' : '接入探测不可达'}
-                            {state.probe.message ? ` · ${state.probe.message}` : ''}
-                          </p>
-                        ) : undefined
+                {labTab === 'cloakbrowser' && (
+                  <TabPanel
+                    tabsId="native-laboratory"
+                    value="cloakbrowser"
+                    className="flex min-w-0 flex-col gap-3.5"
+                  >
+                    <CloakBrowserLab
+                      connection={cloakConnection}
+                      savedEnabled={savedCloakEnabled}
+                      enabled={cloakEnabled}
+                      saving={saving}
+                      probe={
+                        state.connectionId === cloakConnection?.id ? state.probe : null
                       }
+                      onToggle={(value) => {
+                        setDraftCloakEnabled(value)
+                        setSaveError(null)
+                      }}
+                      onBlockChange={setDeleteBlocked}
                     />
-                  </SettingsGroup>
-                  <SettingsGroup title="本地内核">
-                    <SettingRow
-                      id="native-shardbrowser-kernel-status"
-                      title="内核状态"
-                      help={
-                        loadingKernels
-                          ? '正在读取本地清单'
-                          : state.kernels
-                            ? `平台 ${state.kernels.platform}${state.kernels.downloading ? ' · 正在下载' : ''}`
-                            : '本地清单尚未读取成功'
+                  </TabPanel>
+                )}
+                {labTab === 'aliasmode' && (
+                  <TabPanel
+                    tabsId="native-laboratory"
+                    value="aliasmode"
+                    className="flex min-w-0 flex-col gap-3.5"
+                  >
+                    <AliasModeLab
+                      connectionEnabled={savedAliasEnabled}
+                      enabled={aliasEnabled}
+                      saving={saving}
+                      probe={
+                        state.connectionId === aliasConnection?.id ? state.probe : null
                       }
-                      control={() => (
-                        <Button
-                          size="xsmall"
-                          variant="neutral"
-                          mode="stroke"
-                          disabled={loadingKernels || kernelAction !== null || saving}
-                          isLoading={kernelAction === 'refresh'}
-                          onClick={() => void runKernelAction('refresh')}
-                        >
-                          刷新状态
-                        </Button>
-                      )}
-                      below={
-                        <div className="flex flex-col gap-1.5" aria-live="polite">
-                          {statusError && (
-                            <p role="alert" className="m-0 text-help text-error-text">
-                              {statusError}
-                            </p>
-                          )}
-                          {kernelError && (
-                            <p role="alert" className="m-0 text-help text-error-text">
-                              {kernelError}
-                            </p>
-                          )}
-                          {!kernelError && download?.error && (
-                            <p role="alert" className="m-0 text-help text-error-text">
-                              {download.error}
-                            </p>
-                          )}
-                        </div>
-                      }
+                      onToggle={(value) => {
+                        setDraftAliasEnabled(value)
+                        setSaveError(null)
+                      }}
                     />
-                    <SettingRow
-                      id="native-shardbrowser-download"
-                      title="下载官方内核"
-                      help="下载适用于当前平台的官方内核，完成后重新读取本地清单。"
-                      control={() => (
-                        <Button
-                          size="xsmall"
-                          disabled={
-                            kernelBusy ||
-                            saving ||
-                            state.kernels === null ||
-                            statusError !== null
-                          }
-                          isLoading={kernelAction === 'download'}
-                          onClick={() => void runKernelAction('download')}
-                        >
-                          {kernelAction === 'download' || state.kernels?.downloading
-                            ? '正在下载'
-                            : '下载内核'}
-                        </Button>
-                      )}
-                      below={
-                        downloading ? (
-                          <div className="flex flex-col gap-1.5">
-                            <p role="status" className="m-0 text-help text-text-sub-600">
-                              {download && state.kernels?.downloading
-                                ? phaseLabels[download.phase]
-                                : '正在等待下载结果'}
-                              {download?.label && state.kernels?.downloading
-                                ? ` · ${download.label}`
-                                : ''}
+                  </TabPanel>
+                )}
+                {labTab === 'camoufox' && (
+                  <TabPanel
+                    tabsId="native-laboratory"
+                    value="camoufox"
+                    className="flex min-w-0 flex-col gap-3.5"
+                  >
+                    <SettingsGroup title="Camoufox">
+                      <SettingRow
+                        id="native-camoufox-status"
+                        title={t('raccoon.settings.providerStatusTitle')}
+                        help={t('raccoon.settings.camoufoxStatusHelp')}
+                        control={() => (
+                          <span className="text-help text-text-soft-400">
+                            {t('raccoon.settings.unavailableNow')}
+                          </span>
+                        )}
+                      />
+                      <SettingRow
+                        id="native-camoufox-create"
+                        title={t('raccoon.settings.profileCreationTitle')}
+                        help={t('raccoon.settings.camoufoxCreateHelp')}
+                        control={() => (
+                          <span className="text-help text-text-soft-400">
+                            {t('raccoon.settings.notOpenYet')}
+                          </span>
+                        )}
+                      />
+                    </SettingsGroup>
+                  </TabPanel>
+                )}
+                {labTab === 'shardbrowser' && (
+                  <TabPanel
+                    tabsId="native-laboratory"
+                    value="shardbrowser"
+                    className="flex min-w-0 flex-col gap-3.5"
+                  >
+                    <SettingsGroup title="ShardBrowser">
+                      <SettingRow
+                        id="native-shardbrowser-enable"
+                        title={t('raccoon.settings.enableShardBrowserTitle')}
+                        help={t('raccoon.settings.enableShardBrowserHelp')}
+                        control={({ labelId, helpId }) => (
+                          <Switch
+                            aria-labelledby={labelId}
+                            aria-describedby={helpId}
+                            checked={enabled}
+                            disabled={saving || kernelAction !== null || state.loading}
+                            onChange={(value) => {
+                              setDraftEnabled(value)
+                              setSaveError(null)
+                            }}
+                          />
+                        )}
+                      />
+                      <SettingRow
+                        id="native-shardbrowser-connection"
+                        title={t('raccoon.lab.savedConnectionStatus')}
+                        help={
+                          state.error ??
+                          (savedEnabled
+                            ? t('raccoon.lab.enabled')
+                            : t('raccoon.lab.disabled'))
+                        }
+                        below={
+                          savedEnabled &&
+                          state.probe &&
+                          state.connectionId === connection?.id ? (
+                            <p className="m-0 text-help text-text-sub-600" role="status">
+                              {state.probe.connected
+                                ? t('raccoon.lab.probeReachable')
+                                : t('raccoon.lab.probeUnreachable')}
+                              {state.probe.message ? ` / ${state.probe.message}` : ''}
                             </p>
-                            {download?.phase === 'downloading' &&
-                            download.percent !== null ? (
-                              <ProgressBar
-                                aria-label="ShardBrowser 内核下载进度"
-                                value={download.percent}
-                                showValue
-                              />
-                            ) : (
-                              <progress
-                                aria-label="ShardBrowser 内核准备进度"
-                                className="h-1.5 w-full accent-primary-base"
-                              />
+                          ) : undefined
+                        }
+                      />
+                    </SettingsGroup>
+                    <SettingsGroup
+                      title={t('raccoon.lab.localEngineTitle')}
+                      help={t('raccoon.settings.shardLocalEngineHelp')}
+                    >
+                      <SettingRow
+                        id="native-shardbrowser-kernel-status"
+                        title={t('raccoon.lab.autoUpdateTitle')}
+                        help={shardUpdateStatus}
+                        control={
+                          downloading || updateDownloading
+                            ? () => (
+                                <Button
+                                  size="xsmall"
+                                  variant="error"
+                                  mode="stroke"
+                                  disabled={saving || statusError !== null || cancelling}
+                                  isLoading={kernelAction === 'cancel'}
+                                  onClick={() => void runKernelAction('cancel')}
+                                >
+                                  {cancelling
+                                    ? t('raccoon.settings.phaseCancelling')
+                                    : t('raccoon.settings.cancelDownload')}
+                                </Button>
+                              )
+                            : undefined
+                        }
+                        below={
+                          <div className="flex flex-col gap-1.5" aria-live="polite">
+                            {downloading || updateDownloading ? (
+                              <>
+                                <p
+                                  role="status"
+                                  className="m-0 text-help text-text-sub-600"
+                                >
+                                  {download && downloading
+                                    ? download.queued
+                                      ? t('raccoon.settings.foregroundQueueSwitch')
+                                      : phaseLabels[download.phase]
+                                    : t('raccoon.lab.preparingBgDownload')}
+                                  {download?.label && downloading
+                                    ? ` / ${download.label}`
+                                    : ''}
+                                </p>
+                                {download?.phase === 'downloading' &&
+                                download.percent !== null ? (
+                                  <ProgressBar
+                                    aria-label={t(
+                                      'raccoon.settings.engineDownloadProgressLabel',
+                                    )}
+                                    value={download.percent}
+                                    showValue
+                                  />
+                                ) : (
+                                  <progress
+                                    aria-label={t(
+                                      'raccoon.settings.enginePrepareProgressLabel',
+                                    )}
+                                    className="h-[6px] w-full accent-primary-base"
+                                  />
+                                )}
+                                {download?.phase === 'downloading' && (
+                                  <p className="m-0 text-help tabular-nums text-text-sub-600">
+                                    {(download.receivedBytes / 1024 / 1024).toFixed(1)}{' '}
+                                    MiB
+                                    {download.totalBytes !== null
+                                      ? ` / ${(download.totalBytes / 1024 / 1024).toFixed(1)} MiB`
+                                      : ` / ${t('raccoon.lab.unknownTotalSize')}`}
+                                  </p>
+                                )}
+                              </>
+                            ) : download?.phase === 'cancelled' ? (
+                              <p
+                                role="status"
+                                className="m-0 text-help text-text-sub-600"
+                              >
+                                {t('raccoon.settings.downloadCanceledNote')}
+                              </p>
+                            ) : null}
+                            {statusError && (
+                              <p role="alert" className="m-0 text-help text-error-text">
+                                {statusError}
+                              </p>
                             )}
-                            {download?.phase === 'downloading' && (
-                              <p className="m-0 text-help tabular-nums text-text-sub-600">
-                                {(download.receivedBytes / 1024 / 1024).toFixed(1)} MiB
-                                {download.totalBytes !== null
-                                  ? ` / ${(download.totalBytes / 1024 / 1024).toFixed(1)} MiB`
-                                  : ' · 总大小未知'}
+                            {kernelError && (
+                              <p role="alert" className="m-0 text-help text-error-text">
+                                {kernelError}
+                              </p>
+                            )}
+                            {!kernelError && shardUpdate.error && (
+                              <p role="alert" className="m-0 text-help text-error-text">
+                                {shardUpdate.error}
+                              </p>
+                            )}
+                            {!kernelError && !shardUpdate.error && download?.error && (
+                              <p role="alert" className="m-0 text-help text-error-text">
+                                {download.error}
                               </p>
                             )}
                           </div>
-                        ) : undefined
-                      }
-                    />
-                    {state.kernels?.installed.map((kernel) => (
-                      <SettingRow
-                        key={kernel.version}
-                        id={`native-kernel-${kernel.version}`}
-                        title={kernel.version}
-                        help="已安装"
-                        control={() => (
-                          <Button
-                            size="xsmall"
-                            variant="error"
-                            mode="ghost"
-                            aria-label={`删除内核 ${kernel.version}`}
-                            disabled={kernelBusy || saving || statusError !== null}
-                            onClick={() => {
-                              setDeleteError(null)
-                              setDeleteVersion(kernel.version)
-                            }}
-                          >
-                            删除
-                          </Button>
-                        )}
+                        }
                       />
-                    ))}
-                    {state.kernels?.installed.length === 0 && (
+                      {state.kernels?.installed.map((kernel) => (
+                        <SettingRow
+                          key={kernel.version}
+                          id={`native-kernel-${kernel.version}`}
+                          title={kernel.version}
+                          help={t('raccoon.lab.installed')}
+                          control={() => (
+                            <Button
+                              size="xsmall"
+                              variant="error"
+                              mode="ghost"
+                              aria-label={t('raccoon.settings.deleteEngineAria', {
+                                version: kernel.version,
+                              })}
+                              disabled={kernelBusy || saving || statusError !== null}
+                              onClick={() => {
+                                setDeleteError(null)
+                                setDeleteVersion(kernel.version)
+                              }}
+                            >
+                              {t('commands.delete')}
+                            </Button>
+                          )}
+                        />
+                      ))}
+                      {state.kernels?.installed.length === 0 && (
+                        <SettingRow
+                          id="native-kernels-empty"
+                          title={t('raccoon.lab.noEngineInstalledTitle')}
+                          help={t('raccoon.settings.shardNoEngineHelp')}
+                        />
+                      )}
+                    </SettingsGroup>
+                    <SettingsGroup
+                      title={t('raccoon.settings.officialFpLibTitle')}
+                      help={t('raccoon.settings.officialFpLibHelp')}
+                    >
                       <SettingRow
-                        id="native-kernels-empty"
-                        title="尚未安装内核"
-                        help="下载完成后可在此查看已安装版本。"
+                        id="native-shardbrowser-fingerprints"
+                        title={t('raccoon.settings.deviceFingerprintsTitle')}
+                        help={
+                          fingerprintError
+                            ? t('raccoon.settings.fpSyncFailedRetry')
+                            : !fingerprintLibrary
+                              ? t('raccoon.settings.readingLocalFpLib')
+                              : [
+                                    'checking',
+                                    'preparing',
+                                    'downloading',
+                                    'extracting',
+                                    'verifying',
+                                  ].includes(fingerprintLibrary.phase)
+                                ? t('raccoon.settings.syncingOfficialFpLib')
+                                : fingerprintLibrary.officialCount > 0
+                                  ? t('raccoon.settings.fpCountsWithOfficial', {
+                                      official: fingerprintLibrary.officialCount,
+                                      engine: fingerprintLibrary.kernelCount,
+                                      custom: fingerprintLibrary.customCount,
+                                      total: fingerprintLibrary.totalCount,
+                                    })
+                                  : t('raccoon.settings.fpCountsPendingOfficial', {
+                                      engine: fingerprintLibrary.kernelCount,
+                                      custom: fingerprintLibrary.customCount,
+                                      total: fingerprintLibrary.totalCount,
+                                    })
+                        }
+                        below={
+                          fingerprintError ? (
+                            <p role="alert" className="m-0 text-help text-error-text">
+                              {fingerprintError}
+                            </p>
+                          ) : fingerprintLibrary?.error ? (
+                            <p role="alert" className="m-0 text-help text-error-text">
+                              {fingerprintLibrary.error}
+                            </p>
+                          ) : fingerprintLibrary?.etag ? (
+                            <p className="m-0 text-help text-text-sub-600">
+                              {fingerprintLibrary.checkedAt
+                                ? t('raccoon.settings.fpEtagUpdated', {
+                                    etag: fingerprintLibrary.etag.slice(0, 12),
+                                    when: new Date(
+                                      fingerprintLibrary.checkedAt,
+                                    ).toLocaleString(),
+                                  })
+                                : `ETag ${fingerprintLibrary.etag.slice(0, 12)}`}
+                            </p>
+                          ) : undefined
+                        }
                       />
-                    )}
-                  </SettingsGroup>
-                </TabPanel>}
+                    </SettingsGroup>
+                  </TabPanel>
+                )}
               </>
             )}
           </TabPanel>
@@ -864,18 +1125,25 @@ export function NativeSettingsPage() {
         dirty={dirty}
         saving={saving}
         error={saveError}
-        held={kernelAction !== null || deleteBlocked ? '请等待内核操作完成' : null}
+        held={
+          probeProblem ??
+          (kernelAction !== null || deleteBlocked
+            ? t('raccoon.settings.waitForEngineOp')
+            : null)
+        }
         onSave={() => void save()}
         onDiscard={discard}
       />
       <DialogModal
         open={deleteVersion !== null}
         onClose={closeDelete}
-        title="删除 ShardBrowser 内核"
-        subtitle={`确认删除版本 ${deleteVersion ?? ''}？仍被 Profile 绑定的版本将由原生服务拒绝删除。`}
-        confirmLabel="删除内核"
+        title={t('raccoon.settings.deleteEngineTitle')}
+        subtitle={t('raccoon.cloakLab.deleteEngineSubtitle', {
+          version: deleteVersion ?? '',
+        })}
+        confirmLabel={t('raccoon.cloakLab.deleteEngineConfirm')}
         confirmVariant="error"
-        cancelLabel="取消"
+        cancelLabel={t('confirm.cancel')}
         onCancel={closeDelete}
         isLoading={kernelAction === 'delete'}
         isDisabled={

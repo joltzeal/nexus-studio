@@ -364,6 +364,9 @@ importers:
       '@tauri-apps/plugin-updater':
         specifier: ~2.14.0
         version: 2.14.0
+      dompurify:
+        specifier: 3.5.0
+        version: 3.5.0
       flag-icons:
         specifier: ^7.5.0
         version: 7.6.0
@@ -535,8 +538,8 @@ importers:
   packages/browser-runtime:
     dependencies:
       cloakbrowser:
-        specifier: 0.6.3
-        version: 0.6.3(mmdb-lib@3.0.2)(playwright-core@1.64.0)(socks-proxy-agent@10.0.0(supports-color@10.2.2))
+        specifier: 0.7.3
+        version: 0.7.3(mmdb-lib@3.0.2)(playwright-core@1.64.0)(socks-proxy-agent@10.0.0(supports-color@10.2.2))
       playwright-core:
         specifier: 1.64.0
         version: 1.64.0
@@ -3437,6 +3440,9 @@ packages:
   '@types/sanitize-html@2.16.2':
     resolution: {integrity: sha512-kuAbgDCFv418flrp3z4o/4ufLA/5ovmXRH0L419iZCPGO7w00znjeDI5Wy/KZWNIBpDQc7hucCK+J5almB6FyA==}
 
+  '@types/trusted-types@2.0.7':
+    resolution: {integrity: sha512-ScaPdn1dQczgbl0QFTeTOmVHFULt394XJgOQNoyVhZ6r2vLnMLJfBPd53SB52T/3G36VI1/g2MZaX0cwDuXsfw==}
+
   '@types/validate-npm-package-name@4.0.2':
     resolution: {integrity: sha512-lrpDziQipxCEeK5kWxvljWYhUvOiB2A9izZd9B2AFarYAkqZshb4lPbRs7zKEic6eGtH8V/2qJW+dPp9OtF6bw==}
 
@@ -3793,13 +3799,13 @@ packages:
     resolution: {integrity: sha512-ywqV+5MmyL4E7ybXgKys4DugZbX0FC6LnwrhjuykIjnK9k8OQacQ7axGKnjDXWNhns0xot3bZI5h55H8yo9cJg==}
     engines: {node: '>=6'}
 
-  cloakbrowser@0.6.3:
-    resolution: {integrity: sha512-mkogz/HHYPsd01rhRyLfU5raXeGbZVv2m5bmVr+6qAqlN8zK6gA5NOaNcaGhj2wCPeJc/xT/Rxglu9MCF8ZqQw==}
+  cloakbrowser@0.7.3:
+    resolution: {integrity: sha512-OAWThciCtQlnMniu5mmpQLuLejdKU8/O34/au/y3eBHHVeYpiN/LLAxityYxhQoitTpPeGx5Pv4OahTkZ2iijg==}
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
     peerDependencies:
       mmdb-lib: '>=2.0.0'
-      playwright-core: '>=1.53.0'
+      playwright-core: '>=1.53.0 <1.66.0'
       puppeteer-core: '>=21.0.0'
       socks-proxy-agent: '>=10.0.0'
     peerDependenciesMeta:
@@ -4026,6 +4032,9 @@ packages:
   domhandler@6.0.1:
     resolution: {integrity: sha512-gYzvtM72ZtxQO0T048kd6HWSbbGCNOUwcnfQ01cqIJ4X2IYKFFHZ5mKvrQETcFXxsRObZulDaKmy//R7TPtsBg==}
     engines: {node: '>=20.19.0'}
+
+  dompurify@3.5.0:
+    resolution: {integrity: sha512-LYC0ZkE8P1V42JsRYTwMdme/2ET8SpOc5AA2eOFjP/IadvRd2fwiT4TVz5vkfy0XUx12aS2UaRkTnfVPNOv9vw==}
 
   domutils@3.2.2:
     resolution: {integrity: sha512-6kZKyUajlDuqlHKVX1w7gyslj9MPIXzIFiz/rGu35uC1wMi+kMhQwGhl4lt9unC9Vb9INnY9Z3/ZA3+FhASLaw==}
@@ -8657,6 +8666,9 @@ snapshots:
     dependencies:
       htmlparser2: 12.0.0
 
+  '@types/trusted-types@2.0.7':
+    optional: true
+
   '@types/validate-npm-package-name@4.0.2': {}
 
   '@typescript-eslint/eslint-plugin@8.72.0(@typescript-eslint/parser@8.72.0(eslint@10.13.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3))(eslint@10.13.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@5.8.3)':
@@ -9185,7 +9197,7 @@ snapshots:
 
   cli-spinners@2.9.2: {}
 
-  cloakbrowser@0.6.3(mmdb-lib@3.0.2)(playwright-core@1.64.0)(socks-proxy-agent@10.0.0(supports-color@10.2.2)):
+  cloakbrowser@0.7.3(mmdb-lib@3.0.2)(playwright-core@1.64.0)(socks-proxy-agent@10.0.0(supports-color@10.2.2)):
     dependencies:
       tar: 7.5.22
     optionalDependencies:
@@ -9356,6 +9368,10 @@ snapshots:
   domhandler@6.0.1:
     dependencies:
       domelementtype: 3.0.0
+
+  dompurify@3.5.0:
+    optionalDependencies:
+      '@types/trusted-types': 2.0.7
 
   domutils@3.2.2:
     dependencies:

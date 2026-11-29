@@ -69,7 +69,7 @@ export function AgentEvents({
     <section className="flex min-w-0 flex-col gap-3" aria-label="执行事件">
       <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
         <strong>执行事件</strong>
-        <span>游标 {stream.cursor} · 保留最近 500 条</span>
+        <span>游标 {stream.cursor} — 保留最近 500 条</span>
         <Button
           variant="outline"
           disabled={loading}
@@ -89,11 +89,11 @@ export function AgentEvents({
         </Alert>
       ) : null}
       {!loaded && !error ? (
-        <Skeleton className="h-16 w-full" aria-label="读取事件" />
+        <Skeleton className="h-[64px] w-full" aria-label="读取事件" />
       ) : null}
-      <ol className="m-0 flex max-h-64 list-none flex-col gap-2 overflow-auto p-0 [&_li]:flex [&_li]:flex-wrap [&_li]:items-baseline [&_li]:gap-2 [&_li]:wrap-anywhere [&_li]:text-help [&_time]:text-text-sub-600">
+      <ol className="m-0 flex max-h-[256px] list-none flex-col gap-2 overflow-auto p-0 [&_li]:flex [&_li]:flex-wrap [&_li]:items-baseline [&_li]:gap-2 [&_li]:wrap-anywhere [&_time]:text-text-sub-600">
         {stream.items.map((event) => (
-          <li key={event.sequence}>
+          <li key={event.sequence} className="text-help">
             <time dateTime={event.createdAt}>
               {new Date(event.createdAt).toLocaleTimeString()}
             </time>

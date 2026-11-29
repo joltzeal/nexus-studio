@@ -22,20 +22,14 @@ import {
   FieldLabel,
   LabeledSelect,
   Skeleton,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
 } from './controls'
 
 import { Input, Textarea } from '@proxyshard/shardx-ui-kit'
 
 import { navigateDetail } from '../../../raccoon/plugins/detail-navigation'
 import { PeekIcon } from '../../../shared/icons'
-import { agentError, controlAgentItem, listAgentItems } from './api'
-import { AgentPagination } from './agent-pagination'
+import { agentError, controlAgentItem } from './api'
+import { fetchAllAgentItems } from './fetch-all'
 import { ArtifactCover } from './artifact-cover'
 import { englishText } from './assignment'
 import { recoveryHint } from './presentation'
@@ -69,45 +63,49 @@ export function JobItems({
   revision?: number
   onChanged?: () => void
 }) {
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
   const [attentionOnly, setAttentionOnly] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [selected, setSelected] = useState<AgentItemView | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const result = useAgentQuery(
-    JSON.stringify([jobId, page, pageSize, attentionOnly, attempt, revision]),
-    () => listAgentItems(jobId, page, pageSize, attentionOnly),
+    JSON.stringify([jobId, attentionOnly, attempt, revision]),
+    () => fetchAllAgentItems(jobId, attentionOnly),
     3000,
   )
   return (
     <section
-      className="flex min-w-0 flex-col gap-3 border-t border-stroke-soft-200 pt-3"
+      className="flex min-w-0 flex-col gap-2.5"
       aria-label={`${windowName} 商品进度与审查`}
     >
-      <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
-        <strong>{windowName} · 商品进度与审查</strong>
-        <Button
-          size="sm"
-          variant={attentionOnly ? 'secondary' : 'outline'}
-          onClick={() => {
-            setAttentionOnly((value) => !value)
-            setPage(1)
-          }}
-        >
-          {attentionOnly ? '显示全部商品' : '只看待处理'}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={result.loading}
-          onClick={() => setAttempt((value) => value + 1)}
-        >
-          刷新商品
-        </Button>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-help">
+        <div className="flex min-w-0 items-center gap-2">
+          <strong className="truncate">{windowName} — 商品进度与审查</strong>
+          {result.data ? (
+            <span className="shrink-0 text-text-sub-600 tabular-nums">
+              共 {result.data.items.length} 件
+            </span>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            size="sm"
+            variant={attentionOnly ? 'secondary' : 'outline'}
+            onClick={() => setAttentionOnly((value) => !value)}
+          >
+            {attentionOnly ? '显示全部商品' : '只看待处理'}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={result.loading}
+            onClick={() => setAttempt((value) => value + 1)}
+          >
+            刷新商品
+          </Button>
+        </div>
       </div>
       {notice ? (
-        <p role="status" className="text-help text-text-sub-600">
+        <p role="status" className="m-0 text-help text-text-sub-600">
           {notice}
         </p>
       ) : null}
@@ -116,41 +114,35 @@ export function JobItems({
           <AlertDescription>{result.error}</AlertDescription>
         </Alert>
       ) : null}
-      {result.loading ? <Skeleton className="h-24 w-full" /> : null}
+      {result.loading ? <Skeleton className="h-[72px] w-full" /> : null}
       {result.data ? (
-        <>
-          <div className="min-w-0 overflow-x-auto">
-            <Table aria-label="商品任务进度">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>商品 / 当前文案</TableHead>
-                  <TableHead>状态</TableHead>
-                  <TableHead>原因与恢复</TableHead>
-                  <TableHead>操作</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {result.data.items.map((item) => (
-                  <TableRow key={item.productId}>
-                    <TableCell>
-                      <div className="inline-flex min-w-0 items-center gap-2">
-                        <ArtifactCover
-                          jobId={jobId}
-                          artifactId={item.artifactId}
-                          title={item.title || item.originalTitle}
-                        />
-                        <Button
-                          variant="link"
-                          size="sm"
-                          onClick={() =>
-                            navigateDetail({ kind: 'product', id: item.productId })
-                          }
-                        >
-                          {item.title || item.originalTitle || '查看商品'}
-                        </Button>
-                      </div>
-                    </TableCell>
-                    <TableCell>
+        <div
+          className="flex flex-col gap-2"
+          aria-label="商品任务进度"
+        >
+          {result.data.items.map((item) => (
+            <div
+              key={item.productId}
+              className="flex min-w-0 flex-col gap-1.5 rounded-control bg-bg-weak-50 p-2.5 text-help"
+            >
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <ArtifactCover
+                    jobId={jobId}
+                    artifactId={item.artifactId}
+                    title={item.title || item.originalTitle}
+                  />
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <Button
+                      variant="link"
+                      size="sm"
+                      onClick={() =>
+                        navigateDetail({ kind: 'product', id: item.productId })
+                      }
+                    >
+                      {item.title || item.originalTitle || '查看商品'}
+                    </Button>
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <Badge
                         variant={
                           [
@@ -165,51 +157,39 @@ export function JobItems({
                       >
                         {ITEM_LABELS[item.state] ?? '处理中'}
                       </Badge>
-                      <p className="text-help text-text-sub-600">
+                      <span className="text-micro text-text-soft-400 tabular-nums">
                         修订 {item.controlRevision}
-                      </p>
-                    </TableCell>
-                    <TableCell>
-                      <p>{item.reason || '—'}</p>
-                      <p className="text-help text-text-sub-600">
-                        {recoveryHint(item.state)}
-                      </p>
-                    </TableCell>
-                    <TableCell>
-                      <Button
-                        size="icon"
-                        aria-label="查看与处理"
-                        variant="outline"
-                        disabled={!!result.error}
-                        onClick={() => {
-                          setNotice(null)
-                          setSelected(item)
-                        }}
-                      >
-                        <PeekIcon className="size-3.5" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-            {!result.data.items.length ? (
-              <p className="text-help text-text-sub-600">没有匹配的商品任务。</p>
-            ) : null}
-          </div>
-          <AgentPagination
-            label="商品"
-            total={result.data.total}
-            page={result.data.page}
-            pageSize={pageSize}
-            busy={result.loading}
-            onPage={setPage}
-            onPageSize={(size) => {
-              setPageSize(size)
-              setPage(1)
-            }}
-          />
-        </>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <Button
+                  size="icon"
+                  aria-label="查看与处理"
+                  variant="outline"
+                  disabled={!!result.error}
+                  onClick={() => {
+                    setNotice(null)
+                    setSelected(item)
+                  }}
+                >
+                  <PeekIcon className="size-3.5" />
+                </Button>
+              </div>
+              {item.reason ? (
+                <p className="m-0 whitespace-pre-wrap text-text-strong-950 wrap-anywhere">
+                  {item.reason}
+                </p>
+              ) : null}
+              <p className="m-0 text-text-sub-600 wrap-anywhere">
+                {recoveryHint(item.state)}
+              </p>
+            </div>
+          ))}
+          {!result.data.items.length ? (
+            <p className="m-0 text-help text-text-sub-600">没有匹配的商品任务。</p>
+          ) : null}
+        </div>
       ) : null}
       {selected ? (
         <ItemReview
@@ -218,8 +198,8 @@ export function JobItems({
           jobState={jobState}
           onClose={() => setSelected(null)}
           onReload={async () => {
-            const fresh = await listAgentItems(jobId, page, pageSize, attentionOnly)
-            const item = fresh.items.find((item) => item.productId === selected.productId)
+            const fresh = await fetchAllAgentItems(jobId, attentionOnly)
+            const item = fresh.items.find((entry) => entry.productId === selected.productId)
             if (!item) throw new Error('商品已离开当前结果，请关闭后刷新列表核对。')
             setSelected(item)
             setAttempt((value) => value + 1)
@@ -366,13 +346,13 @@ export function ItemReview({
               {item.reason || '暂无额外判断原因。'} {reason ?? recoveryHint(item.state)}
             </AlertDescription>
           </Alert>
-          <div className="grid min-w-0 grid-cols-2 gap-3 [&>section]:min-w-0 [&>section]:border-r [&>section]:border-stroke-soft-200 [&>section]:pr-3 [&_textarea]:min-h-40">
+          <div className="grid min-w-0 grid-cols-2 gap-3 [&>section]:min-w-0 [&>section]:border-r [&>section]:border-stroke-soft-200 [&>section]:pr-3 [&_textarea]:min-h-[160px]">
             <section>
               <strong>原始资料</strong>
               <p className="my-3 max-w-[440px] whitespace-pre-wrap text-help font-semibold wrap-anywhere">
                 {item.originalTitle || '无标题'}
               </p>
-              <p className="max-h-64 max-w-[440px] overflow-auto whitespace-pre-wrap text-help wrap-anywhere">
+              <p className="max-h-[256px] max-w-[440px] overflow-auto whitespace-pre-wrap text-help wrap-anywhere">
                 {item.originalDescription || '无描述'}
               </p>
             </section>

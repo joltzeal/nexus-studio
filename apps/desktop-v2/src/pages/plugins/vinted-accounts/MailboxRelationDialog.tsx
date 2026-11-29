@@ -34,8 +34,6 @@ export function MailboxRelationDialog({
       emailPlugin.methods.includes(method),
     )
   const [query, setQuery] = useState('')
-  const [page, setPage] = useState(1)
-  const [total, setTotal] = useState(0)
   const [mailboxes, setMailboxes] = useState<MailboxIdentity[]>([])
   const [accounts, setAccounts] = useState<AccountMailboxTarget[]>([])
   const [pending, setPending] = useState<{
@@ -54,29 +52,41 @@ export function MailboxRelationDialog({
     if (account && !canChooseMailbox) return
     setLoading(true)
     setError(null)
-    const operation = account
-      ? accountsApi.emailTargets(query, page, 20)
-      : accountsApi.mailboxTargets(query, page, 20)
-    void operation
-      .then(
-        (result) => {
-          if (!live || request !== reads.current) return
-          setTotal(result.total)
-          if (account) setMailboxes(result.items as MailboxIdentity[])
-          else setAccounts(result.items as AccountMailboxTarget[])
-        },
-        (cause) => {
-          if (live && request === reads.current)
-            setError(cause instanceof Error ? cause.message : '关系列表读取失败')
-        },
-      )
-      .finally(() => {
-        if (live && request === reads.current) setLoading(false)
-      })
+    if (account) {
+      void accountsApi
+        .emailTargetsAll(query)
+        .then(
+          (items) => {
+            if (live && request === reads.current) setMailboxes(items)
+          },
+          (cause) => {
+            if (live && request === reads.current)
+              setError(cause instanceof Error ? cause.message : '关系列表读取失败')
+          },
+        )
+        .finally(() => {
+          if (live && request === reads.current) setLoading(false)
+        })
+    } else {
+      void accountsApi
+        .mailboxTargetsAll(query)
+        .then(
+          (items) => {
+            if (live && request === reads.current) setAccounts(items)
+          },
+          (cause) => {
+            if (live && request === reads.current)
+              setError(cause instanceof Error ? cause.message : '关系列表读取失败')
+          },
+        )
+        .finally(() => {
+          if (live && request === reads.current) setLoading(false)
+        })
+    }
     return () => {
       live = false
     }
-  }, [account, query, page, canChooseMailbox])
+  }, [account, query, canChooseMailbox])
   async function save() {
     if (!pending || !task.acquire()) return
     const token = task.begin()
@@ -89,13 +99,11 @@ export function MailboxRelationDialog({
         setPending(null)
         if (account) onSaved()
         else {
-          setPage(1)
           setQuery('')
           reads.current++
-          const result = await accountsApi.mailboxTargets('', 1, 20)
+          const items = await accountsApi.mailboxTargetsAll('')
           if (task.current(token)) {
-            setAccounts(result.items)
-            setTotal(result.total)
+            setAccounts(items)
           }
         }
       }
@@ -109,6 +117,7 @@ export function MailboxRelationDialog({
       if (task.current(token)) setBusy(false)
     }
   }
+  const shownCount = account ? mailboxes.length : accounts.length
   return (
     <DialogModal
       open
@@ -191,12 +200,9 @@ export function MailboxRelationDialog({
                   inputSize="xsmall"
                   label={account ? '搜索邮箱' : '搜索账号'}
                   value={query}
-                  onChange={(event) => {
-                    setQuery(event.target.value)
-                    setPage(1)
-                  }}
+                  onChange={(event) => setQuery(event.target.value)}
                 />
-                <div className="max-h-72 overflow-y-auto divide-y divide-stroke-soft-200">
+                <div className="max-h-[320px] overflow-y-auto divide-y divide-stroke-soft-200">
                   {account
                     ? mailboxes.map((item) => (
                         <div
@@ -205,7 +211,7 @@ export function MailboxRelationDialog({
                         >
                           <span className="truncate text-secondary text-text-sub-600">
                             {item.email}
-                            {item.enabled ? '' : ' · 已暂停'}
+                            {item.enabled ? '' : ' / 已暂停'}
                           </span>
                           <Button
                             size="xsmall"
@@ -263,36 +269,18 @@ export function MailboxRelationDialog({
                           </Button>
                         </div>
                       ))}
-                  {!loading && !(account ? mailboxes.length : accounts.length) && (
+                  {!loading && shownCount === 0 && (
                     <p className="text-secondary text-text-soft-400">没有匹配结果</p>
                   )}
                   {loading && (
                     <p className="text-secondary text-text-soft-400">读取中…</p>
                   )}
                 </div>
-                <div className="flex items-center justify-end gap-2">
-                  <span className="text-secondary text-text-soft-400">
-                    第 {page} / {Math.max(1, Math.ceil(total / 20))} 页
-                  </span>
-                  <Button
-                    size="xsmall"
-                    mode="stroke"
-                    variant="neutral"
-                    disabled={loading || page <= 1}
-                    onClick={() => setPage(page - 1)}
-                  >
-                    上一页
-                  </Button>
-                  <Button
-                    size="xsmall"
-                    mode="stroke"
-                    variant="neutral"
-                    disabled={loading || page * 20 >= total}
-                    onClick={() => setPage(page + 1)}
-                  >
-                    下一页
-                  </Button>
-                </div>
+                {!loading && shownCount > 0 && (
+                  <div className="flex items-center justify-end text-secondary text-text-soft-400 tabular-nums">
+                    共 {shownCount} 项
+                  </div>
+                )}
               </>
             )}
           </>

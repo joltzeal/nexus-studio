@@ -39,6 +39,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }))
 const input = {
   operationId: ids.operation,
   preset: 'post_listing' as const,
+  confirmDirect: false,
   instruction: '',
   concurrency: 3,
   assignments: [
@@ -154,6 +155,28 @@ describe('sales Agent native and plugin boundaries', () => {
     expect(invokeBrowser).toHaveBeenLastCalledWith('sales_agent_batch_list', {
       page: 1,
       pageSize: 20,
+    })
+  })
+
+  it('forwards explicit connectionId to batch listings and filters foreign-Workspace batches', async () => {
+    const scopedBatch = { ...batch, connectionId: 'conn-a' }
+    const foreignBatch = { ...batch, id: ids.otherWindow, connectionId: 'conn-b' }
+    vi.mocked(invokeBrowser).mockResolvedValue({
+      items: [scopedBatch, foreignBatch],
+      total: 2,
+      page: 1,
+      pageSize: 20,
+    })
+    await expect(listAgentBatches(1, 20, 'conn-a')).resolves.toEqual({
+      items: [scopedBatch],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    })
+    expect(invokeBrowser).toHaveBeenLastCalledWith('sales_agent_batch_list', {
+      page: 1,
+      pageSize: 20,
+      connectionId: 'conn-a',
     })
   })
 

@@ -1,4 +1,5 @@
 import { Button, IconButton } from '@proxyshard/shardx-ui-kit'
+import { useT } from '../../shared/i18n'
 import { usePluginCatalog } from './catalog'
 import { navigateDetail } from './detail-navigation'
 import { PluginNavigationIcon } from './PluginNavigationIcon'
@@ -15,6 +16,7 @@ export function AgentHistoryAction({
   compact?: boolean
   beforeOpen?: () => void
 }) {
+  const t = useT()
   const plugin = usePluginCatalog((state) =>
     state.plugins.find((item) => item.id === 'studio.sales-agent'),
   )
@@ -26,7 +28,7 @@ export function AgentHistoryAction({
   }
   return compact ? (
     <IconButton
-      label="查看 Ecom Agent 运行记录"
+      label={t('raccoon.plugins.viewAgentHistory')}
       size="3xsmall"
       variant="neutral"
       mode="ghost"
@@ -41,7 +43,7 @@ export function AgentHistoryAction({
       leftIcon={icon}
       onClick={onClick}
     >
-      查看 Ecom Agent 运行记录
+      {t('raccoon.plugins.viewAgentHistory')}
     </Button>
   )
 }

@@ -278,14 +278,14 @@ export function ProvidersDialog({
                       <div className="min-w-0">
                         <p className="truncate text-body">{subscription.name}</p>
                         <p className="text-secondary text-text-sub-600">
-                          {PROXY_PRODUCT_LABELS[subscription.productType]} ·{' '}
+                          {PROXY_PRODUCT_LABELS[subscription.productType]} /{' '}
                           {subscription.source === 'manual' ? '手动上传' : 'API 同步'}
-                          {' · '}
+                          {' / '}
                           {subscription.memberCount} 条代理
                           {subscription.expiresAt &&
-                            ` · 到期 ${new Date(subscription.expiresAt).toLocaleString()}`}
-                          {subscription.expired && ' · 已到期'}
-                          {!subscription.enabled && ' · 已停用'}
+                            ` / 到期 ${new Date(subscription.expiresAt).toLocaleString()}`}
+                          {subscription.expired && ' / 已到期'}
+                          {!subscription.enabled && ' / 已停用'}
                         </p>
                       </div>
                       {subscription.source === 'manual' && (

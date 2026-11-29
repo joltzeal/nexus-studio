@@ -243,7 +243,16 @@ impl GroupStore {
     pub fn delete_for_connection(&self, connection_id: &str, id: &str) -> Result<(), String> {
         self.connection_provider(connection_id)?;
         Uuid::parse_str(id).map_err(|_| "文件夹标识无效")?;
-        let changed = open_database(&self.path)?
+        let mut db = open_database(&self.path)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "无法删除文件夹")?;
+        tx.execute(
+            "DELETE FROM shardbrowser_bookmarks WHERE connection_id = ?1 AND folder_id = ?2",
+            params![connection_id, id],
+        )
+        .map_err(|_| "无法清理文件夹书签")?;
+        let changed = tx
             .execute(
                 "DELETE FROM groups WHERE id = ?1 AND connection_id = ?2",
                 params![id, connection_id],
@@ -252,6 +261,7 @@ impl GroupStore {
         if changed == 0 {
             return Err("文件夹不存在".into());
         }
+        tx.commit().map_err(|_| "无法删除文件夹")?;
         Ok(())
     }
 
@@ -357,44 +367,6 @@ fn validate(name: &str, note: &str) -> Result<(String, String), String> {
     Ok((name.into(), note.into()))
 }
 
-#[tauri::command]
-pub fn group_list(
-    state: tauri::State<'_, GroupStore>,
-    provider_id: BrowserProviderId,
-) -> Result<Vec<Group>, String> {
-    state.list(provider_id)
-}
-
-#[tauri::command]
-pub fn group_create(
-    state: tauri::State<'_, GroupStore>,
-    provider_id: BrowserProviderId,
-    name: String,
-    note: String,
-) -> Result<Group, String> {
-    state.create(provider_id, &name, &note)
-}
-
-#[tauri::command]
-pub fn group_update(
-    state: tauri::State<'_, GroupStore>,
-    provider_id: BrowserProviderId,
-    id: String,
-    name: String,
-    note: String,
-) -> Result<(), String> {
-    state.update(provider_id, &id, &name, &note)
-}
-
-#[tauri::command]
-pub fn group_delete(
-    state: tauri::State<'_, GroupStore>,
-    provider_id: BrowserProviderId,
-    id: String,
-) -> Result<(), String> {
-    state.delete(provider_id, &id)
-}
-
 /// Native Folder response consumed by desktop-v2.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -412,6 +384,10 @@ fn folder_error(message: String) -> BrowserError {
     BrowserError::new("folder_failed", message)
 }
 
+fn folder_interrupted(_: impl std::fmt::Display) -> BrowserError {
+    BrowserError::new("task_interrupted", "文件夹操作任务中断")
+}
+
 impl From<Group> for Folder {
     fn from(group: Group) -> Self {
         Self {
@@ -427,18 +403,23 @@ impl From<Group> for Folder {
 }
 
 #[tauri::command]
-pub fn browser_folder_list(
+pub async fn browser_folder_list(
     state: tauri::State<'_, GroupStore>,
     connection_id: String,
 ) -> BrowserResult<Vec<Folder>> {
-    state
-        .list_for_connection(&connection_id)
-        .map(|groups| groups.into_iter().map(Folder::from).collect())
-        .map_err(folder_error)
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .list_for_connection(&connection_id)
+            .map(|groups| groups.into_iter().map(Folder::from).collect())
+            .map_err(folder_error)
+    })
+    .await
+    .map_err(folder_interrupted)?
 }
 
 #[tauri::command]
-pub fn browser_folder_create(
+pub async fn browser_folder_create(
     state: tauri::State<'_, GroupStore>,
     connection_id: String,
     name: String,
@@ -446,22 +427,27 @@ pub fn browser_folder_create(
     color: Option<String>,
     icon: Option<String>,
 ) -> BrowserResult<Folder> {
-    state
-        .create_with_appearance(
-            &connection_id,
-            &name,
-            note.as_deref().unwrap_or(""),
-            FolderAppearance {
-                color,
-                icon: icon.unwrap_or_else(|| "folder".into()),
-            },
-        )
-        .map(Folder::from)
-        .map_err(folder_error)
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .create_with_appearance(
+                &connection_id,
+                &name,
+                note.as_deref().unwrap_or(""),
+                FolderAppearance {
+                    color,
+                    icon: icon.unwrap_or_else(|| "folder".into()),
+                },
+            )
+            .map(Folder::from)
+            .map_err(folder_error)
+    })
+    .await
+    .map_err(folder_interrupted)?
 }
 
 #[tauri::command]
-pub fn browser_folder_update(
+pub async fn browser_folder_update(
     state: tauri::State<'_, GroupStore>,
     connection_id: String,
     id: String,
@@ -470,32 +456,42 @@ pub fn browser_folder_update(
     color: Option<String>,
     icon: Option<String>,
 ) -> BrowserResult<()> {
-    let appearance = if color.is_some() || icon.is_some() {
-        Some(FolderAppearance {
-            color,
-            icon: icon.unwrap_or_else(|| "folder".into()),
-        })
-    } else {
-        None
-    };
-    state
-        .update_with_appearance(
-            &connection_id,
-            &id,
-            &name,
-            note.as_deref().unwrap_or(""),
-            appearance,
-        )
-        .map_err(folder_error)
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let appearance = if color.is_some() || icon.is_some() {
+            Some(FolderAppearance {
+                color,
+                icon: icon.unwrap_or_else(|| "folder".into()),
+            })
+        } else {
+            None
+        };
+        store
+            .update_with_appearance(
+                &connection_id,
+                &id,
+                &name,
+                note.as_deref().unwrap_or(""),
+                appearance,
+            )
+            .map_err(folder_error)
+    })
+    .await
+    .map_err(folder_interrupted)?
 }
 
 #[tauri::command]
-pub fn browser_folder_delete(
+pub async fn browser_folder_delete(
     state: tauri::State<'_, GroupStore>,
     connection_id: String,
     id: String,
 ) -> BrowserResult<()> {
-    state
-        .delete_for_connection(&connection_id, &id)
-        .map_err(folder_error)
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .delete_for_connection(&connection_id, &id)
+            .map_err(folder_error)
+    })
+    .await
+    .map_err(folder_interrupted)?
 }

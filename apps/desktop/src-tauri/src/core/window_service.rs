@@ -25,8 +25,12 @@ use super::{
     runtime_paths::RuntimePaths,
     scheduler::{LaunchRequest, ProxyBinding, Scheduler},
     shardbrowser_kernels::ShardKernelService,
-    window_store::{WindowRecord, WindowSettings, WindowStore, now_seconds, validate_draft},
+    window_store::{
+        StoreError, WindowRecord, WindowSettings, WindowStore, now_seconds, valid_profile_color,
+        validate_draft,
+    },
 };
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -41,7 +45,15 @@ use tauri::State;
 pub struct CreateWindowInput {
     pub operation_id: String,
     pub connection_id: String,
+    #[serde(default)]
+    pub temporary: bool,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_ids: Option<Vec<String>>,
     pub proxy_mode: ProxyMode,
     pub proxy: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,6 +69,12 @@ pub struct CreateWindowInput {
 pub struct UpdateWindowInput {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_ids: Option<Vec<String>>,
     pub proxy_mode: ProxyMode,
     pub proxy: Option<String>,
     #[serde(default)]
@@ -96,6 +114,11 @@ pub enum ResolveOperationInput {
 pub struct BrowserWindow {
     pub id: String,
     pub name: String,
+    pub color: Option<String>,
+    pub pinned: bool,
+    pub tag_ids: Vec<String>,
+    pub protected: bool,
+    pub temporary: bool,
     pub provider_id: BrowserProviderId,
     pub connection_id: String,
     pub provider_profile_id: String,
@@ -115,6 +138,16 @@ pub struct BrowserWindow {
     pub sort_order: i64,
     pub activity: super::profile_activity::ProfileActivity,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginProxyUsage {
+    pub id: String,
+    pub name: String,
+    pub connection_id: String,
+    pub endpoint: Option<i64>,
+    pub follows_default: bool,
+}
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionView {
@@ -125,14 +158,14 @@ pub struct ConnectionView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperationView {
-    id: String,
-    window_id: String,
-    connection_id: String,
-    kind: String,
-    phase: String,
-    message: Option<String>,
-    created_at: i64,
-    updated_at: i64,
+    pub id: String,
+    pub window_id: String,
+    pub connection_id: String,
+    pub kind: String,
+    pub phase: String,
+    pub message: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 impl From<BrowserOperation> for OperationView {
     fn from(op: BrowserOperation) -> Self {
@@ -147,6 +180,13 @@ impl From<BrowserOperation> for OperationView {
             updated_at: op.updated_at,
         }
     }
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspacePollView {
+    pub profiles: Vec<BrowserWindow>,
+    pub operations: Vec<OperationView>,
+    pub probe: ProviderProbe,
 }
 struct WindowManagerState {
     scheduler: Scheduler,
@@ -183,18 +223,77 @@ pub struct WindowService {
     pub(crate) builtin: Arc<CloakBrowserProvider>,
     pub(crate) alias: Arc<AliasModeProvider>,
     pub(crate) shard: Arc<ShardBrowserProvider>,
+    pub(crate) copy_plans: super::profile_copy::CopyPlanStore,
     automation_runtime: RuntimePaths,
-    registry: ProviderRegistry,
+    pub(crate) registry: ProviderRegistry,
     pub(crate) connections: ConnectionStore,
     operations: OperationStore,
     observations: SessionStore,
     plugin_host: Option<Arc<PluginHost>>,
     state: Mutex<WindowManagerState>,
     agent_actors: Mutex<HashMap<String, AgentActor>>,
+    vault: super::profile_vault::ProfileVault,
+    unlocked_profiles: Mutex<HashMap<String, UnlockedProfile>>,
+    launch_cancellations: LaunchCancellations,
+    app_handle: std::sync::OnceLock<tauri::AppHandle>,
+}
+#[derive(Default)]
+struct LaunchCancellations(Mutex<HashSet<String>>);
+struct LaunchCancelGuard<'a> {
+    cancellations: &'a LaunchCancellations,
+    profile_id: String,
+}
+impl LaunchCancellations {
+    fn cancel(&self, profile_id: &str) -> BrowserResult<()> {
+        if profile_id.trim().is_empty() || profile_id.len() > 256 {
+            return Err(BrowserError::new("invalid_config", "Profile 标识无效"));
+        }
+        self.0
+            .lock()
+            .map_err(failure)?
+            .insert(profile_id.to_string());
+        Ok(())
+    }
+    fn begin(&self, profile_id: &str) -> LaunchCancelGuard<'_> {
+        if let Ok(mut cancellations) = self.0.lock() {
+            cancellations.remove(profile_id);
+        }
+        LaunchCancelGuard {
+            cancellations: self,
+            profile_id: profile_id.to_string(),
+        }
+    }
+}
+impl LaunchCancelGuard<'_> {
+    fn check(&self) -> BrowserResult<()> {
+        let cancelled = self
+            .cancellations
+            .0
+            .lock()
+            .map_err(failure)?
+            .contains(&self.profile_id);
+        if cancelled {
+            return Err(BrowserError::new("launch_cancelled", "launch cancelled"));
+        }
+        Ok(())
+    }
+}
+impl Drop for LaunchCancelGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut cancellations) = self.cancellations.0.lock() {
+            cancellations.remove(&self.profile_id);
+        }
+    }
 }
 struct AgentActor {
     channel: Arc<AutomationChannel>,
     _external: Option<CdpActor>,
+}
+#[derive(Clone)]
+pub(crate) struct UnlockedProfile {
+    pub(crate) record: WindowRecord,
+    key: Vec<u8>,
+    password: String,
 }
 fn failure(error: impl std::fmt::Display) -> BrowserError {
     BrowserError::new("storage_failed", error.to_string())
@@ -229,6 +328,20 @@ fn known_rejection(error: &BrowserError) -> bool {
 }
 
 impl WindowService {
+    pub fn set_app_handle(&self, handle: tauri::AppHandle) {
+        let _ = self.app_handle.set(handle);
+    }
+
+    fn notify_workspace_changed(&self, connection_id: &str) {
+        if let Some(handle) = self.app_handle.get() {
+            use tauri::Emitter;
+            let _ = handle.emit(
+                "raccoon://workspace-changed",
+                json!({ "connectionId": connection_id }),
+            );
+        }
+    }
+
     pub(crate) fn save_inline_proxy(
         &self,
         connection_url: &str,
@@ -271,6 +384,237 @@ impl WindowService {
         self.store
             .save(record, group_id.as_deref())
             .map_err(failure)
+    }
+
+    fn local_profile_dir(&self, record: &WindowRecord) -> BrowserResult<PathBuf> {
+        if record.binding.provider_id != BrowserProviderId::ShardBrowser {
+            return Err(BrowserError::unsupported(
+                "密码密封当前仅支持 ShardBrowser Profile",
+            ));
+        }
+        uuid::Uuid::parse_str(&record.id)
+            .map_err(|_| BrowserError::new("invalid_config", "Profile 标识无效"))?;
+        Ok(self.store.root().join("shardbrowser").join(&record.id))
+    }
+
+    fn unlocked(&self, id: &str) -> BrowserResult<Option<UnlockedProfile>> {
+        Ok(self
+            .unlocked_profiles
+            .lock()
+            .map_err(failure)?
+            .get(id)
+            .cloned())
+    }
+
+    pub(crate) fn require_unlocked(&self, id: &str) -> BrowserResult<UnlockedProfile> {
+        self.unlocked(id)?
+            .ok_or_else(|| BrowserError::new("password_required", "请先输入此 Profile 的密码"))
+    }
+
+    fn unlock_profile(&self, id: &str, password: &str) -> BrowserResult<UnlockedProfile> {
+        let stored = self.store.get(id).map_err(failure)?;
+        if !stored.protected {
+            return Err(BrowserError::new("invalid_config", "此 Profile 未设置密码"));
+        }
+        let sealed = self
+            .store
+            .sealed_record(id)
+            .map_err(failure)?
+            .ok_or_else(|| BrowserError::new("invalid_config", "Profile 密码记录缺失"))?;
+        let (mut record, key) = super::profile_vault::open_record(&sealed, password, id)?;
+        if stored.binary_path.is_some()
+            && super::window_store::same_managed_binary_binding(
+                &stored.binary_path,
+                &record.binary_path,
+            )
+        {
+            record.binary_path = stored.binary_path.clone();
+        }
+        let before_sync = record.clone();
+        let effective_pinned = stored.effective_pinned();
+        record.pinned = effective_pinned;
+        let _ = self.store.sync_live_tags_into_record(&mut record);
+        if let Some(meta) = record
+            .settings
+            .shardbrowser
+            .as_mut()
+            .and_then(Value::as_object_mut)
+            .and_then(|obj| obj.get_mut("_meta"))
+            .and_then(Value::as_object_mut)
+        {
+            meta.insert("pinned".into(), Value::Bool(effective_pinned));
+        }
+        if record != before_sync
+            && let Ok(resealed) = super::profile_vault::seal_record(&record, &key, password)
+        {
+            let _ = self.store.replace_secret(id, &resealed);
+        }
+        let data_dir = self.local_profile_dir(&record)?;
+        self.vault.unseal_data(id, &data_dir, &key)?;
+        let unlocked = UnlockedProfile {
+            record,
+            key,
+            password: password.into(),
+        };
+        self.unlocked_profiles
+            .lock()
+            .map_err(failure)?
+            .insert(id.into(), unlocked.clone());
+        Ok(unlocked)
+    }
+
+    pub(crate) fn sync_unlocked_tags(&self, connection_id: &str) {
+        let Ok(mut cache) = self.unlocked_profiles.lock() else {
+            return;
+        };
+        for (id, unlocked) in cache.iter_mut() {
+            if unlocked.record.binding.connection_id != connection_id {
+                continue;
+            }
+            let before = unlocked.record.tag_ids.clone();
+            if self
+                .store
+                .sync_live_tags_into_record(&mut unlocked.record)
+                .is_ok()
+                && unlocked.record.tag_ids != before
+                && let Ok(sealed) = super::profile_vault::seal_record(
+                    &unlocked.record,
+                    &unlocked.key,
+                    &unlocked.password,
+                )
+            {
+                let _ = self.store.replace_secret(id, &sealed);
+            }
+        }
+    }
+
+    pub fn set_pin(&self, connection_id: &str, id: &str, pinned: bool) -> BrowserResult<bool> {
+        uuid::Uuid::parse_str(id)
+            .map_err(|_| BrowserError::new("invalid_config", "Profile 标识无效"))?;
+        self.with_profile_access(id, || {
+            self.connections.get(connection_id)?;
+            let stored = self
+                .store
+                .get(id)
+                .map_err(|_| BrowserError::new("profile_missing", "Profile 不存在"))?;
+            if stored.binding.connection_id != connection_id {
+                return Err(BrowserError::new(
+                    "scope_mismatch",
+                    "Profile 不属于当前 Workspace",
+                ));
+            }
+            if stored.protected
+                && let Some(mut unlocked) = self.unlocked(id)?
+            {
+                unlocked.record.pinned = pinned;
+                if let Some(meta) = unlocked
+                    .record
+                    .settings
+                    .shardbrowser
+                    .as_mut()
+                    .and_then(Value::as_object_mut)
+                    .and_then(|obj| obj.get_mut("_meta"))
+                    .and_then(Value::as_object_mut)
+                {
+                    meta.insert("pinned".into(), Value::Bool(pinned));
+                }
+                let sealed = super::profile_vault::seal_record(
+                    &unlocked.record,
+                    &unlocked.key,
+                    &unlocked.password,
+                )?;
+                self.store
+                    .set_pin_with_secret(id, connection_id, pinned, Some(&sealed))
+                    .map_err(pin_store_error)?;
+                if let Ok(mut cache) = self.unlocked_profiles.lock()
+                    && let Some(cached) = cache.get_mut(id)
+                {
+                    cached.record = unlocked.record;
+                }
+                return Ok(pinned);
+            }
+            self.store
+                .set_pin(id, connection_id, pinned)
+                .map_err(pin_store_error)
+        })
+    }
+
+    pub(crate) fn shutdown_all(&self) {
+        self.builtin.shutdown();
+        self.shard.shutdown();
+        self.alias.shutdown();
+        let unlocked_entries: Vec<(String, UnlockedProfile)> = self
+            .unlocked_profiles
+            .lock()
+            .map(|cache| {
+                cache
+                    .iter()
+                    .map(|(id, item)| (id.clone(), item.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (id, unlocked) in unlocked_entries {
+            let Ok(data_dir) = self.local_profile_dir(&unlocked.record) else {
+                continue;
+            };
+            if !data_dir.exists() {
+                let _ = self.forget_unlocked(&id);
+                continue;
+            }
+            let is_stopped = self
+                .connections
+                .get(&unlocked.record.binding.connection_id)
+                .ok()
+                .and_then(|conn| {
+                    self.observe(&conn, std::slice::from_ref(&unlocked.record))
+                        .ok()
+                })
+                .and_then(|obs| obs.states.get(&unlocked.record.binding.profile_id).copied())
+                == Some(WindowState::Stopped);
+            if is_stopped && self.vault.seal_data(&id, &data_dir, &unlocked.key).is_ok() {
+                let _ = self.forget_unlocked(&id);
+            }
+        }
+    }
+
+    fn forget_unlocked(&self, id: &str) -> BrowserResult<()> {
+        self.unlocked_profiles.lock().map_err(failure)?.remove(id);
+        Ok(())
+    }
+
+    fn protected_data_dir(&self, id: &str) -> BrowserResult<PathBuf> {
+        let record = self.store.get(id).map_err(failure)?;
+        self.local_profile_dir(&record)
+    }
+
+    fn protected_is_sealed(&self, id: &str) -> bool {
+        self.vault.has_archive(id)
+            && self
+                .protected_data_dir(id)
+                .is_ok_and(|directory| !directory.exists())
+    }
+
+    fn save_updated_record(
+        &self,
+        record: &WindowRecord,
+        group: Option<&str>,
+        unlocked: Option<&UnlockedProfile>,
+    ) -> BrowserResult<()> {
+        if let Some(unlocked) = unlocked {
+            let sealed =
+                super::profile_vault::seal_record(record, &unlocked.key, &unlocked.password)?;
+            self.store
+                .save_protected(record, &sealed, group)
+                .map_err(failure)?;
+            if let Ok(mut cache) = self.unlocked_profiles.lock()
+                && let Some(cached) = cache.get_mut(&record.id)
+            {
+                cached.record = record.clone();
+            }
+            Ok(())
+        } else {
+            self.store.save(record, group).map_err(failure)
+        }
     }
 
     pub fn remove_managed_kernel(
@@ -324,6 +668,7 @@ impl WindowService {
         runtime: RuntimePaths,
     ) -> Result<Self, String> {
         let store = WindowStore::new(root.clone());
+        let vault = super::profile_vault::ProfileVault::new(root.clone());
         let path = store.database_path();
         let connections = ConnectionStore::new(path.clone()).map_err(|e| e.to_string())?;
         connections
@@ -380,6 +725,7 @@ impl WindowService {
             builtin,
             alias,
             shard,
+            copy_plans: Default::default(),
             automation_runtime: runtime,
             registry,
             connections,
@@ -387,6 +733,10 @@ impl WindowService {
             observations: SessionStore::new(path),
             plugin_host,
             agent_actors: Mutex::new(HashMap::new()),
+            vault,
+            unlocked_profiles: Mutex::new(HashMap::new()),
+            launch_cancellations: LaunchCancellations::default(),
+            app_handle: std::sync::OnceLock::new(),
             state: Mutex::new(WindowManagerState {
                 scheduler: Scheduler::default(),
                 epochs: HashMap::new(),
@@ -508,8 +858,14 @@ impl WindowService {
         owner: &str,
     ) -> BrowserResult<()> {
         let _guard = self.hold_agent(id, Some(owner))?;
-        self.automation_record(connection_id, id)?;
-        self.stop_window_held(id)
+        let record = self.automation_record(connection_id, id)?;
+        if record.protected {
+            return Err(BrowserError::new(
+                "password_required",
+                "Agent 不能停止密码保护的 Profile",
+            ));
+        }
+        self.stop_window_held(id, record)
     }
 
     pub(crate) fn delete_automation_window(
@@ -625,6 +981,12 @@ impl WindowService {
     }
 
     fn hold_agent(&self, id: &str, owner: Option<&str>) -> BrowserResult<WindowGuard<'_>> {
+        if super::data_root::in_progress() {
+            return Err(BrowserError::new(
+                "data_root_migrating",
+                "数据目录正在迁移，应用即将重新启动",
+            ));
+        }
         let mut state = self.state.lock().map_err(failure)?;
         let current = state.agent_owners.get(id).ok_or_else(|| {
             BrowserError::new("permission_denied", "Agent window lease is required")
@@ -830,13 +1192,78 @@ impl WindowService {
                         return;
                     };
                     // Observation never replays pending mutations or launches a browser.
-                    let _ = service.list(None);
+                    if let Ok((_, changed_connections)) = service.list_observed(None) {
+                        for connection_id in changed_connections {
+                            service.notify_workspace_changed(&connection_id);
+                        }
+                    }
                 }
                 std::thread::sleep(std::time::Duration::from_secs(10));
             }
         });
     }
+    fn purge_temporary_profile(&self, id: &str) -> BrowserResult<bool> {
+        let _guard = self.hold(id)?;
+        let record = self.store.get(id).map_err(failure)?;
+        if !record.temporary || record.protected {
+            return Ok(false);
+        }
+        if self.operations.window_pending(id)? {
+            return Ok(false);
+        }
+        let connection = self.connection(&record.binding.connection_id, false)?;
+        let state = self
+            .observe_states(&connection, std::slice::from_ref(&record))
+            .ok()
+            .and_then(|states| states.get(&record.binding.profile_id).copied())
+            .unwrap_or(WindowState::Unknown);
+        if state != WindowState::Stopped {
+            let _ = self
+                .registry
+                .get(connection.provider_id)?
+                .stop_profile(&connection, &record);
+            let stopped = self
+                .observe_states(&connection, std::slice::from_ref(&record))
+                .ok()
+                .is_some_and(|states| {
+                    states.get(&record.binding.profile_id) == Some(&WindowState::Stopped)
+                });
+            if !stopped {
+                return Ok(false);
+            }
+        }
+        self.delete_window_held(id, true)?;
+        Ok(true)
+    }
+    /// Remove Profiles created by `POST /profiles/temporary` that were left
+    /// behind by a crash. Ordinary automation-created Profiles are not marked
+    /// temporary in the WindowStore and are therefore never swept here.
+    pub(crate) fn purge_temporary_profiles(&self) -> usize {
+        let Ok(records) = self.store.list() else {
+            return 0;
+        };
+        let mut removed = 0;
+        for record in records.into_iter().filter(|record| record.temporary) {
+            match self.purge_temporary_profile(&record.id) {
+                Ok(true) => removed += 1,
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!(
+                        "[raccoon] temporary profile {} was not swept: {}",
+                        record.id, error.message
+                    );
+                }
+            }
+        }
+        removed
+    }
     fn hold(&self, id: &str) -> BrowserResult<WindowGuard<'_>> {
+        if super::data_root::in_progress() {
+            return Err(BrowserError::new(
+                "data_root_migrating",
+                "数据目录正在迁移，应用即将重新启动",
+            ));
+        }
         let mut state = self.state.lock().map_err(failure)?;
         if state.installing
             || state.busy.contains("connections")
@@ -854,6 +1281,85 @@ impl WindowService {
             id: id.into(),
         })
     }
+
+    /// Reserve every Profile-facing write before the data root is copied.
+    /// The migration lock already stops new commands; this pass also refuses
+    /// to copy while a launch, Agent lease, transfer or unsealed Profile is
+    /// still active.
+    pub(crate) fn prepare_data_root_move(&self) -> BrowserResult<()> {
+        if self
+            .unlocked_profiles
+            .lock()
+            .map_err(failure)?
+            .values()
+            .next()
+            .is_some()
+        {
+            return Err(BrowserError::new(
+                "profile_busy",
+                "请先关闭已解锁的密码保护 Profile，再迁移数据目录",
+            ));
+        }
+        if !self.operations.list(None)?.is_empty() {
+            return Err(BrowserError::new(
+                "operation_uncertain",
+                "仍有待确认的浏览器操作，暂时不能迁移数据目录",
+            ));
+        }
+
+        let records = self.store.list().map_err(failure)?;
+        let mut running = Vec::new();
+        for connection in self.connections.list()? {
+            let selected: Vec<_> = records
+                .iter()
+                .filter(|record| record.binding.connection_id == connection.id)
+                .cloned()
+                .collect();
+            if selected.is_empty() {
+                continue;
+            }
+            let states = self.observe_states(&connection, &selected)?;
+            for record in &selected {
+                if states.get(&record.binding.profile_id) != Some(&WindowState::Stopped) {
+                    running.push(record.name.clone());
+                }
+            }
+        }
+        if !running.is_empty() {
+            return Err(BrowserError::new(
+                "profile_busy",
+                format!(
+                    "请先停止所有 Profile，再迁移数据目录：{}",
+                    running.join("、")
+                ),
+            ));
+        }
+
+        let mut state = self.state.lock().map_err(failure)?;
+        if state.installing
+            || !state.busy.is_empty()
+            || !state.agent_owners.is_empty()
+            || !state.transfers.is_empty()
+            || !state.recoveries.is_empty()
+            || state.transfer_operations > 0
+            || !state.scheduler.is_idle()
+        {
+            return Err(BrowserError::new(
+                "profile_busy",
+                "仍有 Profile 操作、Agent 或传输任务，暂时不能迁移数据目录",
+            ));
+        }
+        state.advance("data-root")?;
+        state.busy.insert("data-root".into());
+        Ok(())
+    }
+
+    pub(crate) fn abort_data_root_move(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.busy.remove("data-root");
+        }
+    }
+
     pub(crate) fn with_profile_access<T>(
         &self,
         id: &str,
@@ -896,6 +1402,12 @@ impl WindowService {
         provider_id: BrowserProviderId,
         confirming_scope: bool,
     ) -> BrowserResult<WindowGuard<'_>> {
+        if super::data_root::in_progress() {
+            return Err(BrowserError::new(
+                "data_root_migrating",
+                "数据目录正在迁移，应用即将重新启动",
+            ));
+        }
         let mut state = self.state.lock().map_err(failure)?;
         if state.installing
             || !state.busy.is_empty()
@@ -1126,13 +1638,274 @@ impl WindowService {
         }
         Ok(())
     }
-    fn summary(&self, record: WindowRecord, state: WindowState) -> BrowserResult<BrowserWindow> {
-        let group_id = self.store.group_id(&record.id).map_err(failure)?;
-        let activity =
-            super::profile_activity::observe(&self.store.database_path(), &record.id, state)?;
-        Ok(BrowserWindow {
+
+    fn normalize_tag_ids_input(
+        &self,
+        connection_id: &str,
+        ids: Vec<String>,
+    ) -> BrowserResult<Vec<String>> {
+        let mut unique = Vec::with_capacity(ids.len());
+        for id in ids {
+            if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+                return Err(BrowserError::new("invalid_config", "标签标识无效"));
+            }
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        if unique.len() > 64 {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "单个 Profile 最多绑定 64 个标签",
+            ));
+        }
+        if !unique.is_empty() {
+            let db =
+                super::database::open_database(&self.store.database_path()).map_err(failure)?;
+            for id in &unique {
+                let exists: bool = db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM browser_tags WHERE connection_id=?1 AND id=?2)",
+                        params![connection_id, id],
+                        |row| row.get(0),
+                    )
+                    .map_err(failure)?;
+                if !exists {
+                    return Err(BrowserError::new(
+                        "invalid_config",
+                        "所选标签不存在或不属于当前 Workspace",
+                    ));
+                }
+            }
+        }
+        Ok(unique)
+    }
+
+    fn profile_tag_ids(&self, record: &WindowRecord) -> BrowserResult<Vec<String>> {
+        let db = super::database::open_database(&self.store.database_path()).map_err(failure)?;
+        let mut stmt = db
+            .prepare(
+                "SELECT tag_id FROM browser_profile_tags
+                 WHERE connection_id=?1 AND profile_id=?2
+                 ORDER BY position ASC, tag_id ASC",
+            )
+            .map_err(failure)?;
+        let live: Vec<String> = stmt
+            .query_map(params![record.binding.connection_id, record.id], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(failure)?
+            .collect::<Result<_, _>>()
+            .map_err(failure)?;
+        if !live.is_empty() {
+            return Ok(live);
+        }
+        let fallback = record
+            .tag_ids
+            .clone()
+            .or_else(|| record.legacy_tag_ids())
+            .unwrap_or_default();
+        if fallback.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut known_stmt = db
+            .prepare("SELECT id FROM browser_tags WHERE connection_id=?1")
+            .map_err(failure)?;
+        let valid: HashSet<String> = known_stmt
+            .query_map([&record.binding.connection_id], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(failure)?
+            .collect::<Result<_, _>>()
+            .map_err(failure)?;
+        let mut out = Vec::new();
+        for id in fallback {
+            if valid.contains(&id) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn plugin_proxy_usage(
+        &self,
+        plugin_id: &str,
+        endpoints: Option<&[i64]>,
+    ) -> BrowserResult<Vec<PluginProxyUsage>> {
+        if !super::plugin_host::manifest::valid_plugin_id(plugin_id) {
+            return Err(BrowserError::new("invalid_config", "代理插件标识无效"));
+        }
+        if let Some(filter) = endpoints
+            && filter.is_empty()
+        {
+            return Ok(Vec::new());
+        }
+        let matches_filter = |endpoint: Option<i64>| match endpoints {
+            Some(filter) => endpoint.is_some_and(|ep| filter.contains(&ep)),
+            None => true,
+        };
+        let db = super::database::open_database(&self.store.database_path()).map_err(failure)?;
+        let mut seen = HashSet::new();
+        let mut usages = Vec::new();
+        let mut push_usage = |usage: PluginProxyUsage| {
+            if matches_filter(usage.endpoint) && seen.insert((usage.id.clone(), usage.endpoint)) {
+                usages.push(usage);
+            }
+        };
+
+        {
+            let mut query = db
+                .prepare(
+                    "SELECT id,
+                            COALESCE(json_extract(record_json,'$.name'), id),
+                            connection_id,
+                            json_extract(record_json,'$.proxy_endpoint')
+                     FROM profile_records
+                     WHERE json_extract(record_json,'$.proxy_mode')='plugin'
+                       AND json_extract(record_json,'$.proxy_plugin')=?1
+                     ORDER BY sort_order ASC, id ASC",
+                )
+                .map_err(failure)?;
+            let rows = query
+                .query_map([plugin_id], |row| {
+                    let endpoint: Option<i64> = row.get(3)?;
+                    Ok(PluginProxyUsage {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        connection_id: row.get(2)?,
+                        endpoint,
+                        follows_default: endpoint.is_none(),
+                    })
+                })
+                .map_err(failure)?;
+            for row in rows {
+                push_usage(row.map_err(failure)?);
+            }
+        }
+
+        let prefix = format!("{plugin_id}:");
+        {
+            let mut query = db
+                .prepare(
+                    "SELECT profile.id,
+                            COALESCE(json_extract(profile.record_json,'$.name'), profile.id),
+                            profile.connection_id,
+                            secret_ref.ref_id
+                     FROM profile_secret_refs AS secret_ref
+                     JOIN profile_records AS profile ON profile.id = secret_ref.profile_id
+                     WHERE secret_ref.kind = 'plugin_proxy'
+                       AND secret_ref.ref_id LIKE ?1
+                     ORDER BY profile.sort_order ASC, profile.id ASC",
+                )
+                .map_err(failure)?;
+            let rows = query
+                .query_map([format!("{prefix}%")], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(failure)?;
+            for row in rows {
+                let (id, name, connection_id, ref_id) = row.map_err(failure)?;
+                let Some(suffix) = ref_id.strip_prefix(&prefix) else {
+                    continue;
+                };
+                let endpoint = if suffix == "default" {
+                    None
+                } else if let Ok(parsed) = suffix.parse::<i64>() {
+                    Some(parsed)
+                } else {
+                    continue;
+                };
+                push_usage(PluginProxyUsage {
+                    id,
+                    name,
+                    connection_id,
+                    endpoint,
+                    follows_default: endpoint.is_none(),
+                });
+            }
+        }
+
+        {
+            let mut query = db
+                .prepare(
+                    "SELECT window_id, connection_id, record_json
+                     FROM browser_operations
+                     WHERE phase NOT IN ('committed', 'cancelled', 'failed')
+                     ORDER BY rowid ASC",
+                )
+                .map_err(failure)?;
+            let rows = query
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(failure)?;
+            for row in rows {
+                let (window_id, connection_id, raw_json) = row.map_err(failure)?;
+                let Ok(op_json) = serde_json::from_str::<Value>(&raw_json) else {
+                    continue;
+                };
+                for path in ["/payload/record", "/payload/previous"] {
+                    let Some(rec) = op_json.pointer(path) else {
+                        continue;
+                    };
+                    if rec.get("proxy_mode").and_then(Value::as_str) != Some("plugin")
+                        || rec.get("proxy_plugin").and_then(Value::as_str) != Some(plugin_id)
+                    {
+                        continue;
+                    }
+                    let endpoint = rec.get("proxy_endpoint").and_then(Value::as_i64);
+                    let id = rec
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&window_id)
+                        .to_owned();
+                    let name = rec
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&id)
+                        .to_owned();
+                    push_usage(PluginProxyUsage {
+                        id,
+                        name,
+                        connection_id: connection_id.clone(),
+                        endpoint,
+                        follows_default: endpoint.is_none(),
+                    });
+                }
+            }
+        }
+
+        Ok(usages)
+    }
+
+    fn summary_with_context(
+        record: WindowRecord,
+        state: WindowState,
+        group_id: Option<String>,
+        tag_ids: Vec<String>,
+        activity: super::profile_activity::ProfileActivity,
+    ) -> BrowserWindow {
+        let color = record.effective_color();
+        let pinned = record.effective_pinned();
+        BrowserWindow {
             id: record.id,
             name: record.name,
+            color,
+            pinned,
+            tag_ids,
+            protected: record.protected,
+            temporary: record.temporary,
             provider_id: record.binding.provider_id,
             connection_id: record.binding.connection_id,
             provider_profile_id: record.binding.profile_id,
@@ -1157,7 +1930,17 @@ impl WindowService {
             last_opened_at: record.last_opened_at,
             sort_order: record.sort_order,
             activity,
-        })
+        }
+    }
+
+    fn summary(&self, record: WindowRecord, state: WindowState) -> BrowserResult<BrowserWindow> {
+        let group_id = self.store.group_id(&record.id).map_err(failure)?;
+        let activity =
+            super::profile_activity::observe(&self.store.database_path(), &record.id, state)?;
+        let tag_ids = self.profile_tag_ids(&record)?;
+        Ok(Self::summary_with_context(
+            record, state, group_id, tag_ids, activity,
+        ))
     }
     fn observe(
         &self,
@@ -1174,34 +1957,74 @@ impl WindowService {
         }
         result
     }
+    fn observe_batch(
+        &self,
+        connection: &BrowserConnection,
+        records: &[WindowRecord],
+    ) -> BrowserResult<ObservedProfiles> {
+        let mut regular = Vec::new();
+        let mut states = HashMap::new();
+        for record in records {
+            if !record.protected {
+                regular.push(record.clone());
+                continue;
+            }
+            if let Some(unlocked) = self.unlocked(&record.id)? {
+                regular.push(unlocked.record);
+            } else if self.protected_is_sealed(&record.id) {
+                states.insert(record.id.clone(), WindowState::Stopped);
+            } else {
+                states.insert(record.id.clone(), WindowState::Unknown);
+            }
+        }
+        let mut profiles = Vec::new();
+        if !regular.is_empty() {
+            let observed = self.observe(connection, &regular)?;
+            states.extend(observed.states);
+            profiles = observed.profiles;
+        }
+        Ok(ObservedProfiles { states, profiles })
+    }
     fn observe_states(
         &self,
         connection: &BrowserConnection,
         records: &[WindowRecord],
     ) -> BrowserResult<HashMap<String, WindowState>> {
-        self.observe(connection, records)
-            .map(|observation| observation.states)
+        self.observe_batch(connection, records)
+            .map(|batch| batch.states)
     }
     pub fn list(&self, connection_id: Option<&str>) -> BrowserResult<Vec<BrowserWindow>> {
-        let records = self.store.list().map_err(failure)?;
-        let mut states = std::collections::HashMap::new();
+        self.list_observed(connection_id)
+            .map(|(windows, _)| windows)
+    }
+    fn list_observed(
+        &self,
+        connection_id: Option<&str>,
+    ) -> BrowserResult<(Vec<BrowserWindow>, HashSet<String>)> {
+        let records_with_groups = self
+            .store
+            .list_with_groups(connection_id)
+            .map_err(failure)?;
+        let listed_connections = self.connections.list()?;
+        let mut states = HashMap::with_capacity(records_with_groups.len());
         let mut refreshed = HashMap::new();
-        for listed in self.connections.list()? {
+        let mut changed_connections = HashSet::new();
+
+        for listed in listed_connections {
             if connection_id.is_some_and(|id| id != listed.id) {
                 continue;
             }
-            let selected: Vec<_> = records
+            let selected: Vec<WindowRecord> = records_with_groups
                 .iter()
-                .filter(|r| r.binding.connection_id == listed.id)
-                .cloned()
+                .filter(|(r, _)| r.binding.connection_id == listed.id)
+                .map(|(r, _)| r.clone())
                 .collect();
             if selected.is_empty() {
                 continue;
             }
-            let (connection, tickets): (_, HashMap<_, _>) = {
+            let tickets: HashMap<String, Option<(u64, u64)>> = {
                 let state = self.state.lock().map_err(failure)?;
-                let connection = self.connections.get(&listed.id)?;
-                let tickets = selected
+                selected
                     .iter()
                     .map(|record| {
                         (
@@ -1211,103 +2034,362 @@ impl WindowService {
                                 .then(|| (state.epoch(&record.id), state.epoch("connections"))),
                         )
                     })
-                    .collect();
-                (connection, tickets)
+                    .collect()
             };
+            let connection = self.connections.get(&listed.id)?;
             let observation = if connection.enabled {
-                self.observe(&connection, &selected).ok()
+                self.observe_batch(&connection, &selected).ok()
             } else {
                 None
             };
-            for record in &selected {
-                let observed = observation
-                    .as_ref()
-                    .and_then(|batch| batch.states.get(&record.binding.profile_id))
-                    .copied()
-                    .unwrap_or(WindowState::Unknown);
+            let current_connection = self.connections.get(&connection.id)?;
+            let previous_observations = self.observations.list_map()?;
+            let pending_window_ids: HashSet<String> = self
+                .operations
+                .list(None)?
+                .into_iter()
+                .map(|op| op.window_id)
+                .collect();
+            let remote_by_id: HashMap<&str, &RemoteProfile> = observation
+                .as_ref()
+                .map(|batch| {
+                    batch
+                        .profiles
+                        .iter()
+                        .map(|remote| (remote.id.as_str(), remote))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let mut observation_updates: Vec<(String, WindowState, bool)> = Vec::new();
+            let mut metadata_candidates: Vec<(String, RemoteProfile)> = Vec::new();
+
+            {
                 let mut state = self.state.lock().map_err(failure)?;
-                let previous = self.observations.get(&record.id)?;
-                let current_connection = self.connections.get(&connection.id)?;
-                let fresh = tickets.get(&record.id).copied().flatten().is_some_and(
-                    |(epoch, connection_epoch)| {
-                        state.can_observe(&record.id)
-                            && state.epoch(&record.id) == epoch
-                            && state.epoch("connections") == connection_epoch
-                            && current_connection.revision == connection.revision
-                            && current_connection.enabled == connection.enabled
-                    },
-                );
-                if !fresh {
-                    let display = state
-                        .scheduler
-                        .status(&record.id)
-                        .map(|active| active.state)
-                        .or_else(|| previous.map(|observation| observation.state))
+                for record in &selected {
+                    let observed = observation
+                        .as_ref()
+                        .and_then(|batch| batch.states.get(&record.binding.profile_id))
+                        .copied()
                         .unwrap_or(WindowState::Unknown);
-                    states.insert(record.id.clone(), display);
-                    continue;
-                }
-                let current = state.scheduler.status(&record.id).cloned();
-                let pending = self.operations.window_pending(&record.id)?;
-                let display = match current {
-                    Some(active)
-                        if matches!(
-                            active.state,
-                            WindowState::Starting | WindowState::Stopping
-                        ) =>
-                    {
-                        active.state
-                    }
-                    Some(active) if observed == WindowState::Stopped && !pending => {
-                        state
+                    let previous = previous_observations.get(&record.id);
+                    let fresh = tickets.get(&record.id).copied().flatten().is_some_and(
+                        |(epoch, connection_epoch)| {
+                            state.can_observe(&record.id)
+                                && state.epoch(&record.id) == epoch
+                                && state.epoch("connections") == connection_epoch
+                                && current_connection.revision == connection.revision
+                                && current_connection.enabled == connection.enabled
+                        },
+                    );
+                    if !fresh {
+                        let display = state
                             .scheduler
-                            .release(&active.snapshot)
-                            .map_err(|_| busy())?;
-                        observed
+                            .status(&record.id)
+                            .map(|active| active.state)
+                            .or_else(|| previous.map(|obs| obs.state))
+                            .unwrap_or(WindowState::Unknown);
+                        states.insert(record.id.clone(), display);
+                        continue;
                     }
-                    Some(active) if active.state == WindowState::Unknown => WindowState::Unknown,
-                    _ => observed,
-                };
-                if display == WindowState::Running && connection.provider_id.is_managed() {
-                    Self::retain_running(&mut state, record)?;
+                    let current = state.scheduler.status(&record.id).cloned();
+                    let pending = pending_window_ids.contains(&record.id);
+                    let display = match current {
+                        Some(active)
+                            if matches!(
+                                active.state,
+                                WindowState::Starting | WindowState::Stopping
+                            ) =>
+                        {
+                            active.state
+                        }
+                        Some(active) if observed == WindowState::Stopped && !pending => {
+                            state
+                                .scheduler
+                                .release(&active.snapshot)
+                                .map_err(|_| busy())?;
+                            observed
+                        }
+                        Some(active) if active.state == WindowState::Unknown => {
+                            WindowState::Unknown
+                        }
+                        _ => observed,
+                    };
+                    if display == WindowState::Running && connection.provider_id.is_managed() {
+                        Self::retain_running(&mut state, record)?;
+                    }
+                    let started = previous.is_some_and(|o| o.nexus_started)
+                        && !matches!(display, WindowState::Stopped | WindowState::Missing);
+                    if !pending
+                        && !connection.provider_id.is_managed()
+                        && let Some(remote) = remote_by_id.get(record.binding.profile_id.as_str())
+                        && self.store.needs_external_metadata_refresh(record, remote)
+                    {
+                        metadata_candidates.push((record.id.clone(), (*remote).clone()));
+                    }
+                    if previous.map(|o| o.state) != Some(display) {
+                        changed_connections.insert(connection.id.clone());
+                    }
+                    if previous.map(|o| (o.state, o.nexus_started)) != Some((display, started)) {
+                        observation_updates.push((record.id.clone(), display, started));
+                    }
+                    state.advance(&record.id)?;
+                    states.insert(record.id.clone(), display);
                 }
-                let started = previous.is_some_and(|o| o.nexus_started)
-                    && !matches!(display, WindowState::Stopped | WindowState::Missing);
-                if !pending
-                    && !connection.provider_id.is_managed()
-                    && let Some(remote) = observation.as_ref().and_then(|batch| {
-                        batch
-                            .profiles
-                            .iter()
-                            .find(|remote| remote.id == record.binding.profile_id)
-                    })
-                {
-                    let updated = self
-                        .store
-                        .refresh_external_metadata(&record.id, remote)
-                        .map_err(failure)?;
-                    refreshed.insert(record.id.clone(), updated);
+            }
+
+            for (record_id, remote) in metadata_candidates {
+                let updated = self
+                    .store
+                    .refresh_external_metadata(&record_id, &remote)
+                    .map_err(failure)?;
+                refreshed.insert(record_id, updated);
+            }
+            self.observations.set_many(&observation_updates)?;
+        }
+
+        let final_pending_ids: HashSet<String> = if records_with_groups
+            .iter()
+            .any(|(r, _)| r.temporary && r.last_opened_at.is_some())
+        {
+            self.operations
+                .list(connection_id)?
+                .into_iter()
+                .map(|op| op.window_id)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+
+        let stopped_temporary = records_with_groups
+            .iter()
+            .filter(|(record, _)| record.temporary && record.last_opened_at.is_some())
+            .filter(|(record, _)| connection_id.is_none_or(|id| id == record.binding.connection_id))
+            .filter(|(record, _)| {
+                states.get(&record.id) == Some(&WindowState::Stopped)
+                    && !final_pending_ids.contains(&record.id)
+            })
+            .map(|(record, _)| (record.id.clone(), record.binding.connection_id.clone()))
+            .collect::<Vec<_>>();
+        for (id, temp_conn_id) in stopped_temporary {
+            match self.purge_temporary_profile(&id) {
+                Ok(true) => {
+                    changed_connections.insert(temp_conn_id);
                 }
-                self.observations.set(&record.id, display, started)?;
-                state.advance(&record.id)?;
-                states.insert(record.id.clone(), display);
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!(
+                        "[raccoon] closed temporary profile {id} was not cleaned up: {}",
+                        error.message
+                    );
+                }
             }
         }
-        let trashed =
-            super::workbench_trash::trashed_ids(&self.store.database_path(), connection_id)?;
-        records
+
+        let db_path = self.store.database_path();
+        let trashed = super::workbench_trash::trashed_ids(&db_path, connection_id)?;
+        let active_items: Vec<(WindowRecord, Option<String>, WindowState)> = records_with_groups
             .into_iter()
-            .filter(|r| connection_id.is_none_or(|id| id == r.binding.connection_id))
-            .filter(|r| !trashed.contains(&r.id))
-            .map(|record| {
-                let record = refreshed.remove(&record.id).unwrap_or(record);
+            .filter(|(r, _)| connection_id.is_none_or(|id| id == r.binding.connection_id))
+            .filter(|(r, _)| !r.temporary)
+            .filter(|(r, _)| !trashed.contains(&r.id))
+            .map(|(record, group_id)| {
+                let mut record = refreshed.remove(&record.id).unwrap_or(record);
+                if record.protected
+                    && let Ok(Some(unlocked)) = self.unlocked(&record.id)
+                {
+                    let last_opened = record.last_opened_at;
+                    record = unlocked.record;
+                    record.protected = true;
+                    record.last_opened_at = last_opened;
+                }
                 let state = states
                     .get(&record.id)
                     .copied()
                     .unwrap_or(WindowState::Unknown);
-                self.summary(record, state)
+                (record, group_id, state)
             })
-            .collect()
+            .collect();
+
+        if active_items.is_empty() {
+            return Ok((Vec::new(), changed_connections));
+        }
+
+        let activity_inputs: Vec<(String, WindowState)> = active_items
+            .iter()
+            .map(|(record, _, state)| (record.id.clone(), *state))
+            .collect();
+        let mut activities = super::profile_activity::observe_many(&db_path, &activity_inputs)?;
+        let mut tags_map = super::workbench_tags::profile_tags_map(&db_path, connection_id)?;
+
+        let mut windows = Vec::with_capacity(active_items.len());
+        for (record, group_id, state) in active_items {
+            let activity = activities.remove(&record.id).unwrap_or_default();
+            let tag_ids = match tags_map.remove(&record.id) {
+                Some(live) if !live.is_empty() => live,
+                _ if record.tag_ids.as_ref().is_some_and(|ids| !ids.is_empty())
+                    || record.legacy_tag_ids().is_some_and(|ids| !ids.is_empty()) =>
+                {
+                    self.profile_tag_ids(&record)?
+                }
+                _ => Vec::new(),
+            };
+            windows.push(Self::summary_with_context(
+                record, state, group_id, tag_ids, activity,
+            ));
+        }
+        Ok((windows, changed_connections))
+    }
+
+    pub fn poll_workspace(&self, connection_id: &str) -> BrowserResult<WorkspacePollView> {
+        let connection = self.connections.get(connection_id)?;
+        let provider = self.registry.get(connection.provider_id)?;
+        let profiles = self.list(Some(connection_id))?;
+        let operations = self
+            .operations
+            .list(Some(connection_id))?
+            .into_iter()
+            .map(OperationView::from)
+            .collect();
+        let probe = match self.probe_connection(connection_id) {
+            Ok(probe) => probe,
+            Err(error) if error.code == "unavailable" => ProviderProbe {
+                connected: false,
+                message: error.message,
+                scope_id: None,
+                capabilities: provider.capabilities(),
+            },
+            Err(error) => return Err(error),
+        };
+        Ok(WorkspacePollView {
+            profiles,
+            operations,
+            probe,
+        })
+    }
+
+    /// Read one active Profile without exposing a Trash record or a record
+    /// from another Workspace. The returned state is observed through the
+    /// same path as `list`, including protected Profile handling.
+    pub fn get_summary(&self, connection_id: &str, id: &str) -> BrowserResult<BrowserWindow> {
+        let (mut record, group_id) = self
+            .store
+            .get_optional_with_group(id)
+            .map_err(failure)?
+            .ok_or_else(|| BrowserError::new("profile_missing", "Profile 不存在"))?;
+        if record.binding.connection_id != connection_id {
+            return Err(BrowserError::new(
+                "scope_mismatch",
+                "Profile 不属于当前 Workspace",
+            ));
+        }
+        if super::workbench_trash::is_trashed(&self.store.database_path(), id)? {
+            return Err(BrowserError::new(
+                "profile_trashed",
+                "Profile 位于回收站，请先恢复",
+            ));
+        }
+        let connection = self.connections.get(connection_id)?;
+        let state = if connection.enabled {
+            self.observe_states(&connection, std::slice::from_ref(&record))
+                .ok()
+                .and_then(|states| states.get(&record.binding.profile_id).copied())
+                .unwrap_or(WindowState::Unknown)
+        } else {
+            WindowState::Unknown
+        };
+        if record.protected
+            && let Ok(Some(unlocked)) = self.unlocked(&record.id)
+        {
+            let last_opened = record.last_opened_at;
+            record = unlocked.record;
+            record.protected = true;
+            record.last_opened_at = last_opened;
+        }
+        let activity =
+            super::profile_activity::observe(&self.store.database_path(), &record.id, state)?;
+        let tag_ids = self.profile_tag_ids(&record)?;
+        Ok(Self::summary_with_context(
+            record, state, group_id, tag_ids, activity,
+        ))
+    }
+    /// Read the live CDP endpoint for a running ShardBrowser Profile. This is
+    /// intentionally a separate operation from start so the caller can return
+    /// a successful launch even when the endpoint is not published yet.
+    pub(crate) fn cdp_info(
+        &self,
+        connection_id: &str,
+        id: &str,
+    ) -> BrowserResult<super::shardbrowser_profiles::CdpInfo> {
+        self.with_profile_access(id, || {
+            let record = self.store.get(id).map_err(failure)?;
+            if record.binding.connection_id != connection_id {
+                return Err(BrowserError::new(
+                    "scope_mismatch",
+                    "Profile 不属于当前 Workspace",
+                ));
+            }
+            let connection = self.connection(connection_id, false)?;
+            self.shard.with_profile_cdp(&connection, &record, Ok)
+        })
+    }
+    pub(crate) fn export_profile_cookies(
+        &self,
+        connection_id: &str,
+        id: &str,
+    ) -> BrowserResult<Vec<super::shardbrowser_profiles::Cookie>> {
+        self.with_profile_access(id, || {
+            let record = self.store.get(id).map_err(failure)?;
+            if record.binding.connection_id != connection_id {
+                return Err(BrowserError::new(
+                    "scope_mismatch",
+                    "Profile 不属于当前 Workspace",
+                ));
+            }
+            if record.binding.provider_id != BrowserProviderId::ShardBrowser {
+                return Err(BrowserError::unsupported(
+                    "Cookie 接口当前仅支持 ShardBrowser",
+                ));
+            }
+            if record.protected {
+                return Err(BrowserError::new(
+                    "password_required",
+                    "请先解锁密码保护的 Profile 再读写 Cookie",
+                ));
+            }
+            let connection = self.connection(connection_id, false)?;
+            self.shard.export_cookies(&connection, &record)
+        })
+    }
+    pub(crate) fn import_profile_cookies(
+        &self,
+        connection_id: &str,
+        id: &str,
+        cookies: &[super::shardbrowser_profiles::Cookie],
+    ) -> BrowserResult<usize> {
+        super::shardbrowser_profiles::validate(cookies)?;
+        self.with_profile_access(id, || {
+            let record = self.store.get(id).map_err(failure)?;
+            if record.binding.connection_id != connection_id {
+                return Err(BrowserError::new(
+                    "scope_mismatch",
+                    "Profile 不属于当前 Workspace",
+                ));
+            }
+            if record.binding.provider_id != BrowserProviderId::ShardBrowser {
+                return Err(BrowserError::unsupported(
+                    "Cookie 接口当前仅支持 ShardBrowser",
+                ));
+            }
+            if record.protected {
+                return Err(BrowserError::new(
+                    "password_required",
+                    "请先解锁密码保护的 Profile 再读写 Cookie",
+                ));
+            }
+            let connection = self.connection(connection_id, false)?;
+            self.shard.import_cookies(&connection, &record, cookies)
+        })
     }
     fn retain_running(state: &mut WindowManagerState, record: &WindowRecord) -> BrowserResult<()> {
         let snapshot = if let Some(active) = state.scheduler.status(&record.id) {
@@ -1464,7 +2546,32 @@ impl WindowService {
         }
         Ok(())
     }
-    pub fn create(&self, mut input: CreateWindowInput) -> BrowserResult<BrowserWindow> {
+    pub fn create(&self, input: CreateWindowInput) -> BrowserResult<BrowserWindow> {
+        self.create_with_source(input, "profile")
+    }
+    /// The source is durable operation metadata. Reusing an operation id from
+    /// a different API route is a conflict, never a silent replay.
+    pub(crate) fn create_with_source(
+        &self,
+        input: CreateWindowInput,
+        source: &str,
+    ) -> BrowserResult<BrowserWindow> {
+        let notify_connection_id = input.connection_id.clone();
+        let result = self.create_with_source_inner(input, source);
+        if result.is_ok()
+            || result
+                .as_ref()
+                .is_err_and(|err| err.code == "operation_uncertain")
+        {
+            self.notify_workspace_changed(&notify_connection_id);
+        }
+        result
+    }
+    fn create_with_source_inner(
+        &self,
+        mut input: CreateWindowInput,
+        source: &str,
+    ) -> BrowserResult<BrowserWindow> {
         let _guard = self.hold(&format!("operation:{}", input.operation_id))?;
         let _binding_guard = self.hold(&format!("bindings:{}", input.connection_id))?;
         let original_input_value = serde_json::to_value(&input).map_err(failure)?;
@@ -1479,7 +2586,13 @@ impl WindowService {
                 )?;
             }
             let input_value = serde_json::to_value(&input).map_err(failure)?;
+            let existing_source = op
+                .payload
+                .get("source")
+                .and_then(Value::as_str)
+                .unwrap_or("profile");
             if op.kind != "create"
+                || existing_source != source
                 || op.connection_id != input.connection_id
                 || op.payload["input"] != input_value && op.payload["input"] != original_input_value
             {
@@ -1521,11 +2634,47 @@ impl WindowService {
         )?;
         let input_value = serde_json::to_value(&input).map_err(failure)?;
         let connection = self.connection(&input.connection_id, true)?;
+        if input.temporary
+            && (source != "temporary" || connection.provider_id != BrowserProviderId::ShardBrowser)
+        {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "临时 Profile 只能通过 ShardBrowser 的临时创建入口生成",
+            ));
+        }
         self.validate_group(&connection.id, input.group_id.as_deref())?;
         let builtin = connection.provider_id.is_managed();
         let owns_kernel = builtin || connection.provider_id == BrowserProviderId::BitBrowser;
         let id = uuid::Uuid::new_v4().to_string();
         let mut settings = input.settings.clone();
+        let (legacy_color, legacy_pinned, legacy_tags) =
+            extract_legacy_shardbrowser_meta(settings.shardbrowser.as_ref());
+        if connection.provider_id != BrowserProviderId::ShardBrowser
+            && settings
+                .shardbrowser
+                .as_ref()
+                .is_some_and(is_metadata_only_shardbrowser_carrier)
+        {
+            settings.shardbrowser = None;
+        }
+        let color = match input.color.as_deref() {
+            Some(raw) => normalize_color_input(raw)?,
+            None => match legacy_color.as_deref() {
+                Some(raw) => normalize_color_input(raw)?,
+                None => None,
+            },
+        };
+        let pinned = input.pinned.or(legacy_pinned).unwrap_or(false);
+        let tag_ids = match input.tag_ids.clone().or(legacy_tags) {
+            Some(ids) => {
+                let unique = self.normalize_tag_ids_input(&connection.id, ids)?;
+                (!unique.is_empty()).then_some(unique)
+            }
+            None => None,
+        };
+        if connection.provider_id == BrowserProviderId::ShardBrowser {
+            sync_shardbrowser_meta_fields(&mut settings.shardbrowser, color.as_deref(), pinned);
+        }
         if settings.fingerprint_seed.is_some() && !builtin
             || input.kernel_version.is_some() && !owns_kernel
         {
@@ -1558,8 +2707,13 @@ impl WindowService {
         }
         let record = WindowRecord {
             schema_version: 2,
+            protected: false,
+            temporary: input.temporary,
             id: id.clone(),
             name: input.name.trim().into(),
+            color,
+            pinned,
+            tag_ids,
             binding: BrowserBinding {
                 provider_id: connection.provider_id,
                 connection_id: connection.id.clone(),
@@ -1586,10 +2740,35 @@ impl WindowService {
             &id,
             &connection.id,
             "create",
-            json!({"input":input_value,"record":record,"groupId":input.group_id}),
+            json!({"input":input_value,"record":record,"groupId":input.group_id,"source":source}),
         )?;
         let _window_guard = self.hold(&op.window_id)?;
         self.execute_create(&connection, &mut op)
+    }
+    /// Read the exact input retained by a durable create operation so an API
+    /// retry can replay it without rerolling a fingerprint or name.
+    pub(crate) fn existing_create_input(
+        &self,
+        operation_id: &str,
+        source: &str,
+    ) -> BrowserResult<Option<CreateWindowInput>> {
+        let Some(op) = self.operations.get(operation_id)? else {
+            return Ok(None);
+        };
+        let existing_source = op
+            .payload
+            .get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("profile");
+        if op.kind != "create" || existing_source != source {
+            return Err(BrowserError::new(
+                "operation_conflict",
+                "此操作标识已用于另一种创建请求",
+            ));
+        }
+        serde_json::from_value(op.payload["input"].clone())
+            .map(Some)
+            .map_err(|_| uncertain())
     }
     fn execute_create(
         &self,
@@ -1689,8 +2868,26 @@ impl WindowService {
         Ok(())
     }
     pub fn update(&self, input: UpdateWindowInput) -> BrowserResult<()> {
-        let _guard = self.hold(&input.id)?;
-        self.update_window_held(input)
+        let id = input.id.clone();
+        let (connection_id, result) = {
+            let _guard = self.hold(&id)?;
+            let connection_id = self
+                .store
+                .get(&id)
+                .ok()
+                .map(|record| record.binding.connection_id);
+            let result = self.update_window_held(input);
+            (connection_id, result)
+        };
+        if let Some(connection_id) = connection_id.as_deref()
+            && (result.is_ok()
+                || result
+                    .as_ref()
+                    .is_err_and(|err| err.code == "operation_uncertain"))
+        {
+            self.notify_workspace_changed(connection_id);
+        }
+        result
     }
 
     fn update_window_held(&self, mut input: UpdateWindowInput) -> BrowserResult<()> {
@@ -1704,8 +2901,19 @@ impl WindowService {
             &mut input.proxy_id,
             None,
         )?;
-        let mut previous = self.store.get(&input.id).map_err(failure)?;
-        self.normalize_saved_proxy(&mut previous)?;
+        let stored = self.store.get(&input.id).map_err(failure)?;
+        let unlocked = if stored.protected {
+            Some(self.require_unlocked(&input.id)?)
+        } else {
+            None
+        };
+        let mut previous = unlocked
+            .as_ref()
+            .map(|entry| entry.record.clone())
+            .unwrap_or_else(|| stored.clone());
+        if unlocked.is_none() {
+            self.normalize_saved_proxy(&mut previous)?;
+        }
         self.validate_group(&previous.binding.connection_id, input.group_id.as_deref())?;
         if previous.settings.fingerprint_seed != input.settings.fingerprint_seed
             || previous.settings.alias_engine != input.settings.alias_engine
@@ -1717,8 +2925,78 @@ impl WindowService {
                 "已创建窗口的浏览器身份不能修改",
             ));
         }
+        let (input_legacy_color, input_legacy_pinned, input_legacy_tags) =
+            extract_legacy_shardbrowser_meta(input.settings.shardbrowser.as_ref());
+        if previous.binding.provider_id != BrowserProviderId::ShardBrowser
+            && input
+                .settings
+                .shardbrowser
+                .as_ref()
+                .is_some_and(is_metadata_only_shardbrowser_carrier)
+        {
+            input.settings.shardbrowser = None;
+        }
+        let color = match input.color.as_deref() {
+            Some(raw) => normalize_color_input(raw)?,
+            None => {
+                if let Some(raw) = input_legacy_color.as_deref() {
+                    normalize_color_input(raw)?
+                } else if previous.binding.provider_id == BrowserProviderId::ShardBrowser
+                    && input.settings.shardbrowser.is_some()
+                    && previous.color.is_none()
+                    && previous
+                        .settings
+                        .shardbrowser
+                        .as_ref()
+                        .and_then(|value| value.pointer("/_meta/color"))
+                        .is_some()
+                {
+                    None
+                } else {
+                    previous.effective_color()
+                }
+            }
+        };
+        let pinned = input
+            .pinned
+            .or(if previous.pinned {
+                None
+            } else {
+                input_legacy_pinned
+            })
+            .unwrap_or_else(|| previous.effective_pinned());
+        let previous_live_tags = self.profile_tag_ids(&previous)?;
+        let tag_ids = if let Some(ids) = input.tag_ids {
+            let unique = self.normalize_tag_ids_input(&previous.binding.connection_id, ids)?;
+            if unique.is_empty() && previous.tag_ids.is_none() && previous_live_tags.is_empty() {
+                None
+            } else {
+                Some(unique)
+            }
+        } else if let Some(ids) = input_legacy_tags {
+            let unique = self.normalize_tag_ids_input(&previous.binding.connection_id, ids)?;
+            if unique.is_empty() && previous.tag_ids.is_none() && previous_live_tags.is_empty() {
+                None
+            } else {
+                Some(unique)
+            }
+        } else if previous_live_tags.is_empty() && previous.tag_ids.is_none() {
+            None
+        } else {
+            Some(previous_live_tags)
+        };
+        if previous.binding.provider_id == BrowserProviderId::ShardBrowser {
+            sync_shardbrowser_meta_fields(
+                &mut input.settings.shardbrowser,
+                color.as_deref(),
+                pinned,
+            );
+        }
         let mut updated = previous.clone();
         updated.name = input.name.trim().into();
+        updated.color = color;
+        updated.pinned = pinned;
+        updated.tag_ids = tag_ids;
         updated.proxy = input.proxy;
         updated.proxy_id = input.proxy_id;
         updated.proxy_plugin = input.proxy_plugin;
@@ -1743,17 +3021,32 @@ impl WindowService {
             || previous.settings.locale != updated.settings.locale
             || previous.settings.viewport != updated.settings.viewport
             || previous.kernel_version != updated.kernel_version
-            || previous.settings.shardbrowser != updated.settings.shardbrowser
+            || (previous.binding.provider_id == BrowserProviderId::ShardBrowser
+                && previous.settings.shardbrowser != updated.settings.shardbrowser)
             || previous.settings.bitbrowser != updated.settings.bitbrowser
             || previous.settings.start_url != updated.settings.start_url;
         if !remote_changed {
-            return self
-                .store
-                .save(&updated, input.group_id.as_deref())
-                .map_err(failure);
+            return self.save_updated_record(
+                &updated,
+                input.group_id.as_deref(),
+                unlocked.as_ref(),
+            );
         }
         let connection = self.connection(&previous.binding.connection_id, true)?;
-        self.stopped(&connection, &previous)?;
+        if connection.provider_id == BrowserProviderId::ShardBrowser {
+            let states = self.observe_states(&connection, std::slice::from_ref(&previous))?;
+            if !matches!(
+                states.get(&previous.binding.profile_id),
+                Some(WindowState::Stopped | WindowState::Running)
+            ) {
+                return Err(BrowserError::new(
+                    "profile_busy",
+                    "请等待窗口完成启动或停止后再修改配置",
+                ));
+            }
+        } else {
+            self.stopped(&connection, &previous)?;
+        }
         self.check_external(&connection, &previous, true)?;
         self.validate_capabilities(&updated, true)?;
         let proxy_source_changed = previous.proxy_mode != updated.proxy_mode
@@ -1770,20 +3063,46 @@ impl WindowService {
         };
         let provider = self.registry.get(connection.provider_id)?;
         let evidence = provider.prepare_update_evidence(&previous, &transient)?;
+        let operation_previous = if unlocked.is_some() {
+            super::profile_vault::stub_of(&previous)
+        } else {
+            previous.clone()
+        };
+        let operation_updated = if unlocked.is_some() {
+            super::profile_vault::stub_of(&updated)
+        } else {
+            updated.clone()
+        };
         let mut op = self.operations.prepare(
             &uuid::Uuid::new_v4().to_string(),
             &updated.id,
             &connection.id,
             "update",
-            json!({"previous":previous,"record":updated,"groupId":input.group_id,"updateEvidence":evidence}),
+            json!({"previous":operation_previous,"record":operation_updated,"groupId":input.group_id,"updateEvidence":evidence}),
         )?;
         self.operations.phase(&mut op, "submitted", None)?;
         match provider.update_profile(&connection, &previous, &transient) {
             Ok(()) => {
                 self.operations.phase(&mut op, "confirmed", None)?;
-                self.store
-                    .save_confirmed(&updated, input.group_id.as_deref())
-                    .map_err(failure)?;
+                if let Some(unlocked) = unlocked.as_ref() {
+                    let sealed = super::profile_vault::seal_record(
+                        &updated,
+                        &unlocked.key,
+                        &unlocked.password,
+                    )?;
+                    self.store
+                        .save_protected(&updated, &sealed, input.group_id.as_deref())
+                        .map_err(failure)?;
+                    if let Ok(mut cache) = self.unlocked_profiles.lock()
+                        && let Some(cached) = cache.get_mut(&updated.id)
+                    {
+                        cached.record = updated.clone();
+                    }
+                } else {
+                    self.store
+                        .save_confirmed(&updated, input.group_id.as_deref())
+                        .map_err(failure)?;
+                }
                 self.operations.phase(&mut op, "committed", None)
             }
             Err(error) => {
@@ -1806,42 +3125,231 @@ impl WindowService {
         if self.operations.window_pending(id)? {
             return Err(uncertain());
         }
+        let stored = self.store.get(id).map_err(failure)?;
+        if stored.protected {
+            let note = note.trim();
+            if note.chars().count() > 120 {
+                return Err(BrowserError::new("invalid_config", "备注最多 120 个字符"));
+            }
+            let unlocked = self.require_unlocked(id)?;
+            let mut record = unlocked.record.clone();
+            record.settings.note = note.into();
+            let group = self.store.group_id(id).map_err(failure)?;
+            self.save_updated_record(&record, group.as_deref(), Some(&unlocked))?;
+            return Ok(note.into());
+        }
         self.store.update_note(id, note).map_err(failure)
     }
-    pub fn move_group(&self, input: MoveWindowsGroupInput) -> BrowserResult<MoveWindowsGroupInput> {
-        if input.ids.is_empty() || input.ids.iter().collect::<HashSet<_>>().len() != input.ids.len()
-        {
-            return Err(BrowserError::new("invalid_config", "请选择不重复的窗口"));
-        }
-        let connection = self.connections.get(&input.connection_id)?;
-        let mut guards = Vec::with_capacity(input.ids.len());
-        for id in &input.ids {
-            guards.push(self.hold(id)?);
-            self.require_active_profile(id)?;
-            if self.operations.window_pending(id)? {
-                return Err(uncertain());
-            }
-            if self.store.get(id).map_err(failure)?.binding.connection_id != input.connection_id {
-                return Err(BrowserError::new(
-                    "scope_mismatch",
-                    "所选窗口不属于当前浏览器接入",
-                ));
-            }
-        }
-        self.store
-            .assign_group_for_connection(
-                &input.connection_id,
-                connection.provider_id,
-                &input.ids,
-                input.group_id.as_deref(),
-            )
-            .map_err(failure)?;
-        Ok(input)
-    }
-    pub(crate) fn delete_window(&self, id: &str, delete_environment: bool) -> BrowserResult<()> {
+
+    pub fn protect_profile(&self, id: &str, password: &str) -> BrowserResult<BrowserWindow> {
         let _guard = self.hold(id)?;
         self.require_active_profile(id)?;
-        self.delete_window_held(id, delete_environment)
+        if self.operations.window_pending(id)? {
+            return Err(uncertain());
+        }
+        let mut record = self.store.get(id).map_err(failure)?;
+        if record.protected {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "此 Profile 已经设置密码",
+            ));
+        }
+        if record.temporary {
+            return Err(BrowserError::unsupported(
+                "临时 Profile 会在关闭时删除，不能设置密码",
+            ));
+        }
+        self.normalize_saved_proxy(&mut record)?;
+        let connection = self.connection(&record.binding.connection_id, true)?;
+        self.stopped(&connection, &record)?;
+        let data_dir = self.local_profile_dir(&record)?;
+        let sealed_data = self.vault.protect_data(id, &data_dir)?;
+        let sealed = match super::profile_vault::seal_record(&record, &sealed_data.key, password) {
+            Ok(value) => value,
+            Err(error) => {
+                self.vault.rollback_protect(id, sealed_data, &data_dir);
+                return Err(error);
+            }
+        };
+        let group = self.store.group_id(id).map_err(failure)?;
+        if let Err(error) = self
+            .store
+            .save_protected(&record, &sealed, group.as_deref())
+        {
+            self.vault.rollback_protect(id, sealed_data, &data_dir);
+            return Err(failure(error));
+        }
+        self.vault.finalize_protect(sealed_data);
+        self.forget_unlocked(id)?;
+        let stub = self.store.get(id).map_err(failure)?;
+        self.summary(stub, WindowState::Stopped)
+    }
+
+    pub fn unlock_profile_view(&self, id: &str, password: &str) -> BrowserResult<BrowserWindow> {
+        let _guard = self.hold(id)?;
+        self.require_active_profile(id)?;
+        let unlocked = self.unlock_profile(id, password)?;
+        let connection = self.connection(&unlocked.record.binding.connection_id, false)?;
+        let state = self
+            .observe_states(&connection, std::slice::from_ref(&unlocked.record))
+            .ok()
+            .and_then(|states| states.get(&unlocked.record.binding.profile_id).copied())
+            .unwrap_or(WindowState::Stopped);
+        self.summary(unlocked.record, state)
+    }
+
+    pub fn seal_profile(&self, id: &str) -> BrowserResult<BrowserWindow> {
+        let _guard = self.hold(id)?;
+        self.require_active_profile(id)?;
+        let record = self.store.get(id).map_err(failure)?;
+        if !record.protected {
+            return Err(BrowserError::new("invalid_config", "此 Profile 未设置密码"));
+        }
+        let data_dir = self.local_profile_dir(&record)?;
+        if !data_dir.exists() {
+            self.forget_unlocked(id)?;
+            return self.summary(record, WindowState::Stopped);
+        }
+        let unlocked = self.require_unlocked(id)?;
+        let connection = self.connection(&unlocked.record.binding.connection_id, true)?;
+        let states = self.observe_states(&connection, std::slice::from_ref(&unlocked.record))?;
+        if states.get(&unlocked.record.binding.profile_id) == Some(&WindowState::Running) {
+            return self.summary(unlocked.record, WindowState::Running);
+        }
+        if states.get(&unlocked.record.binding.profile_id) != Some(&WindowState::Stopped) {
+            return Err(BrowserError::new(
+                "profile_busy",
+                "请先确认窗口已停止，再修改或删除环境",
+            ));
+        }
+        self.vault.seal_data(id, &data_dir, &unlocked.key)?;
+        self.forget_unlocked(id)?;
+        self.summary(record, WindowState::Stopped)
+    }
+
+    pub fn unprotect_profile(&self, id: &str, password: &str) -> BrowserResult<BrowserWindow> {
+        let _guard = self.hold(id)?;
+        self.require_active_profile(id)?;
+        if self.operations.window_pending(id)? {
+            return Err(uncertain());
+        }
+        let unlocked = self.unlock_profile(id, password)?;
+        let connection = self.connection(&unlocked.record.binding.connection_id, true)?;
+        if let Err(error) = self.stopped(&connection, &unlocked.record) {
+            return Err(error);
+        }
+        let data_dir = self.local_profile_dir(&unlocked.record)?;
+        let group = self.store.group_id(id).map_err(failure)?;
+        if let Err(error) = self
+            .store
+            .unprotect_record(&unlocked.record, group.as_deref())
+        {
+            let _ = self.vault.seal_data(id, &data_dir, &unlocked.key);
+            self.forget_unlocked(id)?;
+            return Err(failure(error));
+        }
+        self.forget_unlocked(id)?;
+        self.vault.remove_data(id);
+        let record = self.store.get(id).map_err(failure)?;
+        self.summary(record, WindowState::Stopped)
+    }
+
+    pub fn change_profile_password(
+        &self,
+        id: &str,
+        old_password: &str,
+        new_password: &str,
+    ) -> BrowserResult<()> {
+        let _guard = self.hold(id)?;
+        self.require_active_profile(id)?;
+        let record = self.store.get(id).map_err(failure)?;
+        if !record.protected {
+            return Err(BrowserError::new("invalid_config", "此 Profile 未设置密码"));
+        }
+        let sealed = self
+            .store
+            .sealed_record(id)
+            .map_err(failure)?
+            .ok_or_else(|| BrowserError::new("invalid_config", "Profile 密码记录缺失"))?;
+        let (mut full, key) = super::profile_vault::open_record(&sealed, old_password, id)?;
+        if record.binary_path.is_some()
+            && super::window_store::same_managed_binary_binding(
+                &record.binary_path,
+                &full.binary_path,
+            )
+        {
+            full.binary_path = record.binary_path.clone();
+        }
+        full.pinned = record.effective_pinned();
+        let _ = self.store.sync_live_tags_into_record(&mut full);
+        let sealed = super::profile_vault::seal_record(&full, &key, new_password)?;
+        self.store.replace_secret(id, &sealed).map_err(failure)?;
+        if let Ok(mut unlocked) = self.unlocked_profiles.lock()
+            && let Some(cached) = unlocked.get_mut(id)
+        {
+            cached.record = full;
+            cached.key = key;
+            cached.password = new_password.into();
+        }
+        Ok(())
+    }
+    pub fn move_group(&self, input: MoveWindowsGroupInput) -> BrowserResult<MoveWindowsGroupInput> {
+        let result = {
+            if input.ids.is_empty()
+                || input.ids.iter().collect::<HashSet<_>>().len() != input.ids.len()
+            {
+                return Err(BrowserError::new("invalid_config", "请选择不重复的窗口"));
+            }
+            let connection = self.connections.get(&input.connection_id)?;
+            let mut guards = Vec::with_capacity(input.ids.len());
+            for id in &input.ids {
+                guards.push(self.hold(id)?);
+                self.require_active_profile(id)?;
+                if self.operations.window_pending(id)? {
+                    return Err(uncertain());
+                }
+                if self.store.get(id).map_err(failure)?.binding.connection_id != input.connection_id
+                {
+                    return Err(BrowserError::new(
+                        "scope_mismatch",
+                        "所选窗口不属于当前浏览器接入",
+                    ));
+                }
+            }
+            self.store
+                .assign_group_for_connection(
+                    &input.connection_id,
+                    connection.provider_id,
+                    &input.ids,
+                    input.group_id.as_deref(),
+                )
+                .map_err(failure)?;
+            input
+        };
+        self.notify_workspace_changed(&result.connection_id);
+        Ok(result)
+    }
+    pub(crate) fn delete_window(&self, id: &str, delete_environment: bool) -> BrowserResult<()> {
+        let (connection_id, result) = {
+            let _guard = self.hold(id)?;
+            self.require_active_profile(id)?;
+            let connection_id = self
+                .store
+                .get(id)
+                .ok()
+                .map(|record| record.binding.connection_id);
+            let result = self.delete_window_held(id, delete_environment);
+            (connection_id, result)
+        };
+        if let Some(connection_id) = connection_id.as_deref()
+            && (result.is_ok()
+                || result
+                    .as_ref()
+                    .is_err_and(|err| err.code == "operation_uncertain"))
+        {
+            self.notify_workspace_changed(connection_id);
+        }
+        result
     }
 
     pub(crate) fn delete_trashed_profile(
@@ -1902,7 +3410,7 @@ impl WindowService {
         let delete_environment = op.payload["deleteEnvironment"]
             .as_bool()
             .ok_or_else(|| failure("删除操作数据损坏"))?;
-        if delete_environment {
+        if delete_environment && !record.protected {
             self.operations.phase(op, "submitted", None)?;
             if let Err(error) = self
                 .registry
@@ -1920,6 +3428,12 @@ impl WindowService {
                 )?;
                 return Err(error);
             }
+        } else if delete_environment {
+            self.operations.phase(op, "submitted", None)?;
+            if let Ok(directory) = self.local_profile_dir(record) {
+                let _ = std::fs::remove_dir_all(directory);
+            }
+            self.vault.remove_data(&record.id);
         }
         self.operations.phase(op, "confirmed", None)?;
         self.finish_delete(op, record)
@@ -1948,7 +3462,10 @@ impl WindowService {
             .any(|window| window.id == record.id)
         {
             self.store.delete(&record.id).map_err(failure)?;
+            self.store.delete_secret(&record.id).map_err(failure)?;
+            self.vault.remove_data(&record.id);
         }
+        self.forget_unlocked(&record.id)?;
         self.observations.delete(&record.id)?;
         self.release_snapshot(&record.id)?;
         self.operations.phase(op, "committed", None)
@@ -2009,23 +3526,199 @@ impl WindowService {
         self.observations
             .set(&op.window_id, WindowState::Unknown, true)
     }
+    #[cfg(test)]
     pub(crate) fn start_window(&self, id: &str) -> BrowserResult<()> {
+        self.start_window_with_password(id, None, true)
+    }
+    pub(crate) fn cancel_launch(&self, id: &str) -> BrowserResult<()> {
+        self.launch_cancellations.cancel(id)
+    }
+    pub(crate) fn start_window_with_password(
+        &self,
+        id: &str,
+        password: Option<&str>,
+        confirm_direct: bool,
+    ) -> BrowserResult<()> {
+        self.start_window_with_password_options(id, password, false, confirm_direct)
+    }
+    pub(crate) fn start_window_with_password_options(
+        &self,
+        id: &str,
+        password: Option<&str>,
+        headless: bool,
+        confirm_direct: bool,
+    ) -> BrowserResult<()> {
+        let (connection_id, result) = {
+            let _guard = self.hold(id)?;
+            let stored = self.store.get(id).map_err(failure)?;
+            let connection_id = stored.binding.connection_id.clone();
+            let record = if stored.protected {
+                let unlocked = match self.unlocked(id)? {
+                    Some(unlocked) => unlocked,
+                    None => {
+                        let password = password.ok_or_else(|| {
+                            BrowserError::new("password_required", "请输入此 Profile 的密码")
+                        })?;
+                        self.unlock_profile(id, password)?
+                    }
+                };
+                let directory = self.local_profile_dir(&unlocked.record)?;
+                self.vault.unseal_data(id, &directory, &unlocked.key)?;
+                unlocked.record
+            } else {
+                stored
+            };
+            let result =
+                self.start_window_held_with_sync(id, record, None, headless, confirm_direct);
+            (connection_id, result)
+        };
+        if result.is_ok()
+            || result
+                .as_ref()
+                .is_err_and(|err| err.code == "operation_uncertain")
+        {
+            self.notify_workspace_changed(&connection_id);
+        }
+        result
+    }
+    pub(crate) fn start_window_synced(
+        &self,
+        id: &str,
+        group: &str,
+        confirm_direct: bool,
+    ) -> BrowserResult<()> {
         let _guard = self.hold(id)?;
-        self.start_window_held(id)
+        let record = self.store.get(id).map_err(failure)?;
+        if record.protected {
+            return Err(BrowserError::unsupported(
+                "密码保护的 Profile 暂不支持同步组启动",
+            ));
+        }
+        self.start_window_held_with_sync(id, record, Some(group), false, confirm_direct)
+    }
+    pub(crate) fn start_synced_group(
+        &self,
+        ids: &[String],
+        group: &str,
+        confirm_direct: bool,
+        expected_connection_id: Option<&str>,
+    ) -> BrowserResult<String> {
+        crate::core::automation::helper::validate_group_name(group)?;
+        if ids.len() < 2 {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "同步组至少需要两个 Profile",
+            ));
+        }
+        let records = ids
+            .iter()
+            .map(|id| self.store.get(id).map_err(failure))
+            .collect::<BrowserResult<Vec<_>>>()?;
+        if records.iter().any(|record| record.protected) {
+            return Err(BrowserError::unsupported(
+                "密码保护的 Profile 暂不支持同步组启动",
+            ));
+        }
+        let connection_id = records[0].binding.connection_id.clone();
+        if records
+            .iter()
+            .any(|record| record.binding.connection_id != connection_id)
+        {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "一个同步组只能包含同一 Workspace 内的 Profile",
+            ));
+        }
+        if let Some(expected) = expected_connection_id.filter(|value| !value.trim().is_empty())
+            && expected != connection_id
+        {
+            return Err(BrowserError::new(
+                "scope_mismatch",
+                "所选 Profile 不属于当前 Workspace",
+            ));
+        }
+        let connection = self.connection(&connection_id, true)?;
+        let provider = self.registry.get(connection.provider_id)?;
+        provider.validate_sync_group(&connection, &records)?;
+        let observed = self.observe_states(&connection, &records)?;
+        if records
+            .iter()
+            .any(|record| observed.get(&record.binding.profile_id) != Some(&WindowState::Stopped))
+        {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "同步启动前请先停止组内所有 Profile",
+            ));
+        }
+        let mut failures = Vec::new();
+        for record in &records {
+            if let Err(error) = self.start_window_synced(&record.id, group, confirm_direct) {
+                failures.push(format!("{}: {}", record.name, error.message));
+            }
+        }
+        if failures.len() == records.len() {
+            return Err(BrowserError::new(
+                "unavailable",
+                format!("同步组未能启动任何 Profile：{}", failures.join("；")),
+            ));
+        }
+        if !failures.is_empty() {
+            eprintln!(
+                "[raccoon] sync group '{group}' started with {} failure(s): {}",
+                failures.len(),
+                failures.join("; ")
+            );
+        }
+        Ok(connection_id)
     }
     /// The Agent gateway must first acquire its durable resources and local lease.
-    pub fn start_agent_window(&self, id: &str, owner: &str) -> BrowserResult<()> {
+    pub fn start_agent_window(
+        &self,
+        id: &str,
+        owner: &str,
+        confirm_direct: bool,
+    ) -> BrowserResult<()> {
         let _guard = self.hold_agent(id, Some(owner))?;
-        self.start_window_held(id)
+        let record = self.store.get(id).map_err(failure)?;
+        if record.protected {
+            return Err(BrowserError::new(
+                "password_required",
+                "Agent 不能启动密码保护的 Profile",
+            ));
+        }
+        self.start_window_held(id, record, confirm_direct)
     }
-    fn start_window_held(&self, id: &str) -> BrowserResult<()> {
+    fn start_window_held(
+        &self,
+        id: &str,
+        record: WindowRecord,
+        confirm_direct: bool,
+    ) -> BrowserResult<()> {
+        self.start_window_held_with_sync(id, record, None, false, confirm_direct)
+    }
+    fn start_window_held_with_sync(
+        &self,
+        id: &str,
+        mut record: WindowRecord,
+        sync_group: Option<&str>,
+        headless: bool,
+        confirm_direct: bool,
+    ) -> BrowserResult<()> {
         self.require_active_profile(id)?;
+        let cancel = self.launch_cancellations.begin(id);
         if self.operations.window_pending(id)? {
             return Err(uncertain());
         }
-        let mut record = self.store.get(id).map_err(failure)?;
-        self.normalize_saved_proxy(&mut record)?;
+        let stored = self.store.get(id).map_err(failure)?;
+        if !record.protected {
+            self.normalize_saved_proxy(&mut record)?;
+        }
         let connection = self.connection(&record.binding.connection_id, true)?;
+        if headless && connection.provider_id != BrowserProviderId::ShardBrowser {
+            return Err(BrowserError::unsupported(
+                "Headless launch is only available for ShardBrowser Profiles",
+            ));
+        }
         self.check_external(&connection, &record, false)?;
         let observed = self.observe_states(&connection, std::slice::from_ref(&record))?;
         match observed.get(&record.binding.profile_id) {
@@ -2042,20 +3735,31 @@ impl WindowService {
                 ));
             }
         }
+        if connection.provider_id == BrowserProviderId::ShardBrowser
+            && record.proxy_mode == ProxyMode::Direct
+            && !confirm_direct
+        {
+            return Err(BrowserError::new(
+                "direct_confirmation_required",
+                "直连启动需要显式确认；请配置代理或传递 confirmDirect=true",
+            ));
+        }
         let capabilities = self.registry.get(connection.provider_id)?.capabilities();
         if (record.proxy_mode == ProxyMode::Plugin && !capabilities.proxy_plugin)
             || (record.proxy_mode == ProxyMode::Manual && !capabilities.manual_proxy)
         {
             return Err(BrowserError::unsupported("此接入不支持所选代理来源"));
         }
+        cancel.check()?;
         self.release_snapshot(id)?;
         let (binding, proxy) = self.proxy(&record)?;
+        cancel.check()?;
         let mut op = self.operations.prepare(
             &uuid::Uuid::new_v4().to_string(),
             id,
             &connection.id,
             "start",
-            json!({"record":record}),
+            json!({"record":stored}),
         )?;
         let snapshot = self
             .state
@@ -2072,16 +3776,27 @@ impl WindowService {
             self.release_snapshot(id)?;
             return Err(error);
         }
-        let result =
-            self.registry
-                .get(connection.provider_id)?
-                .start_profile(&connection, &record, &proxy);
+        let provider = self.registry.get(connection.provider_id)?;
+        let result = provider.start_profile_checked(
+            &connection,
+            &record,
+            &proxy,
+            sync_group,
+            headless,
+            &|| cancel.check().is_err(),
+        );
         if let Err(error) = result {
             let observed = self
                 .observe_states(&connection, std::slice::from_ref(&record))
                 .ok()
                 .and_then(|states| states.get(&record.binding.profile_id).copied())
                 .unwrap_or(WindowState::Unknown);
+            if error.code == "launch_cancelled" && observed == WindowState::Stopped {
+                self.operations
+                    .phase(&mut op, "cancelled", Some(error.message.clone()))?;
+                self.accept_session(&record, WindowState::Stopped, false)?;
+                return Err(error);
+            }
             if known_rejection(&error)
                 || (connection.provider_id.is_managed() && observed == WindowState::Stopped)
             {
@@ -2116,8 +3831,45 @@ impl WindowService {
         Ok(())
     }
     pub fn stop(&self, id: &str) -> BrowserResult<()> {
-        let _guard = self.hold(id)?;
-        self.stop_window_held(id)
+        self.stop_with_password(id, None)
+    }
+    pub fn stop_with_password(&self, id: &str, password: Option<&str>) -> BrowserResult<()> {
+        let (connection_id, result) = {
+            let _guard = self.hold(id)?;
+            let stored = self.store.get(id).map_err(failure)?;
+            let connection_id = stored.binding.connection_id.clone();
+            let result = if stored.protected {
+                let record = match self.unlocked(id)? {
+                    Some(unlocked) => unlocked,
+                    None => {
+                        let password = password.ok_or_else(|| {
+                            BrowserError::new(
+                                "password_required",
+                                "请输入此 Profile 的密码以重新密封数据",
+                            )
+                        })?;
+                        self.unlock_profile(id, password)?
+                    }
+                };
+                self.stop_window_held(id, record.record.clone())
+                    .and_then(|()| {
+                        let directory = self.local_profile_dir(&record.record)?;
+                        self.vault.seal_data(id, &directory, &record.key)?;
+                        self.forget_unlocked(id)
+                    })
+            } else {
+                self.stop_window_held(id, stored)
+            };
+            (connection_id, result)
+        };
+        if result.is_ok()
+            || result
+                .as_ref()
+                .is_err_and(|err| err.code == "operation_uncertain")
+        {
+            self.notify_workspace_changed(&connection_id);
+        }
+        result
     }
 
     fn cleanup_cloakbrowser_session(&self, id: &str) -> BrowserResult<()> {
@@ -2159,17 +3911,22 @@ impl WindowService {
         self.builtin.local_diagnostics(&connection, &records)
     }
 
-    fn stop_window_held(&self, id: &str) -> BrowserResult<()> {
-        let mut record = self.store.get(id).map_err(failure)?;
+    fn stop_window_held(&self, id: &str, mut record: WindowRecord) -> BrowserResult<()> {
         if self.operations.window_pending(id)? {
             return Err(uncertain());
         }
-        self.normalize_saved_proxy(&mut record)?;
+        if !record.protected {
+            self.normalize_saved_proxy(&mut record)?;
+        }
+        let stored = self.store.get(id).map_err(failure)?;
         let connection = self.connection(&record.binding.connection_id, true)?;
         self.check_external(&connection, &record, false)?;
         let states = self.observe_states(&connection, std::slice::from_ref(&record))?;
         if states.get(&record.binding.profile_id) == Some(&WindowState::Stopped) {
             self.accept_session(&record, WindowState::Stopped, false)?;
+            if record.temporary {
+                self.delete_window_held(id, true)?;
+            }
             return Ok(());
         }
         let mut op = self.operations.prepare(
@@ -2177,7 +3934,7 @@ impl WindowService {
             id,
             &connection.id,
             "stop",
-            json!({"record":record}),
+            json!({"record":stored}),
         )?;
         self.operations.phase(&mut op, "submitted", None)?;
         {
@@ -2224,6 +3981,9 @@ impl WindowService {
         self.operations.phase(&mut op, "confirmed", None)?;
         self.accept_session(&record, WindowState::Stopped, false)?;
         self.operations.phase(&mut op, "committed", None)?;
+        if record.temporary {
+            self.delete_window_held(id, true)?;
+        }
         Ok(())
     }
     pub fn attach(&self, connection_id: &str, ids: &[String]) -> BrowserResult<Vec<BrowserWindow>> {
@@ -2270,8 +4030,13 @@ impl WindowService {
             }
             let record = WindowRecord {
                 schema_version: 2,
+                protected: false,
+                temporary: false,
                 id: uuid::Uuid::new_v4().to_string(),
                 name: profile.name.clone(),
+                color: None,
+                pinned: false,
+                tag_ids: None,
                 binding: BrowserBinding {
                     provider_id: connection.provider_id,
                     connection_id: connection_id.into(),
@@ -2648,7 +4413,12 @@ impl WindowService {
                 .save_confirmed(&record, op.payload["groupId"].as_str())
                 .map_err(failure)?;
             self.operations.phase(op, "committed", None)?;
-            return self.summary(record, WindowState::Stopped).map(Some);
+            let state = self
+                .observe_states(&connection, std::slice::from_ref(&record))
+                .ok()
+                .and_then(|states| states.get(&record.binding.profile_id).copied())
+                .unwrap_or(WindowState::Stopped);
+            return self.summary(record, state).map(Some);
         }
         if !matches!(op.kind.as_str(), "start" | "stop") {
             return Err(failure("浏览器操作类型无效"));
@@ -2773,6 +4543,12 @@ impl WindowService {
                 || state
                     .scheduler
                     .has_active_provider(BrowserProviderId::CloakBrowser)
+                || state
+                    .scheduler
+                    .has_active_provider(BrowserProviderId::ShardBrowser)
+                || state
+                    .scheduler
+                    .has_active_provider(BrowserProviderId::AliasMode)
                 || !self
                     .operations
                     .list(None)
@@ -2788,29 +4564,167 @@ impl WindowService {
             }
         };
         let records = self.store.list().map_err(|_| "profiles_failed")?;
-        let builtin: Vec<_> = records
-            .into_iter()
-            .filter(|r| r.binding.provider_id == BrowserProviderId::CloakBrowser)
-            .collect();
-        let connection = self
-            .connections
-            .get(BUILTIN_CONNECTION_ID)
-            .map_err(|_| "profiles_failed")?;
-        let observed = self
-            .registry
-            .get(BrowserProviderId::CloakBrowser)
-            .map_err(|_| "profiles_failed")?
-            .observe_profiles(&connection, &builtin)
-            .map_err(|_| "profiles_failed")?
-            .states;
-        if builtin
-            .iter()
-            .any(|record| observed.get(&record.binding.profile_id) != Some(&WindowState::Stopped))
-        {
-            return Err("running_windows");
+        let connections = self.connections.list().map_err(|_| "profiles_failed")?;
+        for connection in connections {
+            if !connection.provider_id.is_managed() {
+                continue;
+            }
+            if connection.provider_id != BrowserProviderId::CloakBrowser && !connection.enabled {
+                continue;
+            }
+            let selected: Vec<_> = records
+                .iter()
+                .filter(|r| r.binding.connection_id == connection.id)
+                .cloned()
+                .collect();
+            if selected.is_empty() {
+                continue;
+            }
+            let observed = if connection.enabled {
+                self.observe_states(&connection, &selected)
+                    .map_err(|_| "profiles_failed")?
+            } else {
+                self.registry
+                    .get(connection.provider_id)
+                    .map_err(|_| "profiles_failed")?
+                    .observe_profiles(&connection, &selected)
+                    .map_err(|_| "profiles_failed")?
+                    .states
+            };
+            if selected.iter().any(|record| {
+                observed.get(&record.binding.profile_id) != Some(&WindowState::Stopped)
+            }) {
+                return Err("running_windows");
+            }
         }
         Ok(guard)
     }
+}
+
+fn pin_store_error(error: StoreError) -> BrowserError {
+    match error {
+        StoreError::ScopeMismatch => {
+            BrowserError::new("scope_mismatch", "Profile 不属于当前 Workspace")
+        }
+        StoreError::CorruptWindow => BrowserError::new("profile_missing", "Profile 不存在"),
+        StoreError::InvalidWindowId | StoreError::InvalidSettings => {
+            BrowserError::new("invalid_config", error.to_string())
+        }
+        _ => failure(error),
+    }
+}
+
+fn normalize_color_input(raw: &str) -> BrowserResult<Option<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !valid_profile_color(&lower) {
+        return Err(BrowserError::new(
+            "invalid_config",
+            "Profile 颜色格式无效，请使用 #rgb 或 #rrggbb",
+        ));
+    }
+    Ok(Some(lower))
+}
+
+fn extract_legacy_shardbrowser_meta(
+    config: Option<&Value>,
+) -> (Option<String>, Option<bool>, Option<Vec<String>>) {
+    let Some(meta) = config
+        .and_then(|value| value.get("_meta"))
+        .and_then(Value::as_object)
+    else {
+        return (None, None, None);
+    };
+    let color = meta.get("color").and_then(Value::as_str).map(str::to_owned);
+    let pinned = meta.get("pinned").and_then(Value::as_bool);
+    let tags = meta
+        .get("raccoon_tag_ids")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
+    (color, pinned, tags)
+}
+
+fn is_metadata_only_shardbrowser_carrier(config: &Value) -> bool {
+    let Some(object) = config.as_object() else {
+        return false;
+    };
+    if object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "navigator" | "_meta"))
+    {
+        return false;
+    }
+    if let Some(navigator) = object.get("navigator") {
+        let Some(nav_obj) = navigator.as_object() else {
+            return false;
+        };
+        if nav_obj.keys().any(|key| key != "platform")
+            || nav_obj
+                .get("platform")
+                .is_some_and(|value| !value.is_string())
+        {
+            return false;
+        }
+    }
+    if let Some(meta) = object.get("_meta") {
+        let Some(meta_obj) = meta.as_object() else {
+            return false;
+        };
+        if meta_obj
+            .get("extensions")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+        {
+            return false;
+        }
+        if meta_obj.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "id" | "rev"
+                    | "color"
+                    | "pinned"
+                    | "raccoon_tag_ids"
+                    | "raccoon_tags"
+                    | "folder"
+                    | "platform"
+                    | "extensions"
+            )
+        }) {
+            return false;
+        }
+    }
+    true
+}
+
+fn sync_shardbrowser_meta_fields(config: &mut Option<Value>, color: Option<&str>, pinned: bool) {
+    let Some(meta) = config
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|obj| obj.get_mut("_meta"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    meta.remove("raccoon_tag_ids");
+    meta.remove("raccoon_tags");
+    match color {
+        Some(color) => {
+            meta.insert("color".into(), Value::String(color.to_owned()));
+        }
+        None => {
+            meta.remove("color");
+        }
+    }
+    meta.insert("pinned".into(), Value::Bool(pinned));
 }
 
 fn random_fingerprint_seed() -> u32 {
@@ -2870,6 +4784,16 @@ pub async fn browser_window_list(
     tauri::async_runtime::spawn_blocking(move || state.list(connection_id.as_deref()))
         .await
         .map_err(|_| BrowserError::new("task_interrupted", "浏览器操作任务中断，请重新检查结果"))?
+}
+#[tauri::command]
+pub async fn browser_workspace_poll(
+    state: State<'_, Arc<WindowService>>,
+    connection_id: String,
+) -> BrowserResult<WorkspacePollView> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.poll_workspace(&connection_id))
+        .await
+        .map_err(|_| BrowserError::new("task_interrupted", "工作区状态读取中断，请重试"))?
 }
 #[tauri::command]
 pub async fn browser_window_create(
@@ -2932,21 +4856,90 @@ pub async fn browser_window_delete(
 pub async fn browser_window_start(
     state: State<'_, Arc<WindowService>>,
     id: String,
+    password: Option<String>,
+    confirm_direct: Option<bool>,
 ) -> BrowserResult<()> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.start_window(&id))
-        .await
-        .map_err(|_| BrowserError::new("task_interrupted", "浏览器操作任务中断，请重新检查结果"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        state.start_window_with_password(&id, password.as_deref(), confirm_direct.unwrap_or(false))
+    })
+    .await
+    .map_err(|_| BrowserError::new("task_interrupted", "浏览器操作任务中断，请重新检查结果"))?
+}
+#[tauri::command]
+pub fn launch_cancel(
+    state: State<'_, Arc<WindowService>>,
+    profile_id: String,
+) -> BrowserResult<()> {
+    state.cancel_launch(&profile_id)
 }
 #[tauri::command]
 pub async fn browser_window_stop(
     state: State<'_, Arc<WindowService>>,
     id: String,
+    password: Option<String>,
 ) -> BrowserResult<()> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.stop(&id))
+    tauri::async_runtime::spawn_blocking(move || state.stop_with_password(&id, password.as_deref()))
         .await
         .map_err(|_| BrowserError::new("task_interrupted", "浏览器操作任务中断，请重新检查结果"))?
+}
+#[tauri::command]
+pub async fn browser_profile_protect(
+    state: State<'_, Arc<WindowService>>,
+    id: String,
+    password: String,
+) -> BrowserResult<BrowserWindow> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.protect_profile(&id, &password))
+        .await
+        .map_err(|_| BrowserError::new("task_interrupted", "Profile 密封任务中断"))?
+}
+#[tauri::command]
+pub async fn browser_profile_unlock(
+    state: State<'_, Arc<WindowService>>,
+    id: String,
+    password: String,
+) -> BrowserResult<BrowserWindow> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.unlock_profile_view(&id, &password))
+        .await
+        .map_err(|_| BrowserError::new("task_interrupted", "Profile 解锁任务中断"))?
+}
+#[tauri::command]
+pub async fn browser_profile_seal(
+    state: State<'_, Arc<WindowService>>,
+    id: String,
+) -> BrowserResult<BrowserWindow> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.seal_profile(&id))
+        .await
+        .map_err(|_| BrowserError::new("task_interrupted", "Profile 重新密封任务中断"))?
+}
+#[tauri::command]
+pub async fn browser_profile_unprotect(
+    state: State<'_, Arc<WindowService>>,
+    id: String,
+    password: String,
+) -> BrowserResult<BrowserWindow> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.unprotect_profile(&id, &password))
+        .await
+        .map_err(|_| BrowserError::new("task_interrupted", "Profile 解除密码任务中断"))?
+}
+#[tauri::command]
+pub async fn browser_profile_change_password(
+    state: State<'_, Arc<WindowService>>,
+    id: String,
+    old_password: String,
+    new_password: String,
+) -> BrowserResult<()> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.change_profile_password(&id, &old_password, &new_password)
+    })
+    .await
+    .map_err(|_| BrowserError::new("task_interrupted", "Profile 密码更新任务中断"))?
 }
 #[tauri::command]
 pub async fn browser_cloakbrowser_cleanup(
@@ -3175,6 +5168,20 @@ pub async fn browser_operation_resolve(
     tauri::async_runtime::spawn_blocking(move || state.resolve_operation(input))
         .await
         .map_err(|_| BrowserError::new("task_interrupted", "浏览器操作任务中断，请重新检查结果"))?
+}
+
+#[tauri::command]
+pub async fn browser_plugin_proxy_usage(
+    state: State<'_, Arc<WindowService>>,
+    plugin_id: String,
+    endpoints: Option<Vec<i64>>,
+) -> BrowserResult<Vec<PluginProxyUsage>> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.plugin_proxy_usage(&plugin_id, endpoints.as_deref())
+    })
+    .await
+    .map_err(|_| BrowserError::new("task_interrupted", "代理占用查询任务中断"))?
 }
 
 #[cfg(test)]

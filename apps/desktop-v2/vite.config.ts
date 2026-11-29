@@ -39,6 +39,7 @@ export default defineConfig(async () => {
     plugins: [tailwindcss(), react(), ...mockPlugins, ...(e2eModules ? [e2eModulesPlugin] : [])],
 
     resolve: {
+      conditions: ["development", "module", "browser", "default"],
       // ui-kit/node_modules holds a second @hugeicons copy; one is enough (PERF-25).
       dedupe: ["@hugeicons/react", "@hugeicons/core-free-icons"],
     },
@@ -52,6 +53,32 @@ export default defineConfig(async () => {
           // The e2e build also serves the kit test pages (e2e/kit/*.html), as the dev server does.
           ...(e2eModules ? Object.fromEntries(readdirSync(here("./e2e/kit")).filter((f) => f.endsWith(".html")).map((f) => [`e2e-kit-${f}`, here(`./e2e/kit/${f}`)])) : {}),
         },
+        ...(e2eModules
+          ? {}
+          : {
+              output: {
+                manualChunks(id: string) {
+                  const normalized = id.replace(/\\/g, "/");
+                  if (normalized.includes("/node_modules/@hugeicons/")) {
+                    return "vendor-icons";
+                  }
+                  if (
+                    normalized.includes("/node_modules/react/") ||
+                    normalized.includes("/node_modules/react-dom/") ||
+                    normalized.includes("/node_modules/scheduler/") ||
+                    normalized.includes("/node_modules/zustand/")
+                  ) {
+                    return "vendor-react";
+                  }
+                  if (
+                    normalized.includes("/node_modules/@tauri-apps/") ||
+                    normalized.includes("/node_modules/zod/")
+                  ) {
+                    return "vendor-core";
+                  }
+                },
+              },
+            }),
       },
     },
 

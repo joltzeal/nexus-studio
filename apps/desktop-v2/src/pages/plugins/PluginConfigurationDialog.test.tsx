@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import type { PluginView } from '../../raccoon/plugins/types'
+import { loadLang, useLang } from '../../shared/i18n'
 import { PluginConfigurationDialog } from './PluginConfigurationDialog'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }))
@@ -63,9 +64,11 @@ let openFile: { name: string; content: string } | null
 let catalog: PluginView[]
 let writeFailure: boolean
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.resetAllMocks()
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  await loadLang('zh')
+  useLang.getState().setLang('zh')
   vi.mocked(isTauri).mockReturnValue(true)
   vi.stubGlobal(
     'matchMedia',
@@ -144,7 +147,7 @@ it('does not report success when saving is cancelled, and reports a real saved f
 it('only previews a selected file and disables missing plugins until explicit import', async () => {
   await renderDialog()
   await click('导入')
-  await click('选择配置文件')
+  await click('选择设置文件')
   expect(events).toEqual([])
   expect(document.body.textContent).toContain('plugins.json')
   expect(document.body.textContent).toContain('插件未安装')
@@ -161,9 +164,9 @@ it('only previews a selected file and disables missing plugins until explicit im
 it('preserves the previous preview if choosing another file is cancelled', async () => {
   await renderDialog()
   await click('导入')
-  await click('选择配置文件')
+  await click('选择设置文件')
   openFile = null
-  await click('选择配置文件')
+  await click('选择设置文件')
   expect(document.body.textContent).toContain('plugins.json')
   expect(button('导入所选（1）').getAttribute('aria-disabled')).toBeNull()
   expect(events).toEqual([])
@@ -172,7 +175,7 @@ it('preserves the previous preview if choosing another file is cancelled', async
 it('keeps failed imports selected for retry and marks success only after confirmed writes', async () => {
   await renderDialog()
   await click('导入')
-  await click('选择配置文件')
+  await click('选择设置文件')
   writeFailure = true
   await click('导入所选（1）')
   expect(document.body.textContent).toContain('1 项失败')
@@ -217,7 +220,7 @@ it('does not reimport successful plugins when retrying the failed item', async (
   catalog.push({ ...plugin, id: 'studio.email', name: '邮箱管理' })
   await renderDialog()
   await click('导入')
-  await click('选择配置文件')
+  await click('选择设置文件')
   writeFailure = true
   await click('导入所选（2）')
   expect(document.body.textContent).toContain('已导入 1 项，1 项失败')
@@ -243,7 +246,7 @@ it('does not reimport successful plugins when retrying the failed item', async (
 it('blocks double submission and closing while an import is in progress', async () => {
   await renderDialog()
   await click('导入')
-  await click('选择配置文件')
+  await click('选择设置文件')
   const native = vi.mocked(invoke).getMockImplementation()!
   let finish!: (value: unknown) => void
   vi.mocked(invoke).mockImplementation((command, args) => {

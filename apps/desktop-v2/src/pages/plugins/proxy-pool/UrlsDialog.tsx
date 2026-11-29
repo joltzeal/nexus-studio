@@ -54,7 +54,7 @@ export function ProxyUrlsDialog({ request, onClose }: { request: ProxyUrlsReques
           ...SCHEMES.map((value) => ({ value, label: value.toUpperCase() })),
         ]} />
         {error && <Alert status="error" variant="lighter">{error}</Alert>}
-        <Textarea label="代理 URL" technical rows={8} readOnly value={text} hint="URL 隐去密码，使用前需要补入密码" />
+        <Textarea label="代理 URL" technical rows={8} readOnly value={text} hint="URL 包含明文密码，可直接复制使用；请勿发送给不可信的人" />
       </div>
     </Modal>
   )

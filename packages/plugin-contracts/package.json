@@ -20,10 +20,12 @@
       "import": "./dist/vinted-helper.js"
     },
     "./products": {
+      "development": "./src/products.ts",
       "types": "./dist/products.d.ts",
       "import": "./dist/products.js"
     },
     "./vinted-accounts": {
+      "development": "./src/vinted-accounts.ts",
       "types": "./dist/vinted-accounts.d.ts",
       "import": "./dist/vinted-accounts.js"
     }

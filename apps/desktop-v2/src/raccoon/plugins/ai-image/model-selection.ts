@@ -76,7 +76,7 @@ export function modelOptions(providers: Provider[], role: ModelRole, value: stri
       const model = providerModel(provider, role)
       return {
         value: modelValue({ providerId: provider.id, model }),
-        label: `${provider.name} · ${model}`,
+        label: `${provider.name} / ${model}`,
       }
     })
   return [

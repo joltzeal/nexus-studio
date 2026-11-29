@@ -12,7 +12,7 @@ SIM8 号码分配和邮箱关联均由插件请求声明服务完成，详情见
 图标批量查询只返回 Profile UUID、语义颜色和状态说明。
 
 本次按用户要求未启动 dev。受控单元与集成检查不代表真实接码、系统可听语音或原生安装验收。
-以下为 v1 行入口的历史行为说明。
+下文「使用入口与结果」至「提示音与短信时间边界」最初基于 `0.1` 窗口行入口编写（`apps/desktop/src` 现已退役），其中 5 秒时点、5 分钟截止、共享账号去重、常驻可复制提示与渠道数字语音的业务边界在 `0.2` 中由通用 UI 任务运行时与账号页组件延续；最新文件映射见文末「实现与验证范围」。
 
 本功能入口位于窗口管理表格中已关联账号的资料旁，`0.1.37` 增加
 `OTP: SMS Email` 两个独立按钮。
@@ -166,20 +166,20 @@ Email 则核对关联邮箱 ID/地址与发起窗口绑定，读取邮箱资料�
 
 ## 实现与验证范围
 
-| 文件                                                           | 职责                                                           |
-| -------------------------------------------------------------- | -------------------------------------------------------------- |
-| `apps/desktop/src/features/accounts/sms-wait.ts`               | 账号级任务、5 秒时点、截止时间、防重叠、取消信号和迟到结果隔离 |
-| `apps/desktop/src/features/accounts/sms-wait-runtime.ts`       | 既有 RPC、前后资料校验、插件生命周期、成功/超时通知与音频调用  |
-| `apps/desktop/src/features/spaces/account-sms-wait-button.tsx` | 行按钮、共享任务订阅、开始/停止与禁用原因                      |
-| `apps/desktop/src/features/spaces/spaces-page.tsx`             | 行入口、联系资料变更和按发起窗口停止的集成                     |
-| `apps/desktop/src/components/app-shell.tsx`                    | 跨页面运行、插件目录观察及应用清理                             |
-| `apps/desktop/src/features/accounts/email-otp.ts`              | 邮件发件人/标题/时间匹配及六位验证码提取                       |
-| `apps/desktop/src/features/accounts/verification-sound.ts`     | 点击时准备音频、渠道语音和逐位播放、失败处理与资源清理         |
-| `apps/desktop/src/components/ui/toast.tsx`                     | 可复制的常驻提示、可见数量限制及溢出队列                       |
+当前 `0.2`（`apps/desktop-v2`）活跃实现文件：
 
-相关测试位于 `sms-wait.test.ts`、`sms-wait-runtime.test.ts`、
-`account-sms-wait-button.test.ts`、`verification-sound.test.ts` 和 `toast.test.ts`，
-分别检查调度与状态转换、RPC 边界与通知、按钮行为、音频生命周期及提示队列。
-测试文件的存在不代表本机真实接码或系统声音已验证；
+| 文件                                                                   | 职责                                                                             |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `apps/desktop-v2/src/raccoon/plugins/ui-task-runtime.ts`               | 应用级后台轮询任务、5 秒时点、截止时间、防重叠、跨面板保留与迟到结果隔离         |
+| `apps/desktop-v2/src/raccoon/plugins/ui-runtime.ts`                    | `plugin_ui_*` 会话、`notices` 常驻可复制通知触发与 `announce` 数字语音调用       |
+| `apps/desktop-v2/src/raccoon/plugins/verification-sound.ts`            | 点击时准备 Web Audio、加载渠道前缀与十个数字音频片段、逐位播放与资源释放         |
+| `apps/desktop-v2/src/widgets/PluginPanel/ProfileSidePanel.tsx`         | Profile 右侧通用插件 Peek 面板承载、任务取消联动与返回详情未保存守卫             |
+| `apps/desktop-v2/src/pages/plugins/vinted-accounts/AccountOtpCell.tsx` | Vinted 账号池专用页面的 SMS / Email 验证码读取与等待操作单元                     |
+| `apps/desktop-v2/src/widgets/ToastHost/ToastHost.tsx`                  | 工作台通知展示与手动关闭                                                         |
+| `apps/desktop/src-tauri/src/core/plugin_ui.rs`                         | 原生宿主 `plugin_ui_command` / `plugin_ui_task_command` 连接、版本与进程代次门禁 |
+
+相关 `0.2` 测试位于 `apps/desktop-v2/src/raccoon/plugins/ui-task-runtime.test.ts`、`ui-runtime.vitest.ts`、`ui-session.test.ts` 与 `apps/desktop-v2/src/pages/plugins/vinted-accounts/VintedAccountsPage.test.tsx`。
+（旧版 `0.1` 的 `apps/desktop/src/features/accounts/sms-wait*.ts`、`verification-sound.ts` 与 `spaces-page.tsx` 已随 `apps/desktop/src` 退役。）
+测试文件的存在不代表本机真实接码或系统扬声器发声已验证；
 实际执行结果与浏览器、桌面 WebView、Windows 等验收边界由主线统一记录于
 [质量与验证](09-quality-and-testing.md)。

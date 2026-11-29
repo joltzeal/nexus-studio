@@ -143,7 +143,7 @@ export function BulkAccountsDialog({
         <p className="m-0 text-secondary text-text-sub-600">
           已选择 {mailboxes.length} 个邮箱
         </p>
-        <div className="max-h-40 overflow-y-auto rounded-control bg-bg-weak-50 p-2 text-secondary text-text-sub-600">
+        <div className="max-h-[160px] overflow-y-auto rounded-control bg-bg-weak-50 p-2 text-secondary text-text-sub-600">
           {mailboxes.map((mailbox) => (
             <div key={mailbox.id}>{mailbox.email}</div>
           ))}
@@ -155,10 +155,10 @@ export function BulkAccountsDialog({
               个重复邮箱。现有账号资料和关联保留。
             </Alert>
             {preview.duplicates.length > 0 && (
-              <div className="max-h-40 overflow-y-auto text-secondary text-text-sub-600">
+              <div className="max-h-[160px] overflow-y-auto text-secondary text-text-sub-600">
                 {preview.duplicates.map(({ mailbox, accounts }) => (
                   <div key={mailbox.mailboxId}>
-                    {mailbox.email} · 已存在或已关联{' '}
+                    {mailbox.email} / 已存在或已关联{' '}
                     {accounts.map((account) => account.account).join('、')}
                   </div>
                 ))}

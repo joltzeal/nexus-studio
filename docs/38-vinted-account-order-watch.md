@@ -120,7 +120,7 @@
 - `plugins/vinted-accounts/src/domain/order-watch.ts`：配置、持久化结构和账号关系。
 - `plugins/vinted-accounts/src/services/order-source.ts`：完整衣柜扫描与页面已售证据。
 - `plugins/vinted-accounts/src/services/bark.ts`：有界推送与响应校验。
-- `apps/desktop/src/features/accounts/order-watch-panel.tsx`：查询结果与配置界面。
+- `apps/desktop-v2/src/pages/plugins/vinted-accounts/OrderWatch.tsx` 与 `apps/desktop-v2/src/raccoon/plugins/vinted-accounts/order-watch-session.ts`：当前 `0.2` 查询结果、衣柜快照分页与 Bark 配置界面及会话控制（回归测试见 `OrderWatch.vitest.ts` 与 `order-watch-session.test.ts`；旧版 `0.1` 的 `apps/desktop/src/features/accounts/order-watch-panel.tsx` 已随 `apps/desktop/src` 退役）。
 
 使用受控请求响应测试完整基线、重启去重、失败恢复、暂停、导入、主页更换、
 停止与通知协议；真实账号和 Bark 设备不作为自动化测试环境。

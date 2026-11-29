@@ -9,6 +9,7 @@ export type ProxyHistoryItem = {
   ip: string;
   countryCode: string | null;
   city: string | null;
+  postalCode?: string | null;
   firstSeen: string;
   lastSeen: string;
 };
@@ -28,6 +29,7 @@ export function ProxyIpHistory({ items }: { items: readonly ProxyHistoryItem[] }
                 <span className="mono">{item.ip || "—"}</span>
                 {item.countryCode && <CountryFlag cc={item.countryCode} />}
                 {item.city && <span className="text-secondary text-text-soft-400">{item.city}</span>}
+                {item.postalCode && <span className="text-secondary text-text-soft-400">{item.postalCode}</span>}
               </div>
               <div className="mt-0.5 text-secondary text-text-soft-400">
                 {item.firstSeen === item.lastSeen
@@ -72,7 +74,7 @@ export function ProxyProfiles({ profiles, onSelect }: {
   onSelect: (id: string) => void;
 }) {
   const t = useT();
-  if (profiles === null) return <p className="m-0 text-secondary text-text-soft-400">Profile 占用暂不可用</p>;
+  if (profiles === null) return <p className="m-0 text-secondary text-text-soft-400">{t("raccoon.proxyPeek.usageUnavailable")}</p>;
   if (profiles.length === 0) return <p className="m-0 text-secondary text-text-soft-400">{t("proxyPeek.noProfiles")}</p>;
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0">
@@ -80,7 +82,7 @@ export function ProxyProfiles({ profiles, onSelect }: {
         <li key={profile.id}>
           <Button variant="neutral" mode="ghost" size="3xsmall" onClick={() => onSelect(profile.id)}>
             {profile.name}
-            {profile.followsDefault && <span className="text-text-soft-400">跟随默认</span>}
+            {profile.followsDefault && <span className="text-text-soft-400">{t("raccoon.proxyPeek.followsDefault")}</span>}
           </Button>
         </li>
       ))}

@@ -91,10 +91,10 @@ export function ImportDialog({
             className="flex flex-col gap-2 text-secondary text-text-sub-600"
           >
             <p className="m-0">
-              共 {report.total} 行 · 新增 {report.inserted} · 跳过 {report.skipped}
+              共 {report.total} 行 / 新增 {report.inserted} / 跳过 {report.skipped}
             </p>
             {report.errors.length > 0 && (
-              <ul className="m-0 max-h-40 overflow-auto ps-5">
+              <ul className="m-0 max-h-[160px] overflow-auto ps-5">
                 {report.errors.map((entry) => (
                   <li key={entry.row}>
                     第 {entry.row} 行：{entry.message}

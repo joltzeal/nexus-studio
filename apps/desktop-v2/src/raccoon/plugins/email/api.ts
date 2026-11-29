@@ -12,6 +12,7 @@ import {
   type MailTransport,
   type MailboxIdentity,
   type MailboxExportFile,
+  type MailboxRemoveResult,
 } from './model.ts'
 import {
   integer,
@@ -99,42 +100,50 @@ export function createEmailApi(rpc: Rpc) {
         return sanitizeMailbox(item)
       })
     },
-    importMailboxes: (text: string, transport: MailTransport) => {
+    importMailboxes: (text: string, transport: MailTransport, group = '') => {
+      const normalizedGroup = group.trim()
       if (
         !text.trim() ||
         utf8.encode(text).byteLength > 512 * 1024 ||
-        !['graph', 'imap'].includes(transport)
+        !['graph', 'imap'].includes(transport) ||
+        normalizedGroup.length > 64
       )
-        throw new Error('请输入有效邮箱资料，单次导入不超过 512 KiB')
-      return call('email.accounts.import', { text, transport }, (value) => {
-        const row = object(value)
-        if (!Array.isArray(row.errors) || row.errors.length > 50)
-          throw invalidEmailResponse()
-        const total = integer(row.total, 0, 500)
-        const inserted = integer(row.inserted)
-        const skipped = integer(row.skipped)
-        if (inserted + skipped !== total) throw invalidEmailResponse()
-        return {
-          total,
-          inserted,
-          skipped,
-          errors: row.errors.map((entry) => {
-            const item = object(entry)
-            string(item.message, 500)
-            const knownMessages = [
-              '邮箱已存在，已保留现有凭据',
-              '邮箱数量已达上限',
-              '需要有效的邮箱、密码、client_id 和 refresh_token，以 ---- 分隔',
-            ]
-            return {
-              row: integer(item.row, 1),
-              message: knownMessages.includes(String(item.message))
-                ? String(item.message)
-                : '此行资料无效，请检查四段格式及重复邮箱。',
-            }
-          }),
-        }
-      })
+        throw new Error(
+          '请输入有效邮箱资料，分组不超过 64 个字符，单次导入不超过 512 KiB',
+        )
+      return call(
+        'email.accounts.import',
+        { text, transport, group: normalizedGroup },
+        (value) => {
+          const row = object(value)
+          if (!Array.isArray(row.errors) || row.errors.length > 50)
+            throw invalidEmailResponse()
+          const total = integer(row.total, 0, 500)
+          const inserted = integer(row.inserted)
+          const skipped = integer(row.skipped)
+          if (inserted + skipped !== total) throw invalidEmailResponse()
+          return {
+            total,
+            inserted,
+            skipped,
+            errors: row.errors.map((entry) => {
+              const item = object(entry)
+              string(item.message, 500)
+              const knownMessages = [
+                '邮箱已存在，已保留现有凭据',
+                '邮箱数量已达上限',
+                '需要有效的邮箱、密码、client_id 和 refresh_token，以 ---- 分隔',
+              ]
+              return {
+                row: integer(item.row, 1),
+                message: knownMessages.includes(String(item.message))
+                  ? String(item.message)
+                  : '此行资料无效，请检查四段格式及重复邮箱。',
+              }
+            }),
+          }
+        },
+      )
     },
     exportMailboxes: (mailboxes: MailboxIdentity[]) => {
       if (
@@ -203,6 +212,32 @@ export function createEmailApi(rpc: Rpc) {
         if (row.removed !== true) throw invalidEmailResponse('邮箱删除未确认')
         return { removed: true as const }
       }),
+    removeMailboxes: (ids: string[]) => {
+      if (
+        !ids.length ||
+        ids.length > 2000 ||
+        new Set(ids).size !== ids.length ||
+        ids.some((id) => !id || id.length > 64)
+      )
+        throw new Error('每批请选择 1–2000 个不重复邮箱')
+      return call('email.accounts.removeMany', { ids }, (value): MailboxRemoveResult => {
+        const row = object(value)
+        const removed = integer(row.removed)
+        if (
+          !Array.isArray(row.missing) ||
+          row.missing.length > ids.length ||
+          new Set(row.missing).size !== row.missing.length
+        )
+          throw invalidEmailResponse()
+        const missing = row.missing.map((id) => string(id, 64, 1))
+        if (
+          removed + missing.length !== ids.length ||
+          missing.some((id) => !ids.includes(id))
+        )
+          throw invalidEmailResponse('批量删除结果未覆盖当前选择')
+        return { removed, missing }
+      })
+    },
     queueRefresh: (ids: string[]) => queue('email.refresh.queue', ids),
     queueReceive: (ids: string[]) => queue('email.receive.queue', ids),
     settings: () => call('email.settings.get', {}, parseSettings),

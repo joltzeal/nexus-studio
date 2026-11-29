@@ -1,5 +1,6 @@
 import { useState, type RefObject } from 'react'
 import { Input } from '@proxyshard/shardx-ui-kit'
+import { useT } from '../../../shared/i18n'
 import { PropertySheet } from '../../../shared/ui/peek'
 import { SelectField } from '../../../shared/ui/SelectField'
 import { addTagName } from '../model/useProfileForm'
@@ -27,6 +28,7 @@ export function CloakBasicsTab({
   draft: ProfileFormDraft
   nameRef: RefObject<HTMLInputElement | null>
 }) {
+  const t = useT()
   const state = useWorkspace()
   const tried = useProfileForm((s) => s.tried)
   const mode = useProfileForm((s) => s.mode)
@@ -36,12 +38,14 @@ export function CloakBasicsTab({
   const cloak = draft.cloak!
   const kernels = state.cloakKernels?.installed ?? []
   const kernelOptions = [
-    ...(mode === 'create' ? [{ value: '__latest' as string, label: '最新稳定版' }] : []),
+    ...(mode === 'create'
+      ? [{ value: '__latest' as string, label: t('raccoon.form.latestStable') }]
+      : []),
     ...kernels.map((row) => ({ value: row.version as string, label: row.version })),
   ]
   const kernelValue = cloak.kernel || kernels[0]?.version || ''
   const shownKernelOptions = !kernelValue
-    ? [{ value: '', label: '未绑定' }]
+    ? [{ value: '', label: t('raccoon.form.unassigned') }]
     : !kernelOptions.some((option) => option.value === kernelValue)
       ? [...kernelOptions, { value: kernelValue, label: kernelValue }]
       : kernelOptions
@@ -49,7 +53,7 @@ export function CloakBasicsTab({
     <div className="flex flex-col gap-4">
       <Input
         ref={nameRef}
-        label="名称"
+        label={t('profileForm.name')}
         inputSize="xsmall"
         wrapperClassName="gap-[6px]"
         required
@@ -81,20 +85,20 @@ export function CloakBasicsTab({
         </div>
       </PropertySheet>
       <SelectField
-        label="CloakBrowser 内核"
+        label={t('raccoon.cloakForm.engine')}
         value={kernelValue}
         onChange={(kernel) => {
           if (mode === 'create') patchCloak({ kernel })
         }}
         options={shownKernelOptions}
         disabled={mode === 'edit'}
-        placeholder={mode === 'create' ? '请选择内核版本' : undefined}
+        placeholder={mode === 'create' ? t('raccoon.form.selectEngineVersion') : undefined}
       />
       {mode === 'create' && problemOfKernel(problems) && (
         <p className="m-0 text-help text-error-text">{problems.cloak?.kernel}</p>
       )}
       <Input
-        label="起始地址"
+        label={t('raccoon.form.startUrl')}
         inputSize="xsmall"
         wrapperClassName="gap-[6px]"
         inputMode="url"

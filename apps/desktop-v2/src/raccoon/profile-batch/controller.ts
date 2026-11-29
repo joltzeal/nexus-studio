@@ -1,11 +1,13 @@
-import {
-  BrowserWindowSchema,
-  CreateBrowserWindowInputSchema,
-  type BrowserConnection,
-  type BrowserOperation,
-  type BrowserWindow,
-  type CreateBrowserWindowInput,
+import type {
+  BrowserConnection,
+  BrowserOperation,
 } from '@nexus/contracts/browser'
+import {
+  RaccoonCreateWindowInputSchema,
+  RaccoonWindowSchema,
+  type RaccoonCreateWindowInput,
+  type RaccoonWindow,
+} from '../profile-metadata.ts'
 
 export const MAX_BATCH_PROFILES = 100
 const MAX_SEED = 2_147_483_647
@@ -32,14 +34,14 @@ export type ProfileBatchItem = {
   name: string
   operationId: string
   profileId: string | null
-  profile: BrowserWindow | null
-  input: CreateBrowserWindowInput | null
+  profile: RaccoonWindow | null
+  input: RaccoonCreateWindowInput | null
   seed: number | null
   status: ProfileBatchStatus
   error: string | null
 }
 export type ProfileBatchTemplate = Omit<
-  CreateBrowserWindowInput,
+  RaccoonCreateWindowInput,
   'operationId' | 'connectionId' | 'name'
 >
 export type ProfileBatchConfig = {
@@ -50,9 +52,9 @@ export type ProfileBatchConfig = {
 }
 export type ProfileBatchPorts = {
   checkConnection(connection: BrowserConnection, operationId?: string): Promise<void>
-  create(input: CreateBrowserWindowInput): Promise<BrowserWindow>
+  create(input: RaccoonCreateWindowInput): Promise<RaccoonWindow>
   operationStatus(operationId: string): Promise<BrowserOperation | null>
-  reconcile(operationId: string): Promise<BrowserWindow | null>
+  reconcile(operationId: string): Promise<RaccoonWindow | null>
   onBind(targetId: string, profileId: string): Promise<void>
 }
 
@@ -134,7 +136,7 @@ export class ProfileBatchController {
 
   constructor(
     config: ProfileBatchConfig,
-    existing: readonly BrowserWindow[],
+    existing: readonly RaccoonWindow[],
     ports: ProfileBatchPorts,
     randomSeed?: () => number,
   ) {
@@ -235,8 +237,8 @@ export class ProfileBatchController {
     return this.rows.find((row) => row.targetId === targetId)!
   }
 
-  private checkedProfile(value: BrowserWindow): BrowserWindow {
-    const profile = BrowserWindowSchema.parse(value)
+  private checkedProfile(value: RaccoonWindow): RaccoonWindow {
+    const profile = RaccoonWindowSchema.parse(value)
     if (
       profile.connectionId !== this.config.connection.id ||
       profile.providerId !== this.config.connection.providerId
@@ -245,7 +247,7 @@ export class ProfileBatchController {
     return profile
   }
 
-  private kernelMatches(profile: BrowserWindow): boolean {
+  private kernelMatches(profile: RaccoonWindow): boolean {
     return (
       validBatchKernel(
         this.config.connection.providerId,
@@ -298,7 +300,7 @@ export class ProfileBatchController {
           item = this.patch(item.targetId, { status: 'creating', error: null }, onChange)
           const input =
             item.input ??
-            CreateBrowserWindowInputSchema.parse({
+            RaccoonCreateWindowInputSchema.parse({
               ...structuredClone(this.config.template),
               operationId: item.operationId,
               connectionId: this.config.connection.id,
@@ -311,7 +313,7 @@ export class ProfileBatchController {
                 : this.config.template.kernelVersion,
             })
           item = this.patch(item.targetId, { input }, onChange)
-          let created: BrowserWindow
+          let created: RaccoonWindow
           try {
             // Retries use exactly the same persisted intent. Native code decides
             // whether it may submit or must reconcile a previous write.
@@ -403,7 +405,7 @@ export class ProfileBatchController {
 export async function prepareProfileBatch(
   config: ProfileBatchConfig,
   ports: ProfileBatchPorts,
-  readProfiles: () => Promise<BrowserWindow[]>,
+  readProfiles: () => Promise<RaccoonWindow[]>,
   current: () => boolean,
 ): Promise<ProfileBatchController | null> {
   if (!current()) return null

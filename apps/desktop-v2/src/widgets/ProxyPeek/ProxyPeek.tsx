@@ -6,7 +6,16 @@ import { PeekBody, PeekHeader, PeekPanel, PeekSection } from "../../shared/ui/pe
 import { explainError } from "../../shared/lib/errors";
 import { focusProxyRow } from "../../shared/lib/focusRow";
 import { useT } from "../../shared/i18n";
-import { proxyHistory, proxyStatus, useProxy, type ProxyEntry, type ProxyTestSnapshot } from "../../entities/proxy";
+import {
+  proxyChangeIp,
+  proxyHistory,
+  proxyLastTest,
+  proxyStatus,
+  useProxy,
+  useRotation,
+  type ProxyEntry,
+  type ProxyTestSnapshot,
+} from "../../entities/proxy";
 import { useProfileUi } from "../../entities/profile";
 import { onProxy, teamRefusal, useRightsChange } from "../../entities/space";
 import { capOf, command, menuItemsFor } from "../../features/commands";
@@ -16,8 +25,7 @@ import { ProxyInspectionResult, ProxyIpHistory, ProxyProfiles } from "./Inspecti
 import { toast } from "../../shared/model/toast";
 import { isNativeRaccoon } from "../../raccoon/runtime";
 import { proxyUsage } from "../../raccoon/proxy-adapter";
-import { workspace } from "../../raccoon/store";
-import { useNav } from "../../shared/model/navigation";
+import { selectNativeWorkspace } from "../../raccoon/workspace-nav";
 
 /// The side panel that shows and tests one proxy while the list stays in
 /// view, as Profile Peek does for a profile. It only shows: Edit in the
@@ -150,6 +158,7 @@ function TestSection({ proxy }: { proxy: ProxyEntry }) {
   return (
     <>
       {snap ? <Result proxy={proxy} snap={snap} /> : <p className="m-0 text-secondary text-text-soft-400">{t("proxyPeek.notTested")}</p>}
+      <ChangeIp proxy={proxy} />
       <ProxyIpHistory items={history.map((observation) => ({
         ip: observation.ip,
         countryCode: observation.country_code,
@@ -158,6 +167,46 @@ function TestSection({ proxy }: { proxy: ProxyEntry }) {
         lastSeen: observation.last_seen,
       }))} />
     </>
+  );
+}
+
+/// #162: the provider's change-IP link, for a proxy that has one; then the new exit.
+function ChangeIp({ proxy }: { proxy: ProxyEntry }) {
+  const t = useT();
+  const has = useRotation((s) => s.ids.has(proxy.id));
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void useRotation.getState().load();
+  }, [proxy.id]);
+  if (!has) return null;
+  const run = async () => {
+    setBusy(true);
+    try {
+      const r = await proxyChangeIp(proxy.id);
+      if (r.changed && r.after) toast.ok(t("proxyPeek.ipChanged", { ip: r.after.ip }));
+      else toast.info(t("proxyPeek.ipNotChanged"));
+      const snap = await proxyLastTest(proxy.id);
+      if (snap) useProxy.setState((st) => ({ snapshots: { ...st.snapshots, [proxy.id]: snap } }));
+    } catch (e) {
+      toast.fail({ title: t("proxyPeek.changeIpFailed"), detail: e });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div>
+      <Button
+        variant="neutral"
+        mode="stroke"
+        size="3xsmall"
+        data-change-ip
+        leftIcon={<RefreshIcon className="size-3.5" />}
+        isLoading={busy}
+        onClick={() => void run()}
+      >
+        {t("proxyPeek.changeIp")}
+      </Button>
+    </div>
   );
 }
 
@@ -178,7 +227,7 @@ function Result({ proxy, snap }: { proxy: ProxyEntry; snap: ProxyTestSnapshot })
           <Badge color={status === "ok" ? "success" : "error"} size="small">
             {snap.tcp_ms != null ? t("proxyPeek.tcpOk", { ms: snap.tcp_ms }) : t("proxyPeek.tcpFailed")}
           </Badge>
-          {proxy.kind === "socks5" && !isNativeRaccoon() && (
+          {proxy.kind === "socks5" && (
             <Tooltip content={snap.udp_error ?? ""}>
               <Badge color={snap.udp_ms != null ? "success" : "error"} size="small">
                 {snap.udp_ms != null ? t("proxyPeek.udpOk", { ms: snap.udp_ms }) : t("proxyPeek.udpFailed")}
@@ -198,6 +247,7 @@ function Result({ proxy, snap }: { proxy: ProxyEntry; snap: ProxyTestSnapshot })
 }
 
 function ProfilesUsing({ proxyId }: { proxyId: string }) {
+  const t = useT();
   const profiles = useProxy((s) => s.profiles);
   const using = profiles.filter((p) => p.proxy_id === proxyId);
   return (
@@ -205,10 +255,9 @@ function ProfilesUsing({ proxyId }: { proxyId: string }) {
       if (!isNativeRaccoon()) { void useProfileUi.getState().showInList(id); return; }
       const usage = proxyUsage().find((item) => item.id === id);
       if (!usage) return;
-      void workspace.select(usage.connectionId).then(async () => {
-        await useNav.getState().setSection("profiles");
-        await useProfileUi.getState().showInList(id);
-      }).catch((error) => toast.fail({ title: "Profile 加载失败", detail: error }));
+      void selectNativeWorkspace(usage.connectionId, { section: "profiles" }).then(async (switched) => {
+        if (switched) await useProfileUi.getState().showInList(id);
+      }).catch((error) => toast.fail({ title: t("raccoon.proxyPeek.loadProfileFailed"), detail: error }));
     }} />
   );
 }

@@ -1,6 +1,7 @@
 import { useId, type ReactNode } from 'react'
 import { Input, Switch, Textarea } from '@proxyshard/shardx-ui-kit'
 import { AUTO_LANG, AUTO_TZ, LOCALES, TIMEZONES } from '../../../shared/constants'
+import { useT } from '../../../shared/i18n'
 import { SelectField } from '../../../shared/ui/SelectField'
 import {
   patchBit,
@@ -21,55 +22,55 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-const viewports = [
-  { value: 'default' as const, label: '浏览器默认' },
-  { value: '1440x900' as const, label: '1440 × 900' },
-  { value: '1920x1080' as const, label: '1920 × 1080' },
-]
-
 const osTypes = [
   { value: 'PC' as const, label: 'PC' },
   { value: 'Android' as const, label: 'Android' },
   { value: 'IOS' as const, label: 'iOS' },
 ]
 
-const timezoneOptions = TIMEZONES.map((timezone) =>
-  timezone === AUTO_TZ
-    ? { value: '', label: '自动（根据代理出口）' }
-    : { value: timezone, label: timezone },
-)
-const localeOptions = LOCALES.map((locale) =>
-  locale.code === AUTO_LANG
-    ? { value: '', label: '自动（根据代理出口）' }
-    : { value: locale.code, label: locale.label },
-)
-
-const ratioOptions = [
-  { value: '' as const, label: '跟随系统' },
-  ...[1, 1.5, 2, 2.5, 3].map((value) => ({
-    value: String(value) as '1' | '1.5' | '2' | '2.5' | '3',
-    label: `${value}×`,
-  })),
-]
-
-const defaultOnOff = [
-  { value: '' as const, label: '默认' },
-  { value: '1' as const, label: '开启' },
-  { value: '0' as const, label: '关闭' },
-]
-
-const webRtcOptions = [
-  { value: '' as const, label: '自动（按代理出口）' },
-  { value: '0' as const, label: '替换' },
-  { value: '1' as const, label: '允许' },
-  { value: '2' as const, label: '禁止' },
-  { value: '3' as const, label: '隐私' },
-]
-
 export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
+  const t = useT()
   const tried = useProfileForm((s) => s.tried)
   const problems = problemsOf(draft).bit ?? {}
   const bit = draft.bit!
+  const viewports = [
+    { value: 'default' as const, label: t('raccoon.form.viewportDefault') },
+    { value: '1440x900' as const, label: '1440 × 900' },
+    { value: '1920x1080' as const, label: '1920 × 1080' },
+  ]
+  const timezoneOptions = TIMEZONES.map((timezone) =>
+    timezone === AUTO_TZ
+      ? { value: '', label: t('raccoon.form.autoFromProxy') }
+      : { value: timezone, label: timezone },
+  )
+  const localeOptions = LOCALES.map((locale) =>
+    locale.code === AUTO_LANG
+      ? { value: '', label: t('raccoon.form.autoFromProxy') }
+      : { value: locale.code, label: locale.label },
+  )
+  const ratioOptions = [
+    { value: '' as const, label: t('raccoon.bitForm.followSystem') },
+    ...[1, 1.5, 2, 2.5, 3].map((value) => ({
+      value: String(value) as '1' | '1.5' | '2' | '2.5' | '3',
+      label: `${value}×`,
+    })),
+  ]
+  const defaultOnOff = [
+    { value: '' as const, label: t('raccoon.bitForm.default') },
+    { value: '1' as const, label: t('raccoon.bitForm.on') },
+    { value: '0' as const, label: t('raccoon.bitForm.off') },
+  ]
+  const randomOff = [
+    { value: '0' as const, label: t('raccoon.bitForm.random') },
+    { value: '1' as const, label: t('raccoon.bitForm.off') },
+  ]
+  const webRtcOptions = [
+    { value: '' as const, label: t('raccoon.form.autoFromProxy') },
+    { value: '0' as const, label: t('raccoon.bitForm.webrtcReplace') },
+    { value: '1' as const, label: t('raccoon.bitForm.allow') },
+    { value: '2' as const, label: t('raccoon.bitForm.block') },
+    { value: '3' as const, label: t('raccoon.bitForm.webrtcPrivacy') },
+  ]
   const timezones = timezoneOptions.some((option) => option.value === bit.timezone)
     ? timezoneOptions
     : [{ value: bit.timezone, label: bit.timezone }, ...timezoneOptions]
@@ -78,10 +79,10 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
     : [{ value: bit.locale, label: bit.locale }, ...localeOptions]
   return (
     <div className="flex flex-col gap-6">
-      <Group title="身份">
+      <Group title={t('raccoon.form.groupIdentity')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <SelectField
-            label="内核类型"
+            label={t('raccoon.bitForm.engineType')}
             value={bit.coreProduct}
             options={[
               { value: 'chrome', label: 'Chrome' },
@@ -90,49 +91,49 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             onChange={(coreProduct) => patchBit({ coreProduct })}
           />
           <SelectField
-            label="平台身份（PC / Android / iOS）"
+            label={t('raccoon.bitForm.platformIdentity')}
             value={bit.ostype || 'PC'}
             options={osTypes}
             onChange={(ostype) => patchBit({ ostype })}
           />
           <SelectField
-            label="操作系统"
+            label={t('inlineEditor.osLabel')}
             value={bit.os}
             options={[
-              { value: '', label: '随平台自动' },
-              { value: 'Win32', label: 'Windows（Win32）' },
-              { value: 'MacIntel', label: 'macOS（MacIntel）' },
-              { value: 'Linux x86_64', label: 'Linux（Linux x86_64）' },
-              { value: 'Linux armv81', label: 'Android（Linux armv81）' },
-              { value: 'iPhone', label: 'iOS（iPhone）' },
+              { value: '', label: t('raccoon.bitForm.osAuto') },
+              { value: 'Win32', label: 'Windows (Win32)' },
+              { value: 'MacIntel', label: 'macOS (MacIntel)' },
+              { value: 'Linux x86_64', label: 'Linux (Linux x86_64)' },
+              { value: 'Linux armv81', label: 'Android (Linux armv81)' },
+              { value: 'iPhone', label: 'iOS (iPhone)' },
             ]}
             onChange={(os) => patchBit({ os })}
           />
           <Input
-            label="系统版本"
+            label={t('raccoon.bitForm.osVersion')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
-            placeholder="例如 11,10"
+            placeholder={t('raccoon.bitForm.osVersionHint')}
             aria-invalid={!!problems.osVersion || undefined}
             value={bit.osVersion}
             error={tried ? problems.osVersion : undefined}
             onChange={(event) => patchBit({ osVersion: event.target.value })}
           />
           <Input
-            label="浏览器版本（留空随机）"
+            label={t('raccoon.bitForm.browserVersion')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
-            placeholder="例如 130.0.6723.58"
+            placeholder={t('raccoon.bitForm.browserVersionHint')}
             aria-invalid={!!problems.version || undefined}
             value={bit.version}
             error={tried ? problems.version : undefined}
             onChange={(event) => patchBit({ version: event.target.value })}
           />
           <Input
-            label="User Agent（留空自动生成）"
+            label={t('raccoon.bitForm.userAgent')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
-            placeholder="留空自动生成"
+            placeholder={t('raccoon.form.autoGenerated')}
             aria-invalid={!!problems.userAgent || undefined}
             value={bit.userAgent}
             error={tried ? problems.userAgent : undefined}
@@ -140,28 +141,28 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           />
         </div>
       </Group>
-      <Group title="硬件与屏幕">
+      <Group title={t('profileForm.groupHardware')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <Input
-            label="GPU 厂商（留空随机）"
+            label={t('raccoon.bitForm.gpuVendor')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
-            placeholder="留空随机"
+            placeholder={t('raccoon.bitForm.leaveBlankRandom')}
             value={bit.gpuVendor}
             error={tried ? problems.gpuVendor : undefined}
             onChange={(event) => patchBit({ gpuVendor: event.target.value })}
           />
           <Input
-            label="GPU 渲染器（留空随机）"
+            label={t('raccoon.bitForm.gpuRenderer')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
-            placeholder="留空随机"
+            placeholder={t('raccoon.bitForm.leaveBlankRandom')}
             value={bit.gpuRenderer}
             error={tried ? problems.gpuRenderer : undefined}
             onChange={(event) => patchBit({ gpuRenderer: event.target.value })}
           />
           <Input
-            label="CPU 线程数"
+            label={t('raccoon.form.cpuThreads')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
@@ -172,7 +173,7 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             onChange={(event) => patchBit({ hardwareConcurrency: event.target.value })}
           />
           <Input
-            label="设备内存 GB"
+            label={t('raccoon.form.deviceMemoryGb')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
@@ -183,31 +184,31 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             onChange={(event) => patchBit({ deviceMemory: event.target.value })}
           />
           <SelectField
-            label="分辨率来源"
+            label={t('raccoon.bitForm.resolutionSource')}
             value={bit.resolutionType}
             options={[
-              { value: '', label: '默认' },
-              { value: '0', label: '跟随电脑' },
-              { value: '1', label: '自定义' },
+              { value: '', label: t('raccoon.bitForm.default') },
+              { value: '0', label: t('raccoon.bitForm.followComputer') },
+              { value: '1', label: t('raccoon.bitForm.custom') },
             ]}
             onChange={(resolutionType) => patchBit({ resolutionType })}
           />
           <SelectField
-            label="窗口尺寸上限"
+            label={t('raccoon.bitForm.windowSizeLimit')}
             value={bit.windowSizeLimit}
             options={[
-              { value: '', label: '默认' },
-              { value: '1', label: '不超过分辨率' },
-              { value: '0', label: '不限制' },
+              { value: '', label: t('raccoon.bitForm.default') },
+              { value: '1', label: t('raccoon.bitForm.withinResolution') },
+              { value: '0', label: t('raccoon.bitForm.unlimited') },
             ]}
             onChange={(windowSizeLimit) => patchBit({ windowSizeLimit })}
           />
           <Input
-            label="屏幕宽"
+            label={t('raccoon.form.screenWidth')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
-            placeholder="留空跟随电脑"
+            placeholder={t('raccoon.bitForm.followComputerHint')}
             aria-invalid={!!problems.screenWidth || undefined}
             value={bit.screenWidth}
             error={tried ? problems.screenWidth : undefined}
@@ -219,11 +220,11 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             }
           />
           <Input
-            label="屏幕高"
+            label={t('raccoon.form.screenHeight')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
-            placeholder="留空跟随电脑"
+            placeholder={t('raccoon.bitForm.followComputerHint')}
             aria-invalid={!!problems.screenHeight || undefined}
             value={bit.screenHeight}
             error={tried ? problems.screenHeight : undefined}
@@ -235,50 +236,50 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             }
           />
           <SelectField
-            label="显示缩放"
+            label={t('raccoon.bitForm.displayScale')}
             value={bit.devicePixelRatio}
             options={ratioOptions}
             onChange={(devicePixelRatio) => patchBit({ devicePixelRatio })}
           />
           <SelectField
-            label="窗口尺寸"
+            label={t('raccoon.form.windowSize')}
             value={bit.viewport}
             options={viewports}
             onChange={(viewport) => patchBit({ viewport })}
           />
         </div>
       </Group>
-      <Group title="区域与出口">
+      <Group title={t('raccoon.form.groupRegion')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <SelectField
-            label="时区"
+            label={t('inlineEditor.timezoneLabel')}
             value={bit.timezone}
             options={timezones}
             onChange={(timezone) => patchBit({ timezone })}
           />
           <SelectField
-            label="语言"
+            label={t('inlineEditor.languageLabel')}
             value={bit.locale}
             options={locales}
             onChange={(locale) => patchBit({ locale })}
           />
           <SelectField
-            label="界面语言"
+            label={t('inlineEditor.uiLanguageLabel')}
             value={bit.isIpCreateDisplayLanguage}
             options={[
-              { value: '', label: '跟随系统' },
-              { value: '1', label: '按代理出口' },
-              { value: '0', label: '自定义' },
+              { value: '', label: t('raccoon.bitForm.followSystem') },
+              { value: '1', label: t('raccoon.bitForm.fromProxy') },
+              { value: '0', label: t('raccoon.bitForm.custom') },
             ]}
             onChange={(isIpCreateDisplayLanguage) =>
               patchBit({ isIpCreateDisplayLanguage })
             }
           />
           <Input
-            label="界面语言值"
+            label={t('raccoon.bitForm.uiLanguageValue')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
-            placeholder="例如 zh-CN,en-US"
+            placeholder={t('raccoon.bitForm.uiLanguageHint')}
             value={bit.displayLanguages}
             aria-invalid={!!problems.displayLanguages || undefined}
             error={tried ? problems.displayLanguages : undefined}
@@ -296,32 +297,32 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             onChange={(webRtc) => patchBit({ webRtc })}
           />
           <SelectField
-            label="地理位置权限"
+            label={t('raccoon.bitForm.geolocationPerm')}
             value={bit.position}
             options={[
-              { value: '', label: '自动' },
-              { value: '0', label: '询问' },
-              { value: '1', label: '允许' },
-              { value: '2', label: '禁止' },
+              { value: '', label: t('raccoon.bitForm.auto') },
+              { value: '0', label: t('raccoon.bitForm.ask') },
+              { value: '1', label: t('raccoon.bitForm.allow') },
+              { value: '2', label: t('raccoon.bitForm.block') },
             ]}
             onChange={(position) => patchBit({ position })}
           />
           <SelectField
-            label="地理位置来源"
+            label={t('raccoon.bitForm.geolocationSource')}
             value={bit.isIpCreatePosition}
             options={[
-              { value: '', label: '默认' },
-              { value: '1', label: '按代理出口 IP' },
-              { value: '0', label: '自定义坐标' },
+              { value: '', label: t('raccoon.bitForm.default') },
+              { value: '1', label: t('raccoon.bitForm.fromProxyIp') },
+              { value: '0', label: t('raccoon.bitForm.customCoords') },
             ]}
             onChange={(isIpCreatePosition) => patchBit({ isIpCreatePosition })}
           />
           <Input
-            label="纬度"
+            label={t('inlineEditor.latitudeLabel')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="decimal"
-            placeholder="例如 51.5269"
+            placeholder={t('raccoon.bitForm.latHint')}
             value={bit.lat}
             aria-invalid={!!problems.lat || undefined}
             error={tried ? problems.lat : undefined}
@@ -333,11 +334,11 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             }
           />
           <Input
-            label="经度"
+            label={t('inlineEditor.longitudeLabel')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="decimal"
-            placeholder="例如 -0.0991"
+            placeholder={t('raccoon.bitForm.lngHint')}
             value={bit.lng}
             aria-invalid={!!problems.lng || undefined}
             error={tried ? problems.lng : undefined}
@@ -349,11 +350,11 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             }
           />
           <Input
-            label="精度（米）"
+            label={t('inlineEditor.accuracyLabel')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             inputMode="decimal"
-            placeholder="例如 50"
+            placeholder={t('raccoon.bitForm.accuracyHint')}
             value={bit.precisionData}
             aria-invalid={!!problems.precisionData || undefined}
             error={tried ? problems.precisionData : undefined}
@@ -365,12 +366,12 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             }
           />
           <SelectField
-            label="HTTPS 证书错误"
+            label={t('raccoon.bitForm.httpsErrors')}
             value={bit.ignoreHttpsErrors}
             options={[
-              { value: '', label: '默认' },
-              { value: '1', label: '忽略' },
-              { value: '0', label: '不忽略' },
+              { value: '', label: t('raccoon.bitForm.default') },
+              { value: '1', label: t('raccoon.bitForm.ignore') },
+              { value: '0', label: t('raccoon.bitForm.doNotIgnore') },
             ]}
             onChange={(ignoreHttpsErrors) => patchBit({ ignoreHttpsErrors })}
           />
@@ -381,109 +382,90 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           </p>
         )}
         <Switch
-          label="根据代理出口匹配时区、语言和位置"
+          label={t('raccoon.bitForm.matchGeo')}
           checked={bit.geoip}
           onChange={(geoip) => patchBit({ geoip })}
         />
       </Group>
-      <Group title="噪声与启动">
+      <Group title={t('raccoon.bitForm.groupNoise')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <SelectField
             label="Canvas"
             value={bit.canvas}
-            options={[
-              { value: '0', label: '随机' },
-              { value: '1', label: '关闭' },
-            ]}
+            options={randomOff}
             onChange={(canvas) => patchBit({ canvas })}
           />
           <SelectField
             label="WebGL"
             value={bit.webgl}
-            options={[
-              { value: '0', label: '随机' },
-              { value: '1', label: '关闭' },
-            ]}
+            options={randomOff}
             onChange={(webgl) => patchBit({ webgl })}
           />
           <SelectField
-            label="音频"
+            label={t('inlineEditor.noiseAudio')}
             value={bit.audioContext}
-            options={[
-              { value: '0', label: '随机' },
-              { value: '1', label: '关闭' },
-            ]}
+            options={randomOff}
             onChange={(audioContext) => patchBit({ audioContext })}
           />
           <SelectField
-            label="媒体设备"
+            label={t('inlineEditor.mediaDevicesHeading')}
             value={bit.mediaDevice}
-            options={[
-              { value: '0', label: '随机' },
-              { value: '1', label: '关闭' },
-            ]}
+            options={randomOff}
             onChange={(mediaDevice) => patchBit({ mediaDevice })}
           />
           <SelectField
-            label="语音列表"
+            label={t('raccoon.bitForm.speechVoices')}
             value={bit.speechVoices}
-            options={[
-              { value: '0', label: '随机' },
-              { value: '1', label: '关闭' },
-            ]}
+            options={randomOff}
             onChange={(speechVoices) => patchBit({ speechVoices })}
           />
           <SelectField
-            label="字体"
+            label={t('inlineEditor.noiseFonts')}
             value={bit.fontType}
             options={[
-              { value: '', label: '默认' },
-              { value: '0', label: '系统默认' },
-              { value: '2', label: '随机' },
+              { value: '', label: t('raccoon.bitForm.default') },
+              { value: '0', label: t('raccoon.bitForm.systemDefault') },
+              { value: '2', label: t('raccoon.bitForm.random') },
             ]}
             onChange={(fontType) => patchBit({ fontType })}
           />
           <SelectField
             label="Do Not Track"
             value={bit.doNotTrack}
-            options={[
-              { value: '', label: '默认' },
-              { value: '1', label: '开启' },
-              { value: '0', label: '关闭' },
-            ]}
+            options={defaultOnOff}
             onChange={(doNotTrack) => patchBit({ doNotTrack })}
           />
           <SelectField
             label="ClientRects"
             value={bit.clientRectNoiseEnabled}
             options={[
-              { value: '', label: '默认' },
-              { value: '1', label: '使用匹配值' },
-              { value: '0', label: '使用本机值' },
+              { value: '', label: t('raccoon.bitForm.default') },
+              { value: '1', label: t('raccoon.bitForm.useMatched') },
+              { value: '0', label: t('raccoon.bitForm.useComputer') },
             ]}
             onChange={(clientRectNoiseEnabled) => patchBit({ clientRectNoiseEnabled })}
           />
           <SelectField
-            label="本地端口扫描保护"
+            label={t('raccoon.bitForm.portScanProtect')}
             value={bit.portScanProtect}
             options={[
-              { value: '', label: '默认' },
-              { value: '0', label: '开启' },
-              { value: '1', label: '关闭' },
+              { value: '', label: t('raccoon.bitForm.default') },
+              { value: '0', label: t('raccoon.bitForm.on') },
+              { value: '1', label: t('raccoon.bitForm.off') },
             ]}
             onChange={(portScanProtect) => patchBit({ portScanProtect })}
           />
           <Switch
-            label="每次启动随机指纹"
+            label={t('raccoon.bitForm.randomFingerprintOnStart')}
             checked={bit.randomFingerprint}
             onChange={(randomFingerprint) => patchBit({ randomFingerprint })}
           />
         </div>
         <Input
-          label="端口白名单（逗号分隔）"
+          label={t('raccoon.bitForm.portAllowlist')}
           inputSize="xsmall"
           wrapperClassName="gap-[6px]"
-          placeholder="例如 9222,3000"
+          placeholder={t('raccoon.bitForm.portAllowlistHint')}
           value={bit.portWhiteList}
           aria-invalid={!!problems.portWhiteList || undefined}
           error={tried ? problems.portWhiteList : undefined}
@@ -495,32 +477,32 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           }
         />
         <Input
-          label="启动参数"
+          label={t('raccoon.bitForm.startArgs')}
           inputSize="xsmall"
           wrapperClassName="gap-[6px]"
-          placeholder="例如 --incognito，多个用逗号分隔"
+          placeholder={t('raccoon.bitForm.startArgsHint')}
           value={bit.launchArgs}
           error={tried ? problems.launchArgs : undefined}
           onChange={(event) => patchBit({ launchArgs: event.target.value })}
         />
       </Group>
-      <Group title="设备信息">
+      <Group title={t('raccoon.bitForm.groupDeviceInfo')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <SelectField
-            label="设备信息"
+            label={t('raccoon.bitForm.groupDeviceInfo')}
             value={bit.deviceInfoEnabled}
             options={[
-              { value: '', label: '默认' },
-              { value: '1', label: '自定义' },
-              { value: '0', label: '使用本机' },
+              { value: '', label: t('raccoon.bitForm.default') },
+              { value: '1', label: t('raccoon.bitForm.custom') },
+              { value: '0', label: t('raccoon.bitForm.useComputer') },
             ]}
             onChange={(deviceInfoEnabled) => patchBit({ deviceInfoEnabled })}
           />
           <Input
-            label="计算机名（留空自动生成）"
+            label={t('raccoon.bitForm.computerName')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
-            placeholder="留空自动生成"
+            placeholder={t('raccoon.form.autoGenerated')}
             value={bit.computerName}
             aria-invalid={!!problems.computerName || undefined}
             error={tried ? problems.computerName : undefined}
@@ -532,10 +514,10 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             }
           />
           <Input
-            label="MAC 地址（留空自动生成）"
+            label={t('raccoon.bitForm.macAddress')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
-            placeholder="留空自动生成"
+            placeholder={t('raccoon.form.autoGenerated')}
             value={bit.macAddr}
             aria-invalid={!!problems.macAddr || undefined}
             error={tried ? problems.macAddr : undefined}
@@ -547,10 +529,10 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             }
           />
           <Input
-            label="Host IP（留空自动生成）"
+            label={t('raccoon.bitForm.hostIp')}
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
-            placeholder="例如 192.168.1.20"
+            placeholder={t('raccoon.bitForm.hostIpHint')}
             value={bit.hostIp}
             aria-invalid={!!problems.hostIp || undefined}
             error={tried ? problems.hostIp : undefined}
@@ -563,10 +545,10 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           />
         </div>
       </Group>
-      <Group title="TLS 与插件">
+      <Group title={t('raccoon.bitForm.groupTls')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <SelectField
-            label="SSL 特性禁用"
+            label={t('raccoon.bitForm.sslDisable')}
             value={bit.disableSslCipherSuitesFlag}
             options={defaultOnOff}
             onChange={(disableSslCipherSuitesFlag) =>
@@ -574,14 +556,14 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             }
           />
           <SelectField
-            label="插件指纹"
+            label={t('raccoon.bitForm.pluginFingerprint')}
             value={bit.enablePlugins}
             options={defaultOnOff}
             onChange={(enablePlugins) => patchBit({ enablePlugins })}
           />
         </div>
         <Textarea
-          label="SSL 特性值"
+          label={t('raccoon.bitForm.sslSuitesValue')}
           technical
           maxLength={1024}
           value={bit.disableSslCipherSuites}
@@ -594,7 +576,7 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           }
         />
         <Textarea
-          label="插件列表"
+          label={t('raccoon.bitForm.pluginList')}
           technical
           maxLength={8192}
           value={bit.plugins}

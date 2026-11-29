@@ -15,12 +15,11 @@ export async function loadNumberChoices(
   }
 }
 
-export function numberChoicePage(
+export function numberChoices(
   records: readonly SmsRecord[],
   accounts: readonly Sim8AccountTarget[] | null,
   currentAccountId: string | undefined,
   query: string,
-  requestedPage: number,
   now = Date.now(),
 ) {
   const owners = new Map<string, Sim8AccountTarget[]>()
@@ -38,13 +37,9 @@ export function numberChoicePage(
         .includes(needle) ||
       (digits !== '' && canonicalPhone(record.tel).includes(digits)),
   )
-  const pages = Math.max(1, Math.ceil(filtered.length / 20))
-  const page = Math.max(1, Math.min(requestedPage, pages))
   return {
-    page,
-    pages,
     total: filtered.length,
-    items: filtered.slice((page - 1) * 20, page * 20).map((record) => {
+    items: filtered.map((record) => {
       const usage = owners.get(canonicalPhone(record.tel)) ?? []
       return {
         record,
@@ -53,5 +48,24 @@ export function numberChoicePage(
         expired: recordExpired(record, now),
       }
     }),
+  }
+}
+
+export function numberChoicePage(
+  records: readonly SmsRecord[],
+  accounts: readonly Sim8AccountTarget[] | null,
+  currentAccountId: string | undefined,
+  query: string,
+  requestedPage: number,
+  now = Date.now(),
+) {
+  const all = numberChoices(records, accounts, currentAccountId, query, now)
+  const pages = Math.max(1, Math.ceil(all.total / 20))
+  const page = Math.max(1, Math.min(requestedPage, pages))
+  return {
+    page,
+    pages,
+    total: all.total,
+    items: all.items.slice((page - 1) * 20, page * 20),
   }
 }
