@@ -3235,9 +3235,7 @@ impl WindowService {
         }
         let unlocked = self.unlock_profile(id, password)?;
         let connection = self.connection(&unlocked.record.binding.connection_id, true)?;
-        if let Err(error) = self.stopped(&connection, &unlocked.record) {
-            return Err(error);
-        }
+        self.stopped(&connection, &unlocked.record)?;
         let data_dir = self.local_profile_dir(&unlocked.record)?;
         let group = self.store.group_id(id).map_err(failure)?;
         if let Err(error) = self

@@ -10,12 +10,7 @@ use super::{
 };
 use serde_json::json;
 
-fn seed_connection(
-    path: &std::path::PathBuf,
-    id: &str,
-    provider: BrowserProviderId,
-    enabled: bool,
-) {
+fn seed_connection(path: &std::path::Path, id: &str, provider: BrowserProviderId, enabled: bool) {
     let connection = super::browser::connection_store::BrowserConnection {
         id: id.into(),
         provider_id: provider,

@@ -335,8 +335,9 @@ impl PluginProcess {
                 .args(["--conditions=development", "--import"])
                 .arg(loader_url.as_str());
         }
+        let entry = node_entry_path(entry);
         command
-            .arg(entry)
+            .arg(entry.as_os_str())
             .env("NEXUS_PLUGIN_ID", &manifest.id)
             // Derived by the host, never shipped inside the package. Only the
             // generated loader reads it.
@@ -567,6 +568,24 @@ impl PluginProcess {
             let _ = handle.join();
         }
     }
+}
+
+#[cfg(windows)]
+fn node_entry_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    if let Some(raw) = path.to_str() {
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return std::borrow::Cow::Owned(std::path::PathBuf::from(format!(r"\\{unc}")));
+        }
+        if let Some(drive) = raw.strip_prefix(r"\\?\") {
+            return std::borrow::Cow::Owned(std::path::PathBuf::from(drive));
+        }
+    }
+    std::borrow::Cow::Borrowed(path)
+}
+
+#[cfg(not(windows))]
+fn node_entry_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    std::borrow::Cow::Borrowed(path)
 }
 
 fn read_stdout(

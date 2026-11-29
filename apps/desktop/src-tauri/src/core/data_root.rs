@@ -494,7 +494,7 @@ fn copy_tree(
         } else if file_type.is_file() {
             copy_file(&path, &target)?;
             *done = done.saturating_add(1);
-            if *done % 25 == 0 || *done == total {
+            if (*done).is_multiple_of(25) || *done == total {
                 emit_progress(
                     app,
                     progress(

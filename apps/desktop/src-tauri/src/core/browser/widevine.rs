@@ -101,17 +101,17 @@ pub(crate) fn prepare_for_launch(
         std::thread::spawn(move || {
             if let Ok(_guard) = cache_lock().lock() {
                 let have = cdm_version(&cache);
-                if !checked_recently(&cache) {
-                    if let Err(error) = update_cache(
+                if !checked_recently(&cache)
+                    && let Err(error) = update_cache(
                         &cache,
                         &chrome,
                         proxy.as_deref(),
                         have.as_deref(),
                         BACKGROUND_TIMEOUT,
-                    ) {
-                        mark_checked(&cache);
-                        eprintln!("[raccoon] Widevine background update failed: {error:#}");
-                    }
+                    )
+                {
+                    mark_checked(&cache);
+                    eprintln!("[raccoon] Widevine background update failed: {error:#}");
                 }
             }
             UPDATE_IN_FLIGHT.store(false, Ordering::Release);

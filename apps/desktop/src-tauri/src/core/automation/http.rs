@@ -905,7 +905,7 @@ async fn list_profiles(
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum CreateProfileRequest {
-    Native(CreateWindowInput),
+    Native(Box<CreateWindowInput>),
     Official(OfficialCreateProfileRequest),
 }
 
@@ -1136,7 +1136,7 @@ async fn create_profile(
                     "Use POST /profiles/temporary for temporary Profiles",
                 ));
             }
-            windows.create(input)
+            windows.create(*input)
         }
         CreateProfileRequest::Official(request) => {
             let input = official_create_input(

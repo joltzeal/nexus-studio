@@ -1504,7 +1504,7 @@ impl BrowserProvider for ShardBrowserProvider {
             .map_err(|_| unavailable())?
             .into_iter()
             .find(|entry| entry.version == version)
-            .ok_or_else(|| unavailable())?;
+            .ok_or_else(unavailable)?;
         let sdk = self
             .kernels
             .pinned_with_profiles(&selected.version, Some(self.root.clone()))

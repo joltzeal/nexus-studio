@@ -31,6 +31,10 @@ function workspaceTypeScriptPath(specifier) {
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (!context.parentURL && !specifier.startsWith('file:') && existsSync(specifier)) {
+      return nextResolve(pathToFileURL(specifier).href, context)
+    }
+
     const sourcePath = workspaceTypeScriptPath(specifier)
     if (sourcePath && existsSync(sourcePath)) {
       return nextResolve(pathToFileURL(sourcePath).href, context)

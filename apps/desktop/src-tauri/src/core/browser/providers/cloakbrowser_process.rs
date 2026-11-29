@@ -226,8 +226,10 @@ fn processes() -> BrowserResult<Vec<Process>> {
 
     let output = powershell(
         "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; \
-             $rows = @(Get-CimInstance Win32_Process | \
-             Where-Object { $_.CommandLine -match ' launch |--user-data-dir=' -and $_.CommandLine -notmatch ' --type=' } | \
+             $rows = @(Get-CimInstance -ClassName Win32_Process \
+             -Property ProcessId,CreationDate,ExecutablePath,CommandLine \
+             -Filter 'CommandLine LIKE ''% launch %'' OR CommandLine LIKE ''%--user-data-dir=%''' | \
+             Where-Object { $_.CreationDate -and $_.CommandLine -and $_.CommandLine -notmatch ' --type=' } | \
              ForEach-Object { @{pid=$_.ProcessId; started=$_.CreationDate.ToUniversalTime().Ticks.ToString(); \
              executable=$_.ExecutablePath; command=$_.CommandLine} }); \
              $payload = [pscustomobject]@{ processes = [object[]]$rows }; \
@@ -266,7 +268,7 @@ fn powershell(script: &str) -> BrowserResult<Vec<u8>> {
         Command::new("powershell.exe")
             .creation_flags(0x08000000)
             .args(["-NoProfile", "-NonInteractive", "-Command", script]),
-        Duration::from_secs(4),
+        Duration::from_secs(20),
         None,
     )
     .map_err(|_| uncertain())?;

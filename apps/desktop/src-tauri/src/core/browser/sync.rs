@@ -127,7 +127,7 @@ fn open_sync_panel(app: &tauri::AppHandle, group: &str, connection_id: &str) {
             json!({ "group": group, "connectionId": connection_id }),
         );
         if let Ok(encoded_hash) = serde_json::to_string(&hash_route) {
-            let _ = window.eval(&format!("window.location.hash = {encoded_hash};"));
+            let _ = window.eval(format!("window.location.hash = {encoded_hash};"));
         }
         let _ = window.show();
         let _ = window.set_focus();

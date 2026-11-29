@@ -2163,7 +2163,7 @@ mod tests {
         let source = "a".repeat(40);
         let first = unique_copy_name(&source, &[]);
         assert!(first.chars().count() <= 40);
-        let second = unique_copy_name(&source, &[first.clone()]);
+        let second = unique_copy_name(&source, std::slice::from_ref(&first));
         assert_ne!(first, second);
         assert!(second.chars().count() <= 40);
     }

@@ -733,7 +733,7 @@ impl CloakBrowserProvider {
         }
         if let Some(browser) = &owned.browser {
             self.close_browser_over_cdp(id, browser);
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(10);
             while owned.browser.is_some() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(200));
                 owned = inspect()?;
@@ -762,7 +762,7 @@ impl CloakBrowserProvider {
         if let Some(browser) = &inspect()?.browser {
             process::force_stop(browser, true)?;
         }
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while !inspect()?.is_empty() {
             if Instant::now() >= deadline {
                 return Err(process::uncertain());

@@ -380,12 +380,11 @@ fn trim_cache_directories(directory: &Path) -> std::io::Result<()> {
             {
                 return Err(error);
             }
-        } else if metadata.is_dir() {
-            if let Err(error) = fs::remove_dir_all(&path)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(error);
-            }
+        } else if metadata.is_dir()
+            && let Err(error) = fs::remove_dir_all(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error);
         }
     }
     Ok(())

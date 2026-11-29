@@ -266,7 +266,7 @@ fn draw_text(canvas: &mut Canvas, text: &str, left: f32, top: f32, scale: u32, c
             for column in 0..5 {
                 if *bits & (1_u8 << (4 - column)) != 0 {
                     canvas.fill_rect(
-                        cursor.round() as i32 + column as i32 * scale as i32,
+                        cursor.round() as i32 + column * scale as i32,
                         top.round() as i32 + row as i32 * scale as i32,
                         scale as i32,
                         scale as i32,

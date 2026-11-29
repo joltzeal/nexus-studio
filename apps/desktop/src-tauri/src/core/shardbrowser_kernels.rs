@@ -888,7 +888,9 @@ pub async fn shardbrowser_kernel_download(
 ) -> Result<(), String> {
     let service = Arc::clone(&service);
     service.request_download(priority.as_deref())?;
-    let _ = tauri::async_runtime::spawn_blocking(move || service.run_downloads());
+    std::mem::drop(tauri::async_runtime::spawn_blocking(move || {
+        service.run_downloads()
+    }));
     Ok(())
 }
 
@@ -938,7 +940,9 @@ pub async fn shardbrowser_fingerprint_sync(
     if !service.begin_fingerprint_sync()? {
         return Ok(());
     }
-    let _ = tauri::async_runtime::spawn_blocking(move || service.sync_fingerprints());
+    std::mem::drop(tauri::async_runtime::spawn_blocking(move || {
+        service.sync_fingerprints()
+    }));
     Ok(())
 }
 

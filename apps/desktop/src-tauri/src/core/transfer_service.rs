@@ -1372,7 +1372,7 @@ fn rollback_receipts(host: &PluginHost, journal: &ImportJournal) -> Result<(), S
 }
 
 fn rollback_native(
-    db_path: &PathBuf,
+    db_path: &Path,
     profiles: &Path,
     operation: &Path,
     journal: &ImportJournal,

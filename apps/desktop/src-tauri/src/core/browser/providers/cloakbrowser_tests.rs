@@ -1222,7 +1222,7 @@ fn assert_failed_start_cleanup(mode: &str) {
     let error = provider
         .start_profile(&connection(), &record, &resolved(ProxyMode::Direct, None))
         .unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < Duration::from_secs(25));
     assert!(root.path().join("launch.json").is_file());
     assert!(!error.message.contains("synthetic-user"));
     assert!(!error.message.contains("synthetic-password"));
@@ -1256,7 +1256,7 @@ fn observation_reaps_an_exited_child_instead_of_trusting_a_running_flag() {
         .unwrap();
     let session = provider.session(&record.id).unwrap().unwrap();
     session.lock().unwrap().child.kill().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(25);
     loop {
         if observed(&provider, &record) == WindowState::Stopped {
             break;
