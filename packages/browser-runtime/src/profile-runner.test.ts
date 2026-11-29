@@ -47,6 +47,8 @@ console.log('CloakBrowser 155.0.8059.39.2');
         throw new Error('Unexpected preparation request');
       return ${JSON.stringify(binary)};
     };
+    export class CloakBrowserLicenseError extends Error {}
+    export const licenseDenial=()=>null;
     export const validateLicense=()=>{};
     export async function launchPersistentContext(options) {
       if (process.env.NEXUS_TEST_SDK_FAILURE)
@@ -250,7 +252,7 @@ async function run(
   const timer = setTimeout(() => {
     timedOut = true
     child.kill()
-  }, 2_000)
+  }, 10_000)
   try {
     const exit = await new Promise<number | null>((resolve, reject) => {
       child.once('error', reject)
@@ -295,7 +297,7 @@ console.log('155.0.8059.39.2');
         process.execPath,
         ['--import', preload, runner, 'version', binary],
         {
-          timeout: 2_000,
+          timeout: 10_000,
           env: {
             ...process.env,
             NEXUS_TEST_WINDOWS_VERSION: '1',

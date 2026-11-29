@@ -9,6 +9,7 @@ use super::store::AgentStore;
 use super::{AgentResult, canonical, conflict, invalid, storage_error};
 
 impl AgentStore {
+    #[cfg(test)]
     pub fn workspace_list(
         &self,
         kind: Option<&str>,

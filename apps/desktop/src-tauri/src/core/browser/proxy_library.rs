@@ -610,18 +610,6 @@ fn rotation_url(raw: Option<&str>) -> BrowserResult<Option<String>> {
     Ok(Some(parsed.to_string()))
 }
 
-/// One proxied exit-IP read, for the browser's Change IP action.
-pub(crate) fn probe_exit_ip(entry: &ProxyEntry) -> BrowserResult<String> {
-    let snapshot = probe(entry)?;
-    if snapshot.ip.is_empty() {
-        return Err(BrowserError::new(
-            "proxy_test_failed",
-            "代理出口 IP 无法读取",
-        ));
-    }
-    Ok(snapshot.ip)
-}
-
 fn decode(text: &str) -> BrowserResult<ProxyEntry> {
     let entry: ProxyEntry = serde_json::from_str(text).map_err(storage)?;
     entry.normalize().map_err(storage)
@@ -755,10 +743,6 @@ fn geo_for_entry(entry: &ProxyEntry, geo_url: Option<&str>) -> BrowserResult<sha
 
 fn exit_geo(entry: &ProxyEntry, geo_url: Option<&str>) -> BrowserResult<shardx::GeoInfo> {
     geo_for_entry(entry, geo_url)
-}
-
-fn probe(entry: &ProxyEntry) -> BrowserResult<ProxyTestSnapshot> {
-    probe_with(entry, None, None)
 }
 
 fn probe_with(

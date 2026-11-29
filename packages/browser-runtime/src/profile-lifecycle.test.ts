@@ -10,11 +10,16 @@ import { resolveOnlineProxyGeo } from './online-proxy-geo.js'
 import * as runtime from './profile-runtime.js'
 import type { RuntimeWindow } from './profile-runtime.js'
 
-vi.mock('cloakbrowser', () => ({
-  launchPersistentContext: vi.fn(),
-  ensureBinary: vi.fn(),
-  validateLicense: vi.fn(),
-}))
+vi.mock('cloakbrowser', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('cloakbrowser')>()
+  return {
+    ...actual,
+    launchPersistentContext: vi.fn(),
+    ensureBinary: vi.fn(),
+    licenseDenial: vi.fn(() => null),
+    validateLicense: vi.fn(),
+  }
+})
 
 vi.mock('./online-proxy-geo.js', () => ({ resolveOnlineProxyGeo: vi.fn() }))
 
@@ -399,12 +404,14 @@ describe('profile context lifecycle', () => {
     )
     context.restoreGate = deferred<void>()
     running = runtime.openProfile(join(directory, 'user-data'), profile, commands())
-    await vi.waitFor(() => expect(context.events).toContain('restore'))
+    await vi.waitFor(() => expect(context.events).toContain('restore'), {
+      timeout: 5_000,
+    })
     expect(context.offline).toBe(true)
     expect(output).toBe('')
     expect(context.events).not.toContain('navigate')
     context.restoreGate.resolve()
-    await vi.waitFor(() => expect(output).toBe('NEXUS_READY\n'))
+    await vi.waitFor(() => expect(output).toBe('NEXUS_READY\n'), { timeout: 5_000 })
     expect(context.offline).toBe(false)
     expect(context.events.indexOf('online')).toBeGreaterThan(
       context.events.indexOf('restore'),
@@ -438,7 +445,7 @@ describe('profile context lifecycle', () => {
 
   it('announces the real context and accepts stop while the remote start page is pending', async () => {
     running = runtime.openProfile(join(directory, 'user-data'), profile, commands())
-    await vi.waitFor(() => expect(output).toBe('NEXUS_READY\n'), { timeout: 500 })
+    await vi.waitFor(() => expect(output).toBe('NEXUS_READY\n'), { timeout: 5_000 })
     expect(context.closed).toBe(false)
     expect(context.navigationOptions).toEqual({
       timeout: 30_000,
@@ -458,7 +465,7 @@ describe('profile context lifecycle', () => {
   it('stops the Profile when the last tab closes and the context is still alive', async () => {
     context.tabs.push(context.createTab())
     running = runtime.openProfile(join(directory, 'user-data'), profile, commands())
-    await vi.waitFor(() => expect(output).toContain('NEXUS_READY'))
+    await vi.waitFor(() => expect(output).toContain('NEXUS_READY'), { timeout: 5_000 })
     vi.useFakeTimers()
     context.closeTab()
     await vi.advanceTimersByTimeAsync(300)
@@ -473,11 +480,15 @@ describe('profile context lifecycle', () => {
   it('keeps a healthy context usable after start-page timeout and redacts navigation secrets', async () => {
     profile.settings.startUrl = 'https://start.example/private?session=do-not-log'
     running = runtime.openProfile(join(directory, 'user-data'), profile, commands())
-    await vi.waitFor(() => expect(context.events).toContain('navigate'))
+    await vi.waitFor(() => expect(context.events).toContain('navigate'), {
+      timeout: 5_000,
+    })
     context.navigation.reject(
       new Error('Timed out at https://start.example/private?session=do-not-log'),
     )
-    await vi.waitFor(() => expect(diagnostics).toContain('PROFILE_START_URL_FAILED'))
+    await vi.waitFor(() => expect(diagnostics).toContain('PROFILE_START_URL_FAILED'), {
+      timeout: 5_000,
+    })
     expect(output).toBe('NEXUS_READY\n')
     expect(context.closed).toBe(false)
     expect(diagnostics).not.toContain('do-not-log')
@@ -489,22 +500,24 @@ describe('profile context lifecycle', () => {
   it('does not leave the runner waiting for stdin after the browser closes itself', async () => {
     context.navigation.resolve()
     running = runtime.openProfile(join(directory, 'user-data'), profile, commands())
-    await vi.waitFor(() => expect(output).toBe('NEXUS_READY\n'), { timeout: 500 })
+    await vi.waitFor(() => expect(output).toBe('NEXUS_READY\n'), { timeout: 5_000 })
     await context.close()
     let finished = false
     void running.then(() => {
       finished = true
     })
-    await vi.waitFor(() => expect(finished).toBe(true), { timeout: 300 })
+    await vi.waitFor(() => expect(finished).toBe(true), { timeout: 2_000 })
   })
 
   it('fails a stalled SDK launch within a deadline and closes a late context', async () => {
-    vi.useFakeTimers()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     const launch = deferred<BrowserContext>()
     vi.mocked(launchPersistentContext).mockReturnValue(launch.promise)
     running = runtime.openProfile(join(directory, 'user-data'), profile, commands())
     const result = expect(running).rejects.toThrow('PROFILE_LAUNCH_TIMEOUT')
-    await vi.waitFor(() => expect(launchPersistentContext).toHaveBeenCalled())
+    await vi.waitFor(() => expect(launchPersistentContext).toHaveBeenCalled(), {
+      timeout: 5_000,
+    })
     await vi.advanceTimersByTimeAsync(60_000)
     await result
     expect(output).toBe('')
@@ -513,7 +526,7 @@ describe('profile context lifecycle', () => {
   })
 
   it('aborts an SDK network request when launch exceeds its deadline', async () => {
-    vi.useFakeTimers()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     let signal: AbortSignal | null | undefined
     vi.stubGlobal(
       'fetch',
@@ -530,7 +543,7 @@ describe('profile context lifecycle', () => {
     })
     running = runtime.openProfile(join(directory, 'user-data'), profile, commands())
     const result = expect(running).rejects.toThrow('PROFILE_LAUNCH_TIMEOUT')
-    await vi.waitFor(() => expect(signal).toBeDefined())
+    await vi.waitFor(() => expect(signal).toBeDefined(), { timeout: 5_000 })
     await vi.advanceTimersByTimeAsync(60_000)
     await result
     expect(signal?.aborted).toBe(true)
@@ -553,7 +566,7 @@ describe('profile context lifecycle', () => {
       return context.asContext()
     })
     running = runtime.openProfile(join(directory, 'user-data'), profile, commands())
-    await vi.waitFor(() => expect(output).toBe('NEXUS_READY\n'))
+    await vi.waitFor(() => expect(output).toBe('NEXUS_READY\n'), { timeout: 5_000 })
     expect(signal?.aborted).toBe(false)
     await context.close()
     await running

@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -633,8 +633,8 @@ fn is_action(line: &str) -> bool {
         .is_ok_and(|message| message.contains_key("t"))
 }
 
-fn change_ip_answer(database: &PathBuf, proxy_id: &str) -> Value {
-    match ProxyLibrary::new(database.clone()).change_ip(proxy_id) {
+fn change_ip_answer(database: &Path, proxy_id: &str) -> Value {
+    match ProxyLibrary::new(database.to_path_buf()).change_ip(proxy_id) {
         Ok(outcome) => serde_json::json!({
             "reconnect": outcome.changed,
             "change_ip_result": {

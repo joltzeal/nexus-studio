@@ -102,7 +102,7 @@ pub(crate) fn ensure_schema(db: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(|_| "无法保存回收站数据结构".into())
 }
 
-pub(crate) fn is_trashed(path: &PathBuf, id: &str) -> BrowserResult<bool> {
+pub(crate) fn is_trashed(path: &Path, id: &str) -> BrowserResult<bool> {
     open_database(path)
         .map_err(storage)?
         .query_row(
@@ -115,7 +115,7 @@ pub(crate) fn is_trashed(path: &PathBuf, id: &str) -> BrowserResult<bool> {
 
 /// Filter the returned list after observation, retaining health/recovery for Trash records.
 pub(crate) fn trashed_ids(
-    path: &PathBuf,
+    path: &Path,
     connection_id: Option<&str>,
 ) -> BrowserResult<HashSet<String>> {
     let db = open_database(path).map_err(storage)?;
@@ -165,7 +165,7 @@ fn retention_deadline(provider_id: &str, deleted_at: i64) -> Option<i64> {
 }
 
 /// Called under the WindowService Profile guard before preparing a permanent delete.
-pub(crate) fn require_trashed(path: &PathBuf, connection_id: &str, id: &str) -> BrowserResult<()> {
+pub(crate) fn require_trashed(path: &Path, connection_id: &str, id: &str) -> BrowserResult<()> {
     let db = open_database(path).map_err(storage)?;
     require_profile(&db, connection_id, id)?;
     let exists: bool = db.query_row(

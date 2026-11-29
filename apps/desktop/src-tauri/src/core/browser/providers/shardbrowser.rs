@@ -215,6 +215,7 @@ fn validate_supported_settings(settings: &WindowSettings) -> BrowserResult<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn launch_profile(
     profile: Profile,
     settings: &WindowSettings,
@@ -1000,6 +1001,8 @@ impl ShardBrowserProvider {
     }
 
     fn clear_stale_markers(&self, folder: &Path, pid: u32) -> BrowserResult<()> {
+        #[cfg(windows)]
+        let _ = pid;
         #[cfg(unix)]
         match fs::symlink_metadata(folder.join("SingletonLock")) {
             Ok(meta) if meta.file_type().is_symlink() => {

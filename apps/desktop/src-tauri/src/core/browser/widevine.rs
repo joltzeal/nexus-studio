@@ -940,7 +940,7 @@ mod tests {
         package
     }
 
-    fn offer(bytes: &[u8]) -> Offer {
+    fn make_offer(bytes: &[u8]) -> Offer {
         Offer {
             version: "4.10.3112.0".into(),
             urls: vec!["https://example.test/a.crx3".into()],
@@ -965,7 +965,7 @@ mod tests {
         let key = TestKey::new();
         let archive = b"PK\x03\x04fixture-payload";
         let bytes = signed_package(&key, archive, &[]);
-        let offer = offer(&bytes);
+        let offer = make_offer(&bytes);
         assert_eq!(
             verify_crx3(&bytes, &offer, &key.id()).unwrap(),
             bytes.len() - archive.len()
@@ -1001,7 +1001,7 @@ mod tests {
         let mut tampered = bytes;
         *tampered.last_mut().unwrap() ^= 1;
         assert!(
-            verify_crx3(&tampered, &offer(&tampered), &key.id())
+            verify_crx3(&tampered, &make_offer(&tampered), &key.id())
                 .unwrap_err()
                 .to_string()
                 .contains("signature")
@@ -1015,7 +1015,7 @@ mod tests {
             let archive = b"PK\x03\x04fixture-payload";
             let bytes = signed_package(&key, archive, &field(7, token));
             assert!(
-                verify_crx3(&bytes, &offer(&bytes), &key.id())
+                verify_crx3(&bytes, &make_offer(&bytes), &key.id())
                     .unwrap_err()
                     .to_string()
                     .contains("ZIP marker")
