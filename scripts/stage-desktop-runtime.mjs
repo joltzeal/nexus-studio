@@ -77,18 +77,42 @@ if (interruptedStage) {
 const version = '24.18.0'
 const archiveName = `node-v${version}-${platform[0]}.${platform[1]}`
 const base = `https://nodejs.org/dist/v${version}`
-const [checksums, response] = await Promise.all([
-  fetch(`${base}/SHASUMS256.txt`),
-  fetch(`${base}/${archiveName}`),
+
+async function fetchBytesWithRetry(url, attempts = 4) {
+  let lastError
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(60_000) })
+      if (!res.ok) {
+        if (res.status >= 500 && attempt + 1 < attempts) {
+          await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt))
+          continue
+        }
+        throw new Error(`HTTP ${res.status} fetching ${url}`)
+      }
+      return Buffer.from(await res.arrayBuffer())
+    } catch (error) {
+      lastError = error
+      if (attempt + 1 < attempts) {
+        await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt))
+      }
+    }
+  }
+  throw new Error(
+    `Could not download the official Node runtime from ${url}: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+  )
+}
+
+const [checksumBytes, bytes] = await Promise.all([
+  fetchBytesWithRetry(`${base}/SHASUMS256.txt`),
+  fetchBytesWithRetry(`${base}/${archiveName}`),
 ])
-if (!checksums.ok || !response.ok)
-  throw new Error('Could not download the official Node runtime')
-const expected = (await checksums.text())
+const expected = checksumBytes
+  .toString('utf8')
   .split('\n')
   .find((line) => line.endsWith(`  ${archiveName}`))
   ?.split(/\s+/)[0]
 if (!expected) throw new Error(`No official SHA256 checksum for ${archiveName}`)
-const bytes = Buffer.from(await response.arrayBuffer())
 if (createHash('sha256').update(bytes).digest('hex') !== expected) {
   throw new Error('Node runtime checksum mismatch')
 }

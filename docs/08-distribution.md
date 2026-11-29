@@ -109,8 +109,7 @@ Release（`--latest`）并将更新清单同步至 `raccoon-v2` 通道。
 地址生成器的浏览器 Key 由仓库 Secret `VITE_GOOGLE_MAPS_API_KEY` 注入前端构建；
 Secret 未配置时构建仍可完成，但地图选点会提示未配置。
 版本化 v2 Release 与 updater 通道均位于公开 GitHub 仓库。
-当前发行工作流使用 ad-hoc macOS 签名，尚未完成 Developer ID 签名或公证，
-Windows 0.2 安装包尚未进入工作流。
+当前发行工作流使用 ad-hoc macOS 签名，尚未完成 Developer ID 签名或 Windows 代码签名证书公证。
 当前授权 SQLite 与未来业务表均遵守[本地数据](07-data-storage.md)的所有权与迁移规则。
 演示 localStorage 不自动成为正式业务数据，升级策略需明确设计。
 插件依赖和浏览器来源进入可追溯发布清单，诊断信息脱敏。

@@ -10,10 +10,10 @@ permissions:
 
 env:
   RELEASE_NOTES: |
-    - 代理池沿用主程序代理页面布局。可在详情中检测出口，也可批量检测选中或当前页启用的代理。
-    - 邮箱支持每页数量选择和按邮箱标记全部已读，阅读器显示安全的内联格式。
-    - Vinted 账号池批量创建按接入范围生成指纹种子，并显示确认失败或待核对结果。
-    - 插件操作常驻显示，实验室按接入分标签，侧边栏显示更新进度和下载速度。
+    - 全工作区统一支持拖拽 Profile 到文件夹、行内重命名、批量启停进度与撤销恢复。
+    - 对齐 ShardBrowser 2.1.6 特性：支持运行中编辑 Profile 元数据、临时 Profile、密码保护、模板与跨连接完整复制。
+    - 代理池沿用主程序代理页面布局，支持出口检测与批量检测；邮箱与账号池联动修复。
+    - 修复 Windows 与 macOS 原生测试、进程探测及源码插件加载兼容性。
     - 插件包独立发布至 R2，应用安装包不内置插件。
 
     安装包包含 macOS（Apple Silicon / Intel）与 Windows x64，尚未公证或代码签名；更新包继续使用固定签名公钥校验。
@@ -52,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-latest
             target: aarch64-apple-darwin
           - os: macos-15-intel
             target: x86_64-apple-darwin
