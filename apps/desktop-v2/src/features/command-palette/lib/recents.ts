@@ -1,6 +1,9 @@
+import { isNativeRaccoon, nativePreferenceKey } from "../../../raccoon/runtime";
+
 /// What the palette has run, so what is used comes first (EMIL-16). Frontend
 /// only, in this window's storage: { [result id]: { n: runs, last: ms } }.
 export const RECENT_KEY = "shardx.palette.recent";
+const recentStorageKey = () => (isNativeRaccoon() ? nativePreferenceKey(RECENT_KEY) : RECENT_KEY);
 /** A use loses half its weight a week (ruling 12). */
 const HALF_LIFE_MS = 7 * 86_400_000;
 /** At most this many ids are kept, the least recent dropped. */
@@ -10,7 +13,7 @@ type Entry = { n: number; last: number };
 
 function read(): Record<string, Entry> {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "{}");
+    const value: unknown = JSON.parse(localStorage.getItem(recentStorageKey()) ?? "{}");
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
     const out: Record<string, Entry> = {};
     for (const [id, e] of Object.entries(value as Record<string, Partial<Entry>>)) {
@@ -29,7 +32,7 @@ export function recordUse(id: string, now = Date.now()): void {
   const { [id]: was, ...rest } = read();
   const used: [string, Entry] = [id, { n: (was?.n ?? 0) + 1, last: now }];
   const kept = [used, ...Object.entries(rest)].sort((a, b) => b[1].last - a[1].last).slice(0, MAX);
-  try { localStorage.setItem(RECENT_KEY, JSON.stringify(Object.fromEntries(kept))); } catch { /* private mode: not remembered */ }
+  try { localStorage.setItem(recentStorageKey(), JSON.stringify(Object.fromEntries(kept))); } catch { /* private mode: not remembered */ }
 }
 
 /** Each used id's weight now: its runs, halved for every week since the last; newest first. */

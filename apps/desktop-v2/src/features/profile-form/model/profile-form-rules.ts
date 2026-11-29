@@ -403,3 +403,135 @@ export function bitTabProblems(problems: BitProblems, tab: BitFormTab): boolean 
         : []
   return fields.some((key) => !!problems[key])
 }
+
+export type AdspowerProfileFields = {
+  startUrl: string
+}
+
+export type AdspowerProblems = Partial<Record<keyof AdspowerProfileFields, string>>
+
+export const ADSPOWER_FORM_TABS = ['basics', 'proxy'] as const
+export type AdspowerFormTab = (typeof ADSPOWER_FORM_TABS)[number]
+
+function startUrlProblem(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.length > 4096) return '起始网址最多 4096 个字符'
+  try {
+    const url = new URL(trimmed)
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      !url.hostname ||
+      url.username ||
+      url.password
+    ) {
+      return '须为不含账号密码的 http:// 或 https:// 网址'
+    }
+    return null
+  } catch {
+    return '不是有效网址'
+  }
+}
+
+export function adspowerProblems(fields: AdspowerProfileFields): AdspowerProblems {
+  const out: AdspowerProblems = {}
+  const urlErr = startUrlProblem(fields.startUrl)
+  if (urlErr) out.startUrl = urlErr
+  return out
+}
+
+export function adspowerChangedTabs(
+  draft: AdspowerProfileFields,
+  opened: AdspowerProfileFields,
+): Set<AdspowerFormTab> {
+  const out = new Set<AdspowerFormTab>()
+  if (draft.startUrl !== opened.startUrl) out.add('basics')
+  return out
+}
+
+export function adspowerTabProblems(
+  problems: AdspowerProblems,
+  tab: AdspowerFormTab,
+): boolean {
+  return tab === 'basics' && !!problems.startUrl
+}
+
+export type AliasProfileFields = {
+  aliasEngine: 'chromium' | 'firefox'
+  kernel: string
+  operatingSystem: 'host' | 'windows' | 'macos' | 'linux'
+  viewport: 'default' | '1440x900' | '1920x1080'
+  cpuCores: string
+  seed: string
+  startUrl: string
+  geoip: boolean
+  timezone: string
+  locale: string
+}
+
+export type AliasProblems = Partial<Record<keyof AliasProfileFields, string>>
+
+export const ALIAS_FORM_TABS = ['basics', 'proxy', 'fingerprint'] as const
+export type AliasFormTab = (typeof ALIAS_FORM_TABS)[number]
+
+const ALIAS_BASICS_FIELDS = [
+  'aliasEngine',
+  'kernel',
+  'startUrl',
+] as const satisfies readonly (keyof AliasProfileFields)[]
+
+const ALIAS_FINGERPRINT_FIELDS = [
+  'operatingSystem',
+  'viewport',
+  'cpuCores',
+  'seed',
+  'geoip',
+  'timezone',
+  'locale',
+] as const satisfies readonly (keyof AliasProfileFields)[]
+
+export function aliasProblems(alias: AliasProfileFields): AliasProblems {
+  const out: AliasProblems = {}
+  if (!alias.kernel.trim()) out.kernel = '请先在实验室下载并选择内核版本'
+  if (alias.cpuCores.trim() !== '') {
+    const cores = Number(alias.cpuCores)
+    if (!Number.isInteger(cores) || cores < 1 || cores > 64) {
+      out.cpuCores = '应为 1 至 64 的整数'
+    }
+  }
+  if (alias.seed.trim() !== '') {
+    const seed = Number(alias.seed)
+    if (!Number.isInteger(seed) || seed < 1 || seed > 2_147_483_647) {
+      out.seed = '应为 1 至 2147483647 的整数'
+    }
+  }
+  if (Array.from(alias.timezone).length > 64) out.timezone = '最多 64 个字符'
+  else if (alias.timezone && !/^[A-Za-z0-9/_+-]+$/.test(alias.timezone)) {
+    out.timezone = '不是有效的 IANA 时区标识'
+  }
+  if (Array.from(alias.locale).length > 35) out.locale = '最多 35 个字符'
+  const urlErr = startUrlProblem(alias.startUrl)
+  if (urlErr) out.startUrl = urlErr
+  return out
+}
+
+export function aliasChangedTabs(
+  draft: AliasProfileFields,
+  opened: AliasProfileFields,
+): Set<AliasFormTab> {
+  const out = new Set<AliasFormTab>()
+  if (ALIAS_BASICS_FIELDS.some((key) => draft[key] !== opened[key])) out.add('basics')
+  if (ALIAS_FINGERPRINT_FIELDS.some((key) => draft[key] !== opened[key]))
+    out.add('fingerprint')
+  return out
+}
+
+export function aliasTabProblems(problems: AliasProblems, tab: AliasFormTab): boolean {
+  const fields: readonly (keyof AliasProfileFields)[] =
+    tab === 'fingerprint'
+      ? ALIAS_FINGERPRINT_FIELDS
+      : tab === 'basics'
+        ? ALIAS_BASICS_FIELDS
+        : []
+  return fields.some((key) => !!problems[key])
+}

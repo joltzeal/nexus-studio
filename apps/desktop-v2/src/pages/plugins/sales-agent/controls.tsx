@@ -210,7 +210,7 @@ export function FieldError({
     errors
       ?.map((item) => item.message)
       .filter(Boolean)
-      .join(' · ')
+      .join(' / ')
   return content ? (
     <p role="alert" className="text-help text-error-text">
       {content}
@@ -220,7 +220,7 @@ export function FieldError({
 
 export function Empty({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-h-20 items-center justify-center p-3 text-center">
+    <div className="flex min-h-[80px] items-center justify-center p-3 text-center">
       {children}
     </div>
   )

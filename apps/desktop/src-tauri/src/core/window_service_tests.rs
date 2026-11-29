@@ -1,4 +1,16 @@
 use super::*;
+
+#[test]
+fn launch_cancel_applies_only_to_the_current_launch() {
+    let cancellations = LaunchCancellations::default();
+    cancellations.cancel("profile-a").unwrap();
+    let guard = cancellations.begin("profile-a");
+    assert!(guard.check().is_ok());
+    cancellations.cancel("profile-a").unwrap();
+    assert_eq!(guard.check().unwrap_err().code, "launch_cancelled");
+    drop(guard);
+    assert!(cancellations.begin("profile-a").check().is_ok());
+}
 use crate::core::window_store::BitBrowserFingerprintConfig;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -253,7 +265,11 @@ fn input(connection: &str) -> CreateWindowInput {
     CreateWindowInput {
         operation_id: uuid::Uuid::new_v4().to_string(),
         connection_id: connection.into(),
+        temporary: false,
         name: "External".into(),
+        color: None,
+        pinned: None,
+        tag_ids: None,
         proxy_mode: ProxyMode::Direct,
         proxy: None,
         proxy_id: None,
@@ -335,7 +351,7 @@ fn internal_automation_lifecycle_preserves_shared_lease_and_connection_scope() {
             .code,
         "permission_denied"
     );
-    service.start_agent_window(&record.id, owner).unwrap();
+    service.start_agent_window(&record.id, owner, true).unwrap();
     assert_eq!(provider.starts.load(Ordering::SeqCst), 1);
     assert_eq!(service.stop(&record.id).unwrap_err().code, "profile_busy");
     service
@@ -381,12 +397,14 @@ fn agent_lease_blocks_manual_operations_and_requires_the_dedicated_start() {
     );
     assert_eq!(
         service
-            .start_agent_window(&record.id, "job-two")
+            .start_agent_window(&record.id, "job-two", true)
             .unwrap_err()
             .code,
         "permission_denied"
     );
-    service.start_agent_window(&record.id, "job-one").unwrap();
+    service
+        .start_agent_window(&record.id, "job-one", true)
+        .unwrap();
     assert_eq!(provider.starts.load(Ordering::SeqCst), 1);
     assert_eq!(
         service
@@ -601,8 +619,13 @@ fn native_fixture() -> (
     let id = uuid::Uuid::new_v4().to_string();
     let record = WindowRecord {
         schema_version: 2,
+        protected: false,
+        temporary: false,
         id: id.clone(),
         name: "Native".into(),
+        color: None,
+        pinned: false,
+        tag_ids: None,
         binding: BrowserBinding {
             provider_id: BrowserProviderId::CloakBrowser,
             connection_id: BUILTIN_CONNECTION_ID.into(),
@@ -753,6 +776,9 @@ fn create_update_and_move_reject_another_connection_folder_before_provider_write
         let update = UpdateWindowInput {
             id: window.id.clone(),
             name,
+            color: None,
+            pinned: None,
+            tag_ids: None,
             proxy: original.proxy.clone(),
             proxy_id: original.proxy_id.clone(),
             proxy_plugin: original.proxy_plugin.clone(),
@@ -876,6 +902,16 @@ fn created_window_cannot_be_retried_with_another_configuration() {
         "operation_conflict"
     );
     assert_eq!(provider.creates.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn direct_start_confirmation_is_limited_to_shardbrowser() {
+    let (_root, service, provider, connection) = fixture();
+    let window = service.create(input(&connection)).unwrap();
+    service
+        .start_window_with_password(&window.id, None, false)
+        .unwrap();
+    assert_eq!(provider.starts.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -1029,6 +1065,9 @@ fn automation_reconciles_its_lost_update_without_releasing_lease_or_repeating_wr
                 UpdateWindowInput {
                     id: window.id.clone(),
                     name: "Confirmed update".into(),
+                    color: None,
+                    pinned: None,
+                    tag_ids: None,
                     proxy_mode: ProxyMode::Direct,
                     proxy: None,
                     proxy_id: None,
@@ -1078,6 +1117,9 @@ fn update_response_loss_is_read_back_without_repeating_the_write() {
             .update(UpdateWindowInput {
                 id: window.id.clone(),
                 name: "Updated".into(),
+                color: None,
+                pinned: None,
+                tag_ids: None,
                 proxy_mode: ProxyMode::Direct,
                 proxy: None,
                 proxy_id: None,
@@ -1147,6 +1189,9 @@ fn local_business_fields_can_be_saved_without_changing_a_running_vendor_profile(
         .update(UpdateWindowInput {
             id: window.id.clone(),
             name: window.name,
+            color: None,
+            pinned: None,
+            tag_ids: None,
             proxy_mode: window.proxy_mode,
             proxy: window.proxy,
             proxy_id: window.proxy_id,
@@ -1625,6 +1670,9 @@ fn uncertain_update_commits_after_folder_deletion_without_repeating_provider_wri
             .update(UpdateWindowInput {
                 id: window.id.clone(),
                 name: "Updated".into(),
+                color: None,
+                pinned: None,
+                tag_ids: None,
                 proxy: original.proxy,
                 proxy_id: original.proxy_id,
                 proxy_plugin: original.proxy_plugin,
@@ -1714,6 +1762,9 @@ fn renaming_a_window_does_not_require_resolving_its_unchanged_plugin_proxy() {
         .update(UpdateWindowInput {
             id: record.id.clone(),
             name: "Rename without changing proxy".into(),
+            color: None,
+            pinned: None,
+            tag_ids: None,
             proxy_mode: record.proxy_mode,
             proxy: record.proxy.clone(),
             proxy_id: record.proxy_id.clone(),
@@ -1909,4 +1960,814 @@ fn generated_fingerprint_seeds_stay_in_the_documented_five_digit_range() {
     assert!(valid_cloak_seed(10_000));
     assert!(valid_cloak_seed(99_999));
     assert!(!valid_cloak_seed(100_000));
+}
+
+#[test]
+fn first_class_metadata_tags_and_pins_work_across_providers_without_fake_shardbrowser_json() {
+    use super::super::workbench_tags::{Tag, TagLibrary};
+    use std::collections::BTreeMap;
+
+    let (_root, service, provider, connection) = fixture();
+    let tags = TagLibrary::new(service.store.database_path());
+    tags.save(
+        &connection,
+        Tag {
+            id: "tag-vip".into(),
+            name: "VIP".into(),
+            color: "blue".into(),
+        },
+        None,
+    )
+    .unwrap();
+    tags.save(
+        &connection,
+        Tag {
+            id: "tag-eu".into(),
+            name: "EU".into(),
+            color: "green".into(),
+        },
+        None,
+    )
+    .unwrap();
+
+    // Even if a legacy caller passed a fake ShardBrowser metadata carrier on AdsPower,
+    // create strips settings.shardbrowser and promotes color/pinned/tag_ids cleanly.
+    let mut create_req = input(&connection);
+    create_req.color = Some(" #FFAA00 ".into());
+    create_req.pinned = Some(true);
+    create_req.tag_ids = Some(vec!["tag-vip".into(), "tag-vip".into()]);
+    create_req.settings.shardbrowser = Some(json!({
+        "navigator": { "platform": "MacIntel" },
+        "_meta": { "color": "#112233", "pinned": false }
+    }));
+    let created = service.create(create_req).unwrap();
+    assert_eq!(created.color.as_deref(), Some("#ffaa00"));
+    assert!(created.pinned);
+    assert_eq!(created.tag_ids, vec!["tag-vip".to_string()]);
+    let stored = service.store.get(&created.id).unwrap();
+    assert!(stored.settings.shardbrowser.is_none());
+    assert_eq!(stored.color.as_deref(), Some("#ffaa00"));
+    assert!(stored.pinned);
+    assert_eq!(stored.tag_ids, Some(vec!["tag-vip".to_string()]));
+
+    // TagLibrary::assign and WindowService::set_pin work on non-ShardBrowser providers.
+    tags.assign(
+        &connection,
+        BTreeMap::from([(created.id.clone(), vec!["tag-eu".into(), "tag-vip".into()])]),
+    )
+    .unwrap();
+    assert!(!service.set_pin(&connection, &created.id, false).unwrap());
+    let listed = service.list(Some(&connection)).unwrap();
+    assert_eq!(listed[0].color.as_deref(), Some("#ffaa00"));
+    assert!(!listed[0].pinned);
+    assert_eq!(
+        listed[0].tag_ids,
+        vec!["tag-eu".to_string(), "tag-vip".to_string()]
+    );
+
+    // Deleting a tag removes it from record.tag_ids and BrowserWindow.tag_ids.
+    tags.delete(&connection, "tag-eu").unwrap();
+    let after_delete = service.get_summary(&connection, &created.id).unwrap();
+    assert_eq!(after_delete.tag_ids, vec!["tag-vip".to_string()]);
+
+    // Updating metadata alone does not trigger a remote vendor update.
+    let remote_updates_before = provider.updates.load(Ordering::SeqCst);
+    service
+        .update(UpdateWindowInput {
+            id: created.id.clone(),
+            name: created.name,
+            color: Some(String::new()),
+            pinned: Some(true),
+            tag_ids: Some(Vec::new()),
+            proxy_mode: created.proxy_mode,
+            proxy: created.proxy,
+            proxy_id: created.proxy_id,
+            proxy_plugin: created.proxy_plugin,
+            proxy_endpoint: created.proxy_endpoint,
+            settings: stored.settings,
+            group_id: None,
+        })
+        .unwrap();
+    assert_eq!(
+        provider.updates.load(Ordering::SeqCst),
+        remote_updates_before
+    );
+    let cleared = service.get_summary(&connection, &created.id).unwrap();
+    assert_eq!(cleared.color, None);
+    assert!(cleared.pinned);
+    assert!(cleared.tag_ids.is_empty());
+}
+
+#[test]
+fn running_shardbrowser_profile_allows_update_while_external_running_stays_blocked() {
+    let (root, mut service, external_provider, external_conn) = fixture();
+    let shard_provider = Arc::new(FakeProvider {
+        provider_id: Some(BrowserProviderId::ShardBrowser),
+        ..Default::default()
+    });
+    service.registry.register(shard_provider.clone());
+    service.set_managed_shardbrowser(true).unwrap();
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let binary = root
+        .path()
+        .join("shardbrowser-kernels/141.0.7390.55/ShardBrowser");
+    let shard_dir = service.store.root().join("shardbrowser").join(&id);
+    std::fs::create_dir_all(&shard_dir).unwrap();
+    std::fs::write(shard_dir.join("create.json"), b"{}").unwrap();
+    let record = WindowRecord {
+        schema_version: 2,
+        protected: false,
+        temporary: false,
+        id: id.clone(),
+        name: "Running Shard".into(),
+        color: Some("#225588".into()),
+        pinned: false,
+        tag_ids: None,
+        binding: BrowserBinding {
+            provider_id: BrowserProviderId::ShardBrowser,
+            connection_id: SHARDBROWSER_CONNECTION_ID.into(),
+            profile_id: id.clone(),
+        },
+        binary_path: Some(binary),
+        kernel_version: Some("141.0.7390.55".into()),
+        proxy: None,
+        proxy_id: None,
+        proxy_plugin: None,
+        proxy_endpoint: None,
+        proxy_mode: ProxyMode::Direct,
+        settings: WindowSettings {
+            fingerprint_seed: Some(777),
+            shardbrowser: Some(json!({
+                "navigator": { "platform": "MacIntel" },
+                "_meta": { "color": "#225588", "pinned": false }
+            })),
+            ..WindowSettings::default()
+        },
+        origin: WindowOrigin::Created,
+        provider_config: json!({ "managed": true }),
+        created_at: now_seconds(),
+        last_opened_at: None,
+        sort_order: service.sequence().unwrap(),
+    };
+    service.store.insert(&record, None).unwrap();
+    shard_provider
+        .profiles
+        .lock()
+        .unwrap()
+        .insert(id.clone(), WindowState::Stopped);
+
+    service.start_window(&id).unwrap();
+    assert_eq!(
+        service
+            .get_summary(SHARDBROWSER_CONNECTION_ID, &id)
+            .unwrap()
+            .state,
+        WindowState::Running
+    );
+
+    let mut edited_settings = record.settings.clone();
+    edited_settings.note = "Updated while live".into();
+    edited_settings.start_url = "https://example.org/".into();
+    service
+        .update(UpdateWindowInput {
+            id: id.clone(),
+            name: "Running Shard Edited".into(),
+            color: Some("#44aa66".into()),
+            pinned: Some(true),
+            tag_ids: None,
+            proxy_mode: ProxyMode::Manual,
+            proxy: Some("http://127.0.0.1:8080".into()),
+            proxy_id: None,
+            proxy_plugin: None,
+            proxy_endpoint: None,
+            settings: edited_settings,
+            group_id: None,
+        })
+        .unwrap();
+
+    let updated = service
+        .get_summary(SHARDBROWSER_CONNECTION_ID, &id)
+        .unwrap();
+    assert_eq!(updated.state, WindowState::Running);
+    assert_eq!(updated.name, "Running Shard Edited");
+    assert_eq!(updated.settings.note, "Updated while live");
+    assert_eq!(updated.proxy_mode, ProxyMode::Manual);
+    service.stop(&id).unwrap();
+
+    // External provider profile still requires stopped state before update.
+    let external = service.create(input(&external_conn)).unwrap();
+    service.start_window(&external.id).unwrap();
+    assert_eq!(external_provider.starts.load(Ordering::SeqCst), 1);
+    let err = service
+        .update(UpdateWindowInput {
+            id: external.id.clone(),
+            name: "External Running Rename".into(),
+            color: None,
+            pinned: None,
+            tag_ids: None,
+            proxy_mode: external.proxy_mode,
+            proxy: external.proxy,
+            proxy_id: external.proxy_id,
+            proxy_plugin: external.proxy_plugin,
+            proxy_endpoint: external.proxy_endpoint,
+            settings: external.settings,
+            group_id: None,
+        })
+        .unwrap_err();
+    assert_eq!(err.code, "profile_busy");
+    service.stop(&external.id).unwrap();
+}
+
+#[test]
+fn locked_protected_shardbrowser_profile_allows_pinning_and_protects_plugin_proxy_refs() {
+    use super::super::plugin_service::{CallInput, guard_proxy_pool_delete};
+
+    let (root, mut service, _, external_conn) = fixture();
+    let shard_provider = Arc::new(FakeProvider {
+        provider_id: Some(BrowserProviderId::ShardBrowser),
+        ..Default::default()
+    });
+    service.registry.register(shard_provider.clone());
+    service.set_managed_shardbrowser(true).unwrap();
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let binary = root
+        .path()
+        .join("shardbrowser-kernels/141.0.7390.55/ShardBrowser");
+    let shard_dir = service.store.root().join("shardbrowser").join(&id);
+    std::fs::create_dir_all(&shard_dir).unwrap();
+    std::fs::write(shard_dir.join("create.json"), b"{}").unwrap();
+    let record = WindowRecord {
+        schema_version: 2,
+        protected: false,
+        temporary: false,
+        id: id.clone(),
+        name: "Vaulted Shop".into(),
+        color: Some("#336699".into()),
+        pinned: false,
+        tag_ids: None,
+        binding: BrowserBinding {
+            provider_id: BrowserProviderId::ShardBrowser,
+            connection_id: SHARDBROWSER_CONNECTION_ID.into(),
+            profile_id: id.clone(),
+        },
+        binary_path: Some(binary),
+        kernel_version: Some("141.0.7390.55".into()),
+        proxy: None,
+        proxy_id: None,
+        proxy_plugin: Some("studio.proxy-pool".into()),
+        proxy_endpoint: Some(77),
+        proxy_mode: ProxyMode::Plugin,
+        settings: WindowSettings {
+            fingerprint_seed: Some(12345),
+            shardbrowser: Some(json!({
+                "navigator": { "platform": "MacIntel" },
+                "_meta": { "color": "#336699", "pinned": false }
+            })),
+            ..WindowSettings::default()
+        },
+        origin: WindowOrigin::Created,
+        provider_config: json!({ "managed": true }),
+        created_at: now_seconds(),
+        last_opened_at: None,
+        sort_order: service.sequence().unwrap(),
+    };
+    service.store.insert(&record, None).unwrap();
+    shard_provider
+        .profiles
+        .lock()
+        .unwrap()
+        .insert(id.clone(), WindowState::Stopped);
+
+    let sealed_summary = service
+        .protect_profile(&id, "correct-horse-battery")
+        .unwrap();
+    assert!(sealed_summary.protected);
+    assert_eq!(sealed_summary.color.as_deref(), Some("#336699"));
+    assert!(!sealed_summary.pinned);
+    let stub = service.store.get(&id).unwrap();
+    assert!(stub.settings.shardbrowser.is_none());
+
+    // Pinning while locked succeeds without password and persists across unlock.
+    assert!(
+        service
+            .set_pin(SHARDBROWSER_CONNECTION_ID, &id, true)
+            .unwrap()
+    );
+    assert!(
+        service
+            .get_summary(SHARDBROWSER_CONNECTION_ID, &id)
+            .unwrap()
+            .pinned
+    );
+
+    // Sealed profile's plugin proxy endpoint is still protected via profile_secret_refs!
+    let sealed_usages = service
+        .plugin_proxy_usage("studio.proxy-pool", Some(&[77]))
+        .unwrap();
+    assert_eq!(sealed_usages.len(), 1);
+    assert_eq!(sealed_usages[0].id, id);
+    assert_eq!(sealed_usages[0].endpoint, Some(77));
+    assert!(!sealed_usages[0].follows_default);
+
+    let err = guard_proxy_pool_delete(
+        &service,
+        None,
+        &CallInput {
+            id: "studio.proxy-pool".into(),
+            capability: "proxy.provider".into(),
+            method: "proxy.delete".into(),
+            payload: json!({ "ids": [77, 99] }),
+            deadline_ms: None,
+            expected_identity: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "PROXY_IN_USE");
+    assert!(err.message.contains("Vaulted Shop"));
+
+    // Unreferenced endpoints are allowed to be deleted.
+    assert!(
+        guard_proxy_pool_delete(
+            &service,
+            None,
+            &CallInput {
+                id: "studio.proxy-pool".into(),
+                capability: "proxy.provider".into(),
+                method: "proxy.delete".into(),
+                payload: json!({ "ids": [99] }),
+                deadline_ms: None,
+                expected_identity: None,
+            },
+        )
+        .is_ok()
+    );
+
+    // Pending non-terminal browser_operations also protect plugin proxy endpoints.
+    let pending_record = WindowRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: "Pending AdsPower".into(),
+        binding: BrowserBinding {
+            provider_id: BrowserProviderId::AdsPower,
+            connection_id: external_conn.clone(),
+            profile_id: String::new(),
+        },
+        binary_path: None,
+        kernel_version: None,
+        proxy_endpoint: Some(88),
+        settings: WindowSettings::default(),
+        ..record.clone()
+    };
+    service
+        .operations
+        .prepare(
+            &uuid::Uuid::new_v4().to_string(),
+            &pending_record.id,
+            &external_conn,
+            "create",
+            json!({ "record": pending_record }),
+        )
+        .unwrap();
+    let pending_err = guard_proxy_pool_delete(
+        &service,
+        None,
+        &CallInput {
+            id: "studio.proxy-pool".into(),
+            capability: "proxy.provider".into(),
+            method: "proxy.remove".into(),
+            payload: json!({ "id": "88" }),
+            deadline_ms: None,
+            expected_identity: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(pending_err.code, "PROXY_IN_USE");
+    assert!(pending_err.message.contains("Pending AdsPower"));
+
+    // Unlocking preserves the pin change made while locked.
+    let unlocked = service
+        .unlock_profile_view(&id, "correct-horse-battery")
+        .unwrap();
+    assert!(unlocked.pinned);
+}
+
+#[test]
+fn workspace_poll_and_batched_list_preserve_scope_groups_tags_and_activity() {
+    use super::super::workbench_tags::{Tag, TagLibrary};
+    use std::collections::BTreeMap;
+
+    let (_root, service, provider, connection) = fixture();
+    let db = super::super::database::open_database(&service.store.database_path()).unwrap();
+    let journal_mode: String = db
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+    drop(db);
+
+    let groups = super::super::group_store::GroupStore::new(service.store.database_path()).unwrap();
+    let folder = groups
+        .create_for_connection(&connection, "Ops Folder", "")
+        .unwrap();
+
+    let tags = TagLibrary::new(service.store.database_path());
+    tags.save(
+        &connection,
+        Tag {
+            id: "tag-alpha".into(),
+            name: "Alpha".into(),
+            color: "blue".into(),
+        },
+        None,
+    )
+    .unwrap();
+    tags.save(
+        &connection,
+        Tag {
+            id: "tag-beta".into(),
+            name: "Beta".into(),
+            color: "green".into(),
+        },
+        None,
+    )
+    .unwrap();
+
+    let mut req = input(&connection);
+    req.name = "Scoped Profile".into();
+    req.group_id = Some(folder.id.clone());
+    req.tag_ids = Some(vec!["tag-beta".into(), "tag-alpha".into()]);
+    let created = service.create(req).unwrap();
+    assert_eq!(created.group_id.as_deref(), Some(folder.id.as_str()));
+    assert_eq!(
+        created.tag_ids,
+        vec!["tag-beta".to_string(), "tag-alpha".to_string()]
+    );
+    assert_eq!(created.activity.launches, 0);
+    assert_eq!(created.activity.total_runtime_ms, 0);
+
+    // Create a profile on another connection (CloakBrowser) to verify workspace isolation.
+    let native_id = uuid::Uuid::new_v4().to_string();
+    let native_record = WindowRecord {
+        schema_version: 2,
+        protected: false,
+        temporary: false,
+        id: native_id.clone(),
+        name: "Other Workspace Profile".into(),
+        color: None,
+        pinned: false,
+        tag_ids: None,
+        binding: BrowserBinding {
+            provider_id: BrowserProviderId::CloakBrowser,
+            connection_id: BUILTIN_CONNECTION_ID.into(),
+            profile_id: native_id.clone(),
+        },
+        binary_path: Some(
+            service
+                .store
+                .root()
+                .join("chromium-155.0.8059.39.5-pro/browser"),
+        ),
+        kernel_version: Some("155.0.8059.39.5".into()),
+        proxy: None,
+        proxy_id: None,
+        proxy_plugin: None,
+        proxy_endpoint: None,
+        proxy_mode: ProxyMode::Direct,
+        settings: WindowSettings {
+            fingerprint_seed: Some(12345),
+            ..Default::default()
+        },
+        origin: WindowOrigin::Created,
+        provider_config: json!({}),
+        created_at: now_seconds(),
+        last_opened_at: None,
+        sort_order: service.sequence().unwrap(),
+    };
+    service.store.insert(&native_record, None).unwrap();
+
+    // Start -> list -> stop -> list verifies batched activity launches & steady-state preservation.
+    service.start_window(&created.id).unwrap();
+    let running_list = service.list(Some(&connection)).unwrap();
+    assert_eq!(running_list.len(), 1);
+    assert_eq!(running_list[0].id, created.id);
+    assert_eq!(running_list[0].state, WindowState::Running);
+    assert_eq!(
+        running_list[0].group_id.as_deref(),
+        Some(folder.id.as_str())
+    );
+    assert_eq!(
+        running_list[0].tag_ids,
+        vec!["tag-beta".to_string(), "tag-alpha".to_string()]
+    );
+    assert_eq!(running_list[0].activity.launches, 1);
+
+    // Steady-state poll while running should not increment launches a second time.
+    let running_summary = service.get_summary(&connection, &created.id).unwrap();
+    assert_eq!(
+        running_summary.group_id.as_deref(),
+        Some(folder.id.as_str())
+    );
+    assert_eq!(
+        running_summary.tag_ids,
+        vec!["tag-beta".to_string(), "tag-alpha".to_string()]
+    );
+    assert_eq!(running_summary.activity.launches, 1);
+
+    service.stop(&created.id).unwrap();
+    tags.assign(
+        &connection,
+        BTreeMap::from([(created.id.clone(), vec!["tag-alpha".into()])]),
+    )
+    .unwrap();
+
+    // Prepare an uncertain operation on AdsPower and another on CloakBrowser to verify scoping.
+    provider.create_timeout.store(true, Ordering::SeqCst);
+    let pending_req = input(&connection);
+    assert!(service.create(pending_req.clone()).is_err());
+    service
+        .operations
+        .prepare(
+            &uuid::Uuid::new_v4().to_string(),
+            &native_id,
+            BUILTIN_CONNECTION_ID,
+            "start",
+            json!({ "record": native_record }),
+        )
+        .unwrap();
+
+    let polled = service.poll_workspace(&connection).unwrap();
+    assert!(polled.probe.connected);
+    assert_eq!(polled.profiles.len(), 1);
+    assert_eq!(polled.profiles[0].id, created.id);
+    assert_eq!(polled.profiles[0].state, WindowState::Stopped);
+    assert_eq!(
+        polled.profiles[0].group_id.as_deref(),
+        Some(folder.id.as_str())
+    );
+    assert_eq!(polled.profiles[0].tag_ids, vec!["tag-alpha".to_string()]);
+    assert_eq!(polled.profiles[0].activity.launches, 1);
+    assert_eq!(polled.operations.len(), 1);
+    assert_eq!(polled.operations[0].id, pending_req.operation_id);
+    assert_eq!(polled.operations[0].connection_id, connection);
+
+    // Offline external provider still returns scoped profiles, pending operations, and disconnected probe.
+    provider.offline.store(true, Ordering::SeqCst);
+    provider.probe_offline.store(true, Ordering::SeqCst);
+    let offline_poll = service.poll_workspace(&connection).unwrap();
+    assert!(!offline_poll.probe.connected);
+    assert_eq!(offline_poll.profiles.len(), 1);
+    assert_eq!(offline_poll.profiles[0].state, WindowState::Unknown);
+    assert_eq!(offline_poll.operations.len(), 1);
+}
+
+#[test]
+fn acceptance_chain_isolates_workspaces_and_persists_across_service_restart() {
+    use super::super::group_store::GroupStore;
+    use super::super::workbench_tags::{Tag, TagLibrary};
+
+    let root = tempfile::tempdir().unwrap();
+    let sqlite_path = root.path().join("raccoon.sqlite");
+    let profiles_dir = root.path().join("profiles");
+
+    let bit_provider = Arc::new(FakeProvider {
+        provider_id: Some(BrowserProviderId::BitBrowser),
+        ..Default::default()
+    });
+    let ads_provider = Arc::new(FakeProvider {
+        provider_id: Some(BrowserProviderId::AdsPower),
+        ..Default::default()
+    });
+
+    let mut service = WindowService::with_runtime(
+        profiles_dir.clone(),
+        None,
+        LicenseStore::new(sqlite_path.clone()).unwrap(),
+        RuntimePaths::development(),
+    )
+    .unwrap();
+    service.registry.register(bit_provider.clone());
+    service.registry.register(ads_provider.clone());
+
+    let bit_conn = service.connections.get(BITBROWSER_CONNECTION_ID).unwrap();
+    assert!(bit_conn.enabled);
+    assert!(bit_conn.scope_confirmed);
+
+    let ads_saved = service
+        .connections
+        .save(ConnectionInput {
+            id: None,
+            provider_id: BrowserProviderId::AdsPower,
+            name: "AdsPower Main".into(),
+            endpoint: "http://127.0.0.1:50325".into(),
+            api_key: None,
+            default_group_id: None,
+            scope_label: "Ads Team".into(),
+        })
+        .unwrap();
+    let ads_conn = service
+        .connections
+        .confirm(&ads_saved.id, "Ads Team", None, ads_saved.revision)
+        .unwrap();
+    assert!(ads_conn.enabled);
+    assert!(ads_conn.scope_confirmed);
+
+    let groups = GroupStore::new(service.store.database_path()).unwrap();
+    let bit_folder = groups
+        .create_for_connection(BITBROWSER_CONNECTION_ID, "Bit US", "Bit workspace")
+        .unwrap();
+    let ads_folder = groups
+        .create_for_connection(&ads_conn.id, "Ads EU", "Ads workspace")
+        .unwrap();
+
+    let tags = TagLibrary::new(service.store.database_path());
+    tags.save(
+        BITBROWSER_CONNECTION_ID,
+        Tag {
+            id: "tag-bit".into(),
+            name: "BitVIP".into(),
+            color: "blue".into(),
+        },
+        None,
+    )
+    .unwrap();
+    tags.save(
+        &ads_conn.id,
+        Tag {
+            id: "tag-ads".into(),
+            name: "AdsOps".into(),
+            color: "green".into(),
+        },
+        None,
+    )
+    .unwrap();
+
+    let mut bit_req = input(BITBROWSER_CONNECTION_ID);
+    bit_req.name = "Bit Shop 01".into();
+    bit_req.color = Some("#3366FF".into());
+    bit_req.pinned = Some(true);
+    bit_req.tag_ids = Some(vec!["tag-bit".into()]);
+    bit_req.group_id = Some(bit_folder.id.clone());
+    bit_req.kernel_version = Some("130".into());
+    let bit_created = service.create(bit_req).unwrap();
+
+    let mut ads_req = input(&ads_conn.id);
+    ads_req.name = "Ads Shop 01".into();
+    ads_req.color = Some("#22AA66".into());
+    ads_req.pinned = Some(false);
+    ads_req.tag_ids = Some(vec!["tag-ads".into()]);
+    ads_req.group_id = Some(ads_folder.id.clone());
+    let ads_created = service.create(ads_req).unwrap();
+
+    assert!(
+        service
+            .store
+            .get(&bit_created.id)
+            .unwrap()
+            .settings
+            .shardbrowser
+            .is_none()
+    );
+    assert!(
+        service
+            .store
+            .get(&ads_created.id)
+            .unwrap()
+            .settings
+            .shardbrowser
+            .is_none()
+    );
+
+    // Cross-Workspace move_group is rejected in both directions without mutating either Workspace.
+    assert_eq!(
+        service
+            .move_group(MoveWindowsGroupInput {
+                connection_id: BITBROWSER_CONNECTION_ID.into(),
+                ids: vec![ads_created.id.clone()],
+                group_id: Some(bit_folder.id.clone()),
+            })
+            .unwrap_err()
+            .code,
+        "scope_mismatch"
+    );
+    assert!(
+        service
+            .move_group(MoveWindowsGroupInput {
+                connection_id: BITBROWSER_CONNECTION_ID.into(),
+                ids: vec![bit_created.id.clone()],
+                group_id: Some(ads_folder.id.clone()),
+            })
+            .is_err()
+    );
+
+    // Simulate desktop app restart over the exact same SQLite database and profiles root.
+    drop(service);
+    let mut restarted = WindowService::with_runtime(
+        profiles_dir,
+        None,
+        LicenseStore::new(sqlite_path).unwrap(),
+        RuntimePaths::development(),
+    )
+    .unwrap();
+    restarted.registry.register(bit_provider.clone());
+    restarted.registry.register(ads_provider.clone());
+
+    let restarted_groups = GroupStore::new(restarted.store.database_path()).unwrap();
+    let bit_folders_after = restarted_groups
+        .list_for_connection(BITBROWSER_CONNECTION_ID)
+        .unwrap();
+    assert_eq!(bit_folders_after.len(), 1);
+    assert_eq!(bit_folders_after[0].id, bit_folder.id);
+    assert_eq!(bit_folders_after[0].window_count, 1);
+
+    let ads_folders_after = restarted_groups.list_for_connection(&ads_conn.id).unwrap();
+    assert_eq!(ads_folders_after.len(), 1);
+    assert_eq!(ads_folders_after[0].id, ads_folder.id);
+    assert_eq!(ads_folders_after[0].window_count, 1);
+
+    let bit_poll = restarted.poll_workspace(BITBROWSER_CONNECTION_ID).unwrap();
+    assert!(bit_poll.probe.connected);
+    assert_eq!(bit_poll.profiles.len(), 1);
+    assert_eq!(bit_poll.profiles[0].id, bit_created.id);
+    assert_eq!(bit_poll.profiles[0].connection_id, BITBROWSER_CONNECTION_ID);
+    assert_eq!(
+        bit_poll.profiles[0].group_id.as_deref(),
+        Some(bit_folder.id.as_str())
+    );
+    assert_eq!(bit_poll.profiles[0].color.as_deref(), Some("#3366ff"));
+    assert!(bit_poll.profiles[0].pinned);
+    assert_eq!(bit_poll.profiles[0].tag_ids, vec!["tag-bit".to_string()]);
+
+    let ads_poll = restarted.poll_workspace(&ads_conn.id).unwrap();
+    assert!(ads_poll.probe.connected);
+    assert_eq!(ads_poll.profiles.len(), 1);
+    assert_eq!(ads_poll.profiles[0].id, ads_created.id);
+    assert_eq!(ads_poll.profiles[0].connection_id, ads_conn.id);
+    assert_eq!(
+        ads_poll.profiles[0].group_id.as_deref(),
+        Some(ads_folder.id.as_str())
+    );
+    assert_eq!(ads_poll.profiles[0].color.as_deref(), Some("#22aa66"));
+    assert!(!ads_poll.profiles[0].pinned);
+    assert_eq!(ads_poll.profiles[0].tag_ids, vec!["tag-ads".to_string()]);
+
+    let bit_listed = restarted.list(Some(BITBROWSER_CONNECTION_ID)).unwrap();
+    assert_eq!(bit_listed.len(), 1);
+    assert_eq!(bit_listed[0].id, bit_created.id);
+
+    let ads_listed = restarted.list(Some(&ads_conn.id)).unwrap();
+    assert_eq!(ads_listed.len(), 1);
+    assert_eq!(ads_listed[0].id, ads_created.id);
+
+    // Re-confirm external AdsPower scope after restart, then run Start -> Running -> Stop -> Delete on both.
+    let reconfirmed = restarted
+        .confirm_connection(&ads_conn.id, "Ads Team")
+        .unwrap();
+    assert!(reconfirmed.connection.scope_confirmed);
+
+    restarted.start_window(&bit_created.id).unwrap();
+    restarted.start_window(&ads_created.id).unwrap();
+
+    let bit_running = restarted.list(Some(BITBROWSER_CONNECTION_ID)).unwrap();
+    assert_eq!(bit_running[0].state, WindowState::Running);
+    assert_eq!(bit_running[0].activity.launches, 1);
+
+    let ads_running = restarted.list(Some(&ads_conn.id)).unwrap();
+    assert_eq!(ads_running[0].state, WindowState::Running);
+    assert_eq!(ads_running[0].activity.launches, 1);
+
+    restarted.stop(&bit_created.id).unwrap();
+    restarted.stop(&ads_created.id).unwrap();
+
+    assert_eq!(
+        restarted.list(Some(BITBROWSER_CONNECTION_ID)).unwrap()[0].state,
+        WindowState::Stopped
+    );
+    assert_eq!(
+        restarted.list(Some(&ads_conn.id)).unwrap()[0].state,
+        WindowState::Stopped
+    );
+
+    restarted.delete_window(&bit_created.id, true).unwrap();
+    restarted.delete_window(&ads_created.id, true).unwrap();
+
+    assert!(
+        restarted
+            .list(Some(BITBROWSER_CONNECTION_ID))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(restarted.list(Some(&ads_conn.id)).unwrap().is_empty());
+    assert!(bit_provider.profiles.lock().unwrap().is_empty());
+    assert!(ads_provider.profiles.lock().unwrap().is_empty());
+    assert_eq!(
+        restarted_groups
+            .list_for_connection(BITBROWSER_CONNECTION_ID)
+            .unwrap()[0]
+            .window_count,
+        0
+    );
+    assert_eq!(
+        restarted_groups.list_for_connection(&ads_conn.id).unwrap()[0].window_count,
+        0
+    );
 }

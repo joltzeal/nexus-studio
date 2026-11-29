@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   javascript:
     runs-on: ubuntu-latest
@@ -25,10 +29,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm format:check
-      - run: pnpm typecheck
-      - run: pnpm build
+      - run: pnpm build:packages
+      - run: pnpm --filter @raccoon/desktop-v2 run build:ui-kit
+      - run: pnpm -r typecheck && pnpm exec tsc -p tsconfig.tests.json
       - run: pnpm exec vitest run
-      - run: pnpm runtime:check
+      - run: pnpm --filter @raccoon/desktop-v2 run build
+      - run: node packages/browser-runtime/dist/healthcheck.js
 
   native:
     env:
@@ -51,13 +57,12 @@ jobs:
       - name: Install the project Rust toolchain
         run: rustup show active-toolchain
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
+      - run: pnpm build:v2
       - name: Verify Windows packaged runtime
         if: runner.os == 'Windows'
         run: pnpm runtime:stage
       - name: Restore development dependencies after production runtime deploy
         if: runner.os == 'Windows'
         run: pnpm install --frozen-lockfile --prod=false
-      - run: pnpm rust:check
       - run: pnpm rust:test
       - run: pnpm rust:lint

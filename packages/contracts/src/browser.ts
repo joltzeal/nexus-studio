@@ -55,9 +55,33 @@ export const BrowserProxyUsageSchema = z.strictObject({
   proxyId: z.string().min(1),
 })
 
+export const BrowserProxyChangeIpResultSchema = z.strictObject({
+  before: z.string(),
+  ip: z.string(),
+  country: z.string(),
+  city: z.string(),
+  changed: z.boolean(),
+})
+
+export const BrowserPluginProxyUsageSchema = z.strictObject({
+  id: z.string().min(1),
+  name: z.string(),
+  connectionId: z.string().min(1),
+  endpoint: z.number().int().positive().nullable(),
+  followsDefault: z.boolean(),
+})
+
 export type BrowserProxyEntry = z.infer<typeof BrowserProxyEntrySchema>
 export type BrowserProxyTestSnapshot = z.infer<typeof BrowserProxyTestSnapshotSchema>
 export type BrowserProxyUsage = z.infer<typeof BrowserProxyUsageSchema>
+export type BrowserProxyChangeIpResult = z.infer<typeof BrowserProxyChangeIpResultSchema>
+export type BrowserPluginProxyUsage = z.infer<typeof BrowserPluginProxyUsageSchema>
+
+const hasControlChars = (value: string) =>
+  Array.from(value).some((ch) => {
+    const code = ch.codePointAt(0) ?? 0
+    return code < 32 || code === 127
+  })
 
 const id = z.string().min(1)
 const timestamp = z.number().int().nonnegative()
@@ -171,9 +195,83 @@ export const WindowSettingsSchema = z.strictObject({
   operatingSystem: z.enum(['host', 'windows', 'macos', 'linux']),
   cpuCores: z.number().int().min(1).max(64).nullable(),
   startUrl: z.string(),
+  extraLaunchArgs: z.string().max(8192).default(''),
+  shardbrowserCamera: z.enum(['virtual', 'obs', 'host']).nullable().optional(),
   shardbrowser: z.record(z.string(), z.json()).nullable().optional(),
   cloakbrowser: CloakFingerprintSchema.nullable().optional(),
   bitbrowser: BitBrowserFingerprintSchema.nullable().optional(),
+})
+
+const TemplateNoiseSchema = z.enum(['real', 'auto'])
+
+/** The settings a named Profile template may carry. Identity, notes,
+ *  cookies and passwords never belong here. */
+export const BrowserProfileTemplateSettingsSchema = z.strictObject({
+  timezone: z.string().max(128).optional(),
+  language: z.string().max(64).optional(),
+  uiLanguage: z.enum(['system', 'profile']).optional(),
+  webrtc: z.enum(['auto', 'tcp_only', 'block']).optional(),
+  doNotTrack: z.boolean().optional(),
+  noiseCanvas: TemplateNoiseSchema.optional(),
+  noiseWebgl: TemplateNoiseSchema.optional(),
+  noiseAudio: TemplateNoiseSchema.optional(),
+  noiseClientRects: TemplateNoiseSchema.optional(),
+  noiseSensors: TemplateNoiseSchema.optional(),
+  noiseFonts: TemplateNoiseSchema.optional(),
+  blockedPorts: z.array(z.number().int().min(1).max(65_535)).max(256).optional(),
+  geoMode: z.enum(['auto', 'manual']).optional(),
+  geoLat: z.number().min(-90).max(90).optional(),
+  geoLng: z.number().min(-180).max(180).optional(),
+  geoAccuracy: z.number().int().min(0).max(100_000).optional(),
+  mediaAudioIn: z.number().int().min(0).max(32).optional(),
+  mediaAudioOut: z.number().int().min(0).max(32).optional(),
+  mediaVideoIn: z.number().int().min(0).max(32).optional(),
+  mediaVideoLabels: z.array(z.string().max(160)).max(32).optional(),
+  shardbrowserCamera: z.enum(['virtual', 'obs', 'host']).optional(),
+  refreshRate: z.number().int().min(1).max(1_000).optional(),
+  keepFocus: z.boolean().optional(),
+  maximized: z.boolean().optional(),
+  proxyId: z
+    .string()
+    .max(128)
+    .refine((value) =>
+      Array.from(value).every((ch) => {
+        const code = ch.codePointAt(0) ?? 0
+        return code >= 32 && code !== 127
+      }),
+    )
+    .optional(),
+  color: z
+    .string()
+    .regex(/^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i)
+    .optional(),
+  extensions: z.array(z.string().min(1).max(128)).max(128).optional(),
+  androidMedia: z.boolean().optional(),
+  extraLaunchArgs: z.string().max(8192).optional(),
+})
+
+export const BrowserProfileTemplateSchema = z.strictObject({
+  id: z.uuid(),
+  connectionId: id,
+  name: z.string().min(1).max(64),
+  isDefault: z.boolean(),
+  folderId: z.uuid().nullable(),
+  tagIds: z.array(z.string().min(1).max(128)).max(64),
+  sourcePresetId: z.string().min(1).max(128).nullable(),
+  sourceOs: z.enum(['macOS', 'Windows', 'Linux', 'Android']).nullable(),
+  settings: BrowserProfileTemplateSettingsSchema,
+  updatedAt: timestamp,
+})
+
+export const SaveBrowserProfileTemplateInputSchema = z.strictObject({
+  id: z.uuid().nullable(),
+  name: z.string().min(1).max(64),
+  isDefault: z.boolean(),
+  folderId: z.uuid().nullable(),
+  tagIds: z.array(z.string().min(1).max(128)).max(64),
+  sourcePresetId: z.string().min(1).max(128).nullable(),
+  sourceOs: z.enum(['macOS', 'Windows', 'Linux', 'Android']).nullable(),
+  settings: BrowserProfileTemplateSettingsSchema,
 })
 
 export const BrowserCapabilitiesSchema = z.strictObject({
@@ -198,12 +296,30 @@ const editableFields = {
   proxyEndpoint: z.number().int().positive().nullable(),
   settings: WindowSettingsSchema,
   groupId: id.nullable(),
+  color: z
+    .string()
+    .regex(/^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i)
+    .nullable()
+    .optional(),
+  pinned: z.boolean().optional(),
+  tagIds: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(128)
+        .refine((v) => !hasControlChars(v)),
+    )
+    .max(64)
+    .optional(),
 }
 
 export const BrowserWindowSchema = z.strictObject({
   id,
   ...editableFields,
   name: z.string(),
+  protected: z.boolean(),
+  temporary: z.boolean(),
   providerId: BrowserProviderIdSchema,
   connectionId: id,
   providerProfileId: id,
@@ -272,6 +388,89 @@ export const BrowserConnectionProbeSchema = z.strictObject({
   scopeId: id.nullable(),
   capabilities: BrowserCapabilitiesSchema,
 })
+export const CopyDispositionSchema = z.enum([
+  'direct',
+  'transformed',
+  'regenerated',
+  'deferred',
+  'unsupported',
+])
+export const CopyFieldReportSchema = z.strictObject({
+  key: z.string().min(1),
+  label: z.string().min(1),
+  disposition: CopyDispositionSchema,
+  detail: z.string(),
+})
+export const CopyDeferredSchema = z.strictObject({
+  key: z.string().min(1),
+  label: z.string().min(1),
+  reason: z.string(),
+})
+export const CopyFolderModeSchema = z.enum(['root', 'existing', 'recreate'])
+export const CopyFolderPlanSchema = z.strictObject({
+  mode: CopyFolderModeSchema,
+  sourceName: z.string().optional(),
+  targetId: id.optional(),
+  targetName: z.string().optional(),
+})
+export const CopyTagSchema = z.strictObject({
+  id: id,
+  name: z.string().min(1),
+  color: z.enum(['blue', 'violet', 'magenta', 'red', 'orange', 'yellow', 'green', 'sky']),
+})
+export const CopyProxySchema = z.strictObject({
+  mode: ProxyModeSchema,
+  label: z.string(),
+})
+export const CopySourceSchema = z.strictObject({
+  id,
+  name: z.string(),
+  providerId: BrowserProviderIdSchema,
+  connectionId: id,
+  connectionName: z.string(),
+  state: WindowStateSchema,
+  kernelVersion: z.string().min(1).optional(),
+})
+export const CopyTargetSchema = z.strictObject({
+  connectionId: id,
+  providerId: BrowserProviderIdSchema,
+  connectionName: z.string(),
+  kernelVersion: z.string().min(1),
+  fingerprintId: id,
+  fingerprintLabel: z.string(),
+  fingerprintPlatform: z.string(),
+  fingerprintGpu: z.string(),
+})
+export const CopyPlanSchema = z.strictObject({
+  planId: z.uuid(),
+  expiresAt: timestamp,
+  source: CopySourceSchema,
+  target: CopyTargetSchema,
+  name: z.string().min(1),
+  notes: z.string(),
+  folder: CopyFolderPlanSchema,
+  tags: z.array(CopyTagSchema),
+  proxy: CopyProxySchema,
+  includeCookies: z.boolean(),
+  fields: z.array(CopyFieldReportSchema),
+  deferred: z.array(CopyDeferredSchema),
+  warnings: z.array(z.string()),
+})
+export const CopyProfileOptionsSchema = z.strictObject({
+  name: z.string().max(40).nullable().optional(),
+  folderId: id.nullable().optional(),
+  recreateFolder: z.boolean().default(false),
+  includeCookies: z.boolean().default(false),
+  kernelVersion: z.string().min(1).nullable().optional(),
+})
+export const PrepareCopyProfileInputSchema = z.strictObject({
+  sourceId: id,
+  targetConnectionId: id,
+  options: CopyProfileOptionsSchema,
+})
+export const ExecuteCopyProfileInputSchema = z.strictObject({
+  planId: z.uuid(),
+})
 export const RemoteProfileSchema = z.strictObject({
   id,
   name: z.string(),
@@ -313,6 +512,13 @@ export type BrowserProviderId = z.infer<typeof BrowserProviderIdSchema>
 export type WindowState = z.infer<typeof WindowStateSchema>
 export type ProxyMode = z.infer<typeof ProxyModeSchema>
 export type WindowSettings = z.infer<typeof WindowSettingsSchema>
+export type BrowserProfileTemplateSettings = z.infer<
+  typeof BrowserProfileTemplateSettingsSchema
+>
+export type BrowserProfileTemplate = z.infer<typeof BrowserProfileTemplateSchema>
+export type SaveBrowserProfileTemplateInput = z.infer<
+  typeof SaveBrowserProfileTemplateInputSchema
+>
 export type BrowserCapabilities = z.infer<typeof BrowserCapabilitiesSchema>
 export type BrowserWindow = z.infer<typeof BrowserWindowSchema>
 export type CreateBrowserWindowInput = z.infer<typeof CreateBrowserWindowInputSchema>
@@ -323,6 +529,19 @@ export type MoveBrowserWindowsGroupInput = z.infer<
 export type BrowserConnection = z.infer<typeof BrowserConnectionSchema>
 export type SaveBrowserConnectionInput = z.infer<typeof SaveBrowserConnectionInputSchema>
 export type BrowserConnectionProbe = z.infer<typeof BrowserConnectionProbeSchema>
+export type CopyDisposition = z.infer<typeof CopyDispositionSchema>
+export type CopyFieldReport = z.infer<typeof CopyFieldReportSchema>
+export type CopyDeferred = z.infer<typeof CopyDeferredSchema>
+export type CopyFolderMode = z.infer<typeof CopyFolderModeSchema>
+export type CopyFolderPlan = z.infer<typeof CopyFolderPlanSchema>
+export type CopyTag = z.infer<typeof CopyTagSchema>
+export type CopyProxy = z.infer<typeof CopyProxySchema>
+export type CopySource = z.infer<typeof CopySourceSchema>
+export type CopyTarget = z.infer<typeof CopyTargetSchema>
+export type CopyPlan = z.infer<typeof CopyPlanSchema>
+export type CopyProfileOptions = z.infer<typeof CopyProfileOptionsSchema>
+export type PrepareCopyProfileInput = z.infer<typeof PrepareCopyProfileInputSchema>
+export type ExecuteCopyProfileInput = z.infer<typeof ExecuteCopyProfileInputSchema>
 export type RemoteProfile = z.infer<typeof RemoteProfileSchema>
 export type ProviderGroup = z.infer<typeof ProviderGroupSchema>
 export type BrowserOperation = z.infer<typeof BrowserOperationSchema>

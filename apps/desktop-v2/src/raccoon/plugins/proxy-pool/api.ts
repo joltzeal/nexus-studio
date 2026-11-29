@@ -1,9 +1,13 @@
+import { nativeApi } from '../../api'
+import { isNativeRaccoon } from '../../runtime'
 import { callPlugin } from '../call'
 import {
   PROXY_PLUGIN_ID,
   EMPTY_QUERY,
   type ProxyInput,
   type ProxyQuery,
+  type ProxyRow,
+  type ReputationSource,
   type Scheme,
   type SubscriptionInput,
 } from './model'
@@ -13,6 +17,7 @@ import {
   integer,
   object,
   parseConfig,
+  parseFacets,
   parseList,
   parseProxy,
   parseSubscription,
@@ -25,6 +30,8 @@ const call = <T>(
   parse: (value: unknown) => T,
   deadlineMs?: number,
 ) => callPlugin(PROXY_PLUGIN_ID, 'proxy.provider', method, payload, parse, deadlineMs)
+
+const LIST_PAGE_SIZE = 500
 
 const selection = (ids: string[]) =>
   ids.map((id) => {
@@ -42,19 +49,62 @@ const batch = (value: unknown) => {
   }
 }
 
+export type PluginProxyUsage = {
+  id: string
+  name: string
+  connectionId: string
+  endpoint: number | null
+  followsDefault: boolean
+}
+
 export const proxyPoolApi = {
+  usage: async (endpoints: number[]): Promise<PluginProxyUsage[]> => {
+    const checked = endpoints.map((endpoint) => integer(endpoint, 1))
+    if (checked.length === 0 || !isNativeRaccoon()) return []
+    const value = await nativeApi.call('browser_plugin_proxy_usage', {
+      pluginId: PROXY_PLUGIN_ID,
+      endpoints: checked,
+    })
+    return array(value, (item) => {
+      const row = object(item)
+      return {
+        id: text(row.id),
+        name: text(row.name),
+        connectionId: text(row.connectionId),
+        endpoint:
+          row.endpoint === null || row.endpoint === undefined
+            ? null
+            : integer(row.endpoint, 1),
+        followsDefault: boolean(row.followsDefault),
+      }
+    })
+  },
   get: (endpoint: number) =>
     call('proxy.get', { id: endpoint }, (value) => {
       const result = parseProxy(value)
       if (result.id !== String(endpoint)) throw new Error('代理池端点返回无效')
       return result
     }),
-  list: async (query: ProxyQuery) => {
-    const result = await call('proxy.list', query, parseList)
+  list: async (query: ProxyQuery, options: { advanced?: boolean } = {}) => {
+    // A plugin from before `proxy.facets` has a strict list input: send only
+    // the fields it knows instead of rejecting the page while it updates.
+    const payload = options.advanced === true
+      ? query
+      : {
+          keyword: query.keyword,
+          scheme: query.scheme,
+          enabled: query.enabled,
+          groupId: query.groupId,
+          ungrouped: query.ungrouped,
+          limit: query.limit,
+          offset: query.offset,
+        }
+    const result = await call('proxy.list', payload, parseList)
     if (result.offset !== query.offset || result.limit !== query.limit)
       throw new Error('代理池分页返回无效')
     return result
   },
+  facets: () => call('proxy.facets', {}, parseFacets),
   groups: () =>
     call('proxy.groups.list', {}, (value) =>
       array(object(value).items, (item) => {
@@ -91,7 +141,11 @@ export const proxyPoolApi = {
       (value) => {
         const row = object(value)
         if (row.id !== id) throw new Error('代理检测返回标识无效')
-        return { ok: boolean(row.ok), saved: boolean(row.saved) }
+        return {
+          ok: boolean(row.ok),
+          saved: boolean(row.saved),
+          row: row.row === undefined || row.row === null ? null : parseProxy(row.row),
+        }
       },
       60_000,
     ),
@@ -107,6 +161,7 @@ export const proxyPoolApi = {
   saveConfig: (input: {
     defaultEndpointId: string | null
     riskEnabled: boolean
+    riskSource?: ReputationSource
     riskCacheSeconds: number
     riskApiKey?: string
   }) =>
@@ -166,14 +221,24 @@ export const proxyPoolApi = {
     }),
 }
 
-export async function listAllProxies() {
-  const items = []
+export async function listAllProxies(
+  query: ProxyQuery = EMPTY_QUERY,
+  options: { advanced?: boolean } = {},
+) {
+  const items: ProxyRow[] = []
   let offset = 0
+  let total = 0
   for (;;) {
-    const page = await proxyPoolApi.list({ ...EMPTY_QUERY, offset, limit: 500 })
+    const page = await proxyPoolApi.list(
+      { ...query, offset, limit: LIST_PAGE_SIZE },
+      options,
+    )
+    if (offset === 0) total = page.total
+    else if (page.total !== total)
+      throw new Error('代理池库存读取期间发生变化，请刷新重试')
     items.push(...page.items)
     offset += page.items.length
-    if (offset >= page.total) break
+    if (offset >= total) break
     if (page.items.length === 0) throw new Error('代理池库存读取不完整，请刷新重试')
   }
   if (new Set(items.map((item) => item.id)).size !== items.length)

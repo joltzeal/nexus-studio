@@ -7,8 +7,12 @@ import {
 import type { Product } from '@nexus/plugin-contracts/products'
 import type { AgentDraft } from './assignment'
 
-export function planFromDraft(draft: AgentDraft): AgentSavedPlan {
+export function planFromDraft(
+  draft: AgentDraft,
+  connectionId?: string | null,
+): AgentSavedPlan {
   return AgentSavedPlanSchema.parse({
+    ...(connectionId ? { connectionId } : {}),
     preset: draft.preset,
     instruction: draft.instruction,
     concurrency: draft.concurrency,
@@ -67,15 +71,46 @@ export function draftFromPlan(data: AgentSavedPlan, fresh: Product[]): AgentDraf
   }
 }
 
+function normalizedPlanBody(plan: AgentSavedPlan) {
+  return JSON.stringify({
+    preset: plan.preset,
+    instruction: plan.instruction,
+    concurrency: plan.concurrency,
+    productIds: plan.productIds,
+    windowIds: plan.windowIds,
+    assignments: plan.assignments,
+    unassignedOverrides: plan.unassignedOverrides,
+  })
+}
+
+export function plansMatch(
+  expected: AgentSavedPlan,
+  actual: AgentSavedPlan,
+  scope?: string | null,
+): boolean {
+  const expectedScope = expected.connectionId ?? scope ?? null
+  const actualScope = actual.connectionId ?? null
+  if (expectedScope && actualScope && expectedScope !== actualScope) return false
+  if (!expectedScope && actualScope && expected.connectionId === null) return false
+  return normalizedPlanBody(expected) === normalizedPlanBody(actual)
+}
+
 export function workspaceSaveOutcome(
   input: AgentWorkspaceSave,
   entry: AgentWorkspaceEntry,
 ): 'saved' | 'not_saved' | 'conflict' {
   if (entry.id !== input.id || entry.kind !== input.kind) return 'conflict'
+  const expectedScope = input.data.connectionId ?? input.connectionId ?? null
+  if (
+    expectedScope &&
+    ((entry.connectionId && entry.connectionId !== expectedScope) ||
+      (entry.data.connectionId && entry.data.connectionId !== expectedScope))
+  )
+    return 'conflict'
   if (entry.revision === input.expectedRevision) return 'not_saved'
   return entry.revision === input.expectedRevision + 1 &&
     entry.name === input.name &&
-    JSON.stringify(entry.data) === JSON.stringify(input.data)
+    plansMatch(input.data, entry.data, expectedScope)
     ? 'saved'
     : 'conflict'
 }

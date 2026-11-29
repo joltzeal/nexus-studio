@@ -990,6 +990,7 @@ fn workspace_conflict_preserves_the_winning_revision_after_restart() {
         expected_revision: 0,
         data: SavedPlan {
             preset: Preset::PostListing,
+            connection_id: None,
             instruction: String::new(),
             concurrency: 3,
             product_ids: vec![],
@@ -1045,6 +1046,7 @@ fn workspace_rejects_aggregate_message_overflow_but_preserves_incomplete_mixed_d
         expected_revision: 0,
         data: SavedPlan {
             preset: Preset::PostListing,
+            connection_id: None,
             instruction: String::new(),
             concurrency: 3,
             product_ids: vec![id()],
@@ -1081,6 +1083,7 @@ fn workspace_budget_measures_serialized_utf8_and_accepts_100_ascii_product_descr
         expected_revision: 0,
         data: SavedPlan {
             preset: Preset::PostListing,
+            connection_id: None,
             instruction: String::new(),
             concurrency: 3,
             product_ids: products.clone(),

@@ -1,6 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  adspowerChangedTabs,
+  adspowerProblems,
+  ALIAS_FORM_TABS,
+  aliasChangedTabs,
+  aliasProblems,
   BIT_FORM_TABS,
   bitChangedTabs,
   bitProblems,
@@ -8,6 +13,7 @@ import {
   cloakChanged,
   cloakChangedTabs,
   cloakProblems,
+  type AliasProfileFields,
   type BitProfileFields,
   type CloakProfileFields,
 } from './profile-form-rules.ts'
@@ -214,4 +220,54 @@ test('BitBrowser fingerprint changes stay on the Fingerprint tab', () => {
   )
   assert.deepEqual(bitChangedTabs(bit({ kernel: '128' }), opened), new Set(['basics']))
   assert.equal(bitChangedTabs(opened, opened).size, 0)
+})
+
+const alias = (changes: Partial<AliasProfileFields> = {}): AliasProfileFields => ({
+  aliasEngine: 'chromium',
+  kernel: '156.0.8065.10',
+  operatingSystem: 'host',
+  viewport: 'default',
+  cpuCores: '',
+  seed: '',
+  startUrl: '',
+  geoip: true,
+  timezone: '',
+  locale: '',
+  ...changes,
+})
+
+test('AdsPower and AliasMode validation and changed-tab tracking cover provider rules', () => {
+  assert.deepEqual(adspowerProblems({ startUrl: '' }), {})
+  assert.ok(adspowerProblems({ startUrl: 'ftp://example.com' }).startUrl)
+  assert.deepEqual(
+    adspowerChangedTabs({ startUrl: 'https://example.com' }, { startUrl: '' }),
+    new Set(['basics']),
+  )
+
+  assert.deepEqual(ALIAS_FORM_TABS, ['basics', 'proxy', 'fingerprint'])
+  assert.ok(aliasProblems(alias({ kernel: '' })).kernel)
+  assert.ok(aliasProblems(alias({ cpuCores: '65' })).cpuCores)
+  assert.ok(aliasProblems(alias({ seed: '0' })).seed)
+  assert.ok(aliasProblems(alias({ timezone: 'bad tz!' })).timezone)
+  assert.deepEqual(
+    aliasProblems(
+      alias({
+        cpuCores: '8',
+        seed: '42069',
+        timezone: 'Europe/Paris',
+        locale: 'fr-FR',
+        startUrl: 'https://vinted.fr',
+      }),
+    ),
+    {},
+  )
+  const opened = alias()
+  assert.deepEqual(
+    aliasChangedTabs(alias({ aliasEngine: 'firefox' }), opened),
+    new Set(['basics']),
+  )
+  assert.deepEqual(
+    aliasChangedTabs(alias({ operatingSystem: 'macos' }), opened),
+    new Set(['fingerprint']),
+  )
 })

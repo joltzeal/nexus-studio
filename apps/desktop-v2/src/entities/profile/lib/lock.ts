@@ -24,9 +24,16 @@ export function passwordProblem(password: string, repeat: string): "short" | "mi
   return password === repeat ? null : "mismatch";
 }
 
-const says = (e: unknown, words: string) => String(e instanceof Error ? e.message : e).toLowerCase().includes(words);
+const errorCode = (e: unknown): string | null =>
+  e && typeof e === "object" && "code" in e && typeof (e as { code?: unknown }).code === "string"
+    ? (e as { code: string }).code
+    : null;
+const says = (e: unknown, words: string) =>
+  String(e instanceof Error ? e.message : e).toLowerCase().includes(words.toLowerCase());
 
 /** The backend said the password was wrong. */
-export const isWrongPassword = (e: unknown): boolean => says(e, LOCK_REFUSALS.wrongPassword);
+export const isWrongPassword = (e: unknown): boolean =>
+  errorCode(e) === "invalid_password" || says(e, LOCK_REFUSALS.wrongPassword) || says(e, "密码错误");
 /** The backend said the new password is too short. */
-export const isTooShort = (e: unknown): boolean => says(e, LOCK_REFUSALS.tooShort);
+export const isTooShort = (e: unknown): boolean =>
+  errorCode(e) === "password_too_short" || says(e, LOCK_REFUSALS.tooShort) || says(e, "至少需要 8 个字符");

@@ -23,6 +23,7 @@ import { registerNativeAutomationPreview } from "../../entities/automation/lib/n
 import { useAutomationEffectScope } from "../../entities/automation/lib/scope";
 import { automationProfiles } from "../../entities/automation/lib/profiles";
 import { workspace } from "../../raccoon/store";
+import { nativeApi } from "../../raccoon/api";
 import { nativeAutomationApi } from "../../raccoon/automation/api";
 import type { AutomationCapabilities } from "../../raccoon/automation/schemas";
 
@@ -124,7 +125,8 @@ export function useLiveBrowser(profileId: string | null) {
     if (choice === "assign") { useProfileUi.getState().openAssign([p.id]); return; }
     if (choice !== "start") return;
     const open = async (restart: boolean) => {
-      await automationLaunch(profileId, restart);
+      await automationLaunch(profileId, restart, true);
+      if (isNativeRaccoon()) void workspace.refresh().catch(() => {});
       const close = scope.connectionId ? registerNativeAutomationPreview(scope.connectionId, profileId) : null;
       if (scope.current()) release.current = close;
       if (!scope.current()) { await close?.(); return; }
@@ -175,8 +177,12 @@ export function useLiveBrowser(profileId: string | null) {
     // Actually close the browser — Stop used to only end the screencast and
     // detach CDP, leaving the window open.
     try {
-      if (isNativeRaccoon()) await workspace.stop(profileId);
-      else await processKill(profileId);
+      if (isNativeRaccoon()) {
+        await nativeApi.call("browser_window_stop", { id: profileId });
+        void workspace.refresh().catch(() => {});
+      } else {
+        await processKill(profileId);
+      }
     } catch (error) {
       if (scope.current()) toast.fail({ title: t("liveView.inputFailed"), detail: error });
       return;
@@ -187,13 +193,16 @@ export function useLiveBrowser(profileId: string | null) {
   }, [profileId, captureScope, t]);
 
   const unavailable = capabilities && [
-    ["traffic", "流量"], ["script", "脚本"], ["touch", "触摸"], ["proxy-hot-swap", "代理热切换"],
+    ["traffic", t("raccoon.liveView.featTraffic")],
+    ["script", t("raccoon.liveView.featScript")],
+    ["touch", t("raccoon.liveView.featTouch")],
+    ["proxy-hot-swap", t("raccoon.liveView.featProxySwap")],
   ].filter(([feature]) => !capabilities.features.includes(feature)).map(([, label]) => label);
   const capabilityNote = [
-    capabilities?.inputMode === "standard-cdp" ? "标准 CDP 输入" : null,
+    capabilities?.inputMode === "standard-cdp" ? t("raccoon.liveView.standardCdp") : null,
     reason,
-    unavailable?.length ? `当前会话未声明支持${unavailable.join("、")}` : null,
-  ].filter(Boolean).join(" · ");
+    unavailable?.length ? t("raccoon.liveView.unsupportedFeatures", { features: unavailable.join(", ") }) : null,
+  ].filter(Boolean).join(" / ");
   return { live, busy, reason, capabilityNote, start, stop };
 }
 

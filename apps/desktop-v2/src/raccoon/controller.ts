@@ -2,12 +2,20 @@ import type {
   BrowserConnection,
   BrowserConnectionProbe,
   BrowserOperation,
-  BrowserWindow,
-  CreateBrowserWindowInput,
-  UpdateBrowserWindowInput,
+  RemoteProfile,
 } from '@nexus/contracts/browser'
 import type { BrowserProviderId } from '@nexus/contracts/browser'
-import type { CloakKernelStatus, KernelStatus, NativeFolder } from './api.ts'
+import type {
+  CloakKernelStatus,
+  KernelStatus,
+  NativeFolder,
+  WorkspacePollResult,
+} from './api.ts'
+import type {
+  RaccoonCreateWindowInput,
+  RaccoonUpdateWindowInput,
+  RaccoonWindow,
+} from './profile-metadata.ts'
 import type { FolderMeta } from '../entities/profile/lib/folderMeta'
 
 export type NativeApi = {
@@ -17,7 +25,7 @@ export type ManagedProvider = 'cloakbrowser' | 'shardbrowser'
 export type WorkspaceState = {
   connections: BrowserConnection[]
   connectionId: string | null
-  profiles: BrowserWindow[]
+  profiles: RaccoonWindow[]
   folders: NativeFolder[]
   operations: BrowserOperation[]
   probe: BrowserConnectionProbe | null
@@ -56,6 +64,107 @@ function sameValue(left: unknown, right: unknown): boolean {
         sameValue(leftRecord[key], rightRecord[key]),
     )
   )
+}
+
+type ProfileScalars = RaccoonWindow & {
+  binaryPath?: unknown
+  activity?: {
+    launches?: number
+    totalRuntimeMs?: number
+    runningSince?: unknown
+  }
+}
+
+function sameProfileScalars(left: ProfileScalars, right: ProfileScalars): boolean {
+  return (
+    left.id === right.id &&
+    left.name === right.name &&
+    left.state === right.state &&
+    left.proxyMode === right.proxyMode &&
+    left.proxyId === right.proxyId &&
+    left.proxy === right.proxy &&
+    left.proxyEndpoint === right.proxyEndpoint &&
+    left.groupId === right.groupId &&
+    left.color === right.color &&
+    left.pinned === right.pinned &&
+    left.protected === right.protected &&
+    left.lastOpenedAt === right.lastOpenedAt &&
+    left.createdAt === right.createdAt &&
+    left.kernelVersion === right.kernelVersion &&
+    left.binaryPath === right.binaryPath &&
+    left.activity?.launches === right.activity?.launches &&
+    left.activity?.totalRuntimeMs === right.activity?.totalRuntimeMs &&
+    left.activity?.runningSince === right.activity?.runningSince
+  )
+}
+
+function reconcileProfiles(
+  previous: RaccoonWindow[],
+  incoming: RaccoonWindow[],
+): RaccoonWindow[] {
+  if (previous.length === 0) return incoming.length === 0 ? previous : incoming
+  let byId: Map<string, RaccoonWindow> | null = null
+  const reconciled = incoming.map((nextRow, index) => {
+    const indexed = previous[index]
+    const prevRow =
+      indexed?.id === nextRow.id
+        ? indexed
+        : (byId ??= new Map(previous.map((row) => [row.id, row]))).get(nextRow.id)
+    if (prevRow && sameProfileScalars(prevRow, nextRow) && sameValue(prevRow, nextRow)) {
+      return prevRow
+    }
+    return nextRow
+  })
+  if (
+    reconciled.length === previous.length &&
+    reconciled.every((row, index) => row === previous[index])
+  ) {
+    return previous
+  }
+  return reconciled
+}
+
+function sameGroupCounts(left: RaccoonWindow[], right: RaccoonWindow[]): boolean {
+  if (left === right) return true
+  if (
+    left.length === right.length &&
+    left.every((row, index) => row.groupId === right[index]?.groupId)
+  ) {
+    return true
+  }
+  const counts = new Map<string, number>()
+  for (const row of left) {
+    if (row.groupId) counts.set(row.groupId, (counts.get(row.groupId) ?? 0) + 1)
+  }
+  for (const row of right) {
+    if (row.groupId) counts.set(row.groupId, (counts.get(row.groupId) ?? 0) - 1)
+  }
+  for (const delta of counts.values()) {
+    if (delta !== 0) return false
+  }
+  return true
+}
+
+function reconcileFolderCounts(
+  folders: NativeFolder[],
+  previousProfiles: RaccoonWindow[],
+  nextProfiles: RaccoonWindow[],
+): NativeFolder[] {
+  if (folders.length === 0 || sameGroupCounts(previousProfiles, nextProfiles)) {
+    return folders
+  }
+  const counts = new Map<string, number>()
+  for (const row of nextProfiles) {
+    if (row.groupId) counts.set(row.groupId, (counts.get(row.groupId) ?? 0) + 1)
+  }
+  let changed = false
+  const nextFolders = folders.map((folder) => {
+    const windowCount = counts.get(folder.id) ?? 0
+    if (folder.windowCount === windowCount) return folder
+    changed = true
+    return { ...folder, windowCount }
+  })
+  return changed ? nextFolders : folders
 }
 
 export class NativeWorkspace {
@@ -112,8 +221,11 @@ export class NativeWorkspace {
         'browser_connection_list',
       )) as BrowserConnection[]
       this.publish({ connections })
+      const target = preferred ?? this.state.connectionId
       const selected =
-        connections.find((row) => row.enabled && row.id === preferred) ??
+        (target
+          ? connections.find((row) => row.enabled && row.id === target)
+          : undefined) ??
         connections.find((row) => row.enabled && row.providerId === 'bitbrowser') ??
         connections.find((row) => row.enabled && row.providerId === 'shardbrowser') ??
         connections.find((row) => row.enabled && row.providerId === 'cloakbrowser') ??
@@ -125,8 +237,43 @@ export class NativeWorkspace {
     }
   }
 
+  async reloadConnections(fallbackId?: string | null) {
+    const connections = (await this.api.call(
+      'browser_connection_list',
+    )) as BrowserConnection[]
+    this.publish({ connections })
+    const current = this.state.connectionId
+      ? connections.find((row) => row.enabled && row.id === this.state.connectionId)
+      : undefined
+    if (current) {
+      await this.refresh()
+      return
+    }
+    const next =
+      (fallbackId
+        ? connections.find((row) => row.enabled && row.id === fallbackId)
+        : undefined) ??
+      connections.find((row) => row.enabled && row.providerId === 'bitbrowser') ??
+      connections.find((row) => row.enabled && row.providerId === 'shardbrowser') ??
+      connections.find((row) => row.enabled && row.providerId === 'cloakbrowser') ??
+      connections.find((row) => row.enabled)
+    await this.select(next?.id ?? null)
+  }
+
   async select(connectionId: string | null) {
     this.generation++
+    if (connectionId) {
+      try {
+        if (
+          typeof localStorage !== 'undefined' &&
+          typeof localStorage.setItem === 'function'
+        ) {
+          localStorage.setItem('raccoon.v2.activeConnection', connectionId)
+        }
+      } catch {
+        // Storage preferences are best effort.
+      }
+    }
     this.publish({
       connectionId,
       profiles: [],
@@ -156,9 +303,10 @@ export class NativeWorkspace {
         this.api.call('browser_connection_probe', { id: connectionId }),
       ])
       if (generation !== this.generation || read !== this.reads) return
-      const rows = profiles as BrowserWindow[]
+      const rows = profiles as RaccoonWindow[]
       if (rows.some((row) => row.connectionId !== connectionId))
         throw new Error('Profile 返回了其他 Workspace 的数据')
+      const reconciledProfiles = reconcileProfiles(this.state.profiles, rows)
       const scopedFolders = folders as NativeFolder[]
       if (scopedFolders.some((row) => row.connectionId !== connectionId))
         throw new Error('Folder 返回了其他 Workspace 的数据')
@@ -173,10 +321,76 @@ export class NativeWorkspace {
           ? null
           : this.state.pendingCreateId
       this.publish({
-        profiles: rows,
+        profiles: reconciledProfiles,
         folders: scopedFolders,
         operations: scopedOperations,
         probe: probe as BrowserConnectionProbe,
+        loading: false,
+        error: null,
+        pendingCreateId,
+      })
+    } catch (error) {
+      if (generation === this.generation && read === this.reads)
+        this.publish({
+          loading: false,
+          error: String(error),
+          probe: null,
+          profiles: this.state.profiles.map((row) => ({ ...row, state: 'unknown' })),
+        })
+      throw error
+    }
+  }
+
+  async poll() {
+    const { connectionId } = this.state
+    if (!connectionId) return
+    const generation = this.generation
+    const read = ++this.reads
+    try {
+      let result: WorkspacePollResult
+      try {
+        result = (await this.api.call('browser_workspace_poll', {
+          connectionId,
+        })) as WorkspacePollResult
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        if (!/unknown.*command/i.test(message)) throw cause
+        const [profiles, operations, probe] = await Promise.all([
+          this.api.call('browser_window_list', { connectionId }),
+          this.api.call('browser_operation_list', { connectionId }),
+          this.api.call('browser_connection_probe', { id: connectionId }),
+        ])
+        result = {
+          profiles: profiles as RaccoonWindow[],
+          operations: operations as BrowserOperation[],
+          probe: probe as BrowserConnectionProbe,
+        }
+      }
+      if (generation !== this.generation || read !== this.reads) return
+      const rows = result.profiles
+      if (rows.some((row) => row.connectionId !== connectionId))
+        throw new Error('Profile 返回了其他 Workspace 的数据')
+      const reconciledProfiles = reconcileProfiles(this.state.profiles, rows)
+      const nextFolders = reconcileFolderCounts(
+        this.state.folders,
+        this.state.profiles,
+        reconciledProfiles,
+      )
+      const scopedOperations = result.operations
+      const pendingCreateId =
+        this.state.pendingCreateId &&
+        scopedOperations.some(
+          (operation) =>
+            operation.id === this.state.pendingCreateId &&
+            ['committed', 'cancelled', 'failed'].includes(operation.phase),
+        )
+          ? null
+          : this.state.pendingCreateId
+      this.publish({
+        profiles: reconciledProfiles,
+        folders: nextFolders,
+        operations: scopedOperations,
+        probe: result.probe,
         loading: false,
         error: null,
         pendingCreateId,
@@ -217,7 +431,11 @@ export class NativeWorkspace {
     )
     if (!connection) return '请先选择 Workspace'
     if (!connection.enabled) return `请在实验室启用 ${connection.name}`
-    if (!['shardbrowser', 'cloakbrowser', 'bitbrowser'].includes(connection.providerId))
+    if (
+      !['shardbrowser', 'cloakbrowser', 'bitbrowser', 'adspower', 'aliasmode'].includes(
+        connection.providerId,
+      )
+    )
       return '此接入尚未接入当前工作台'
     if (this.state.loading) return '正在检查浏览器接入'
     if (!this.state.probe?.connected)
@@ -237,12 +455,81 @@ export class NativeWorkspace {
       )
     )
       return '上次创建结果待核对，请先核对操作'
-    if (connection.providerId === 'shardbrowser' && !this.state.kernels?.installed.length)
-      return '请先在实验室下载 ShardBrowser 内核'
     return null
   }
 
-  async create(input: CreateBrowserWindowInput) {
+  attachBlockReason() {
+    const connection = this.state.connections.find(
+      (row) => row.id === this.state.connectionId,
+    )
+    if (!connection) return '请先选择 Workspace'
+    if (!connection.enabled) return `请在设置中启用 ${connection.name}`
+    if (!connection.capabilities.attach) return '此接入不支持导入已有 Profile'
+    if (this.state.loading) return '正在检查浏览器接入'
+    if (!this.state.probe?.connected)
+      return (
+        this.state.probe?.message ??
+        (connection.providerId === 'bitbrowser'
+          ? '请先启动比特浏览器'
+          : '请检查浏览器接入状态')
+      )
+    if (!connection.scopeConfirmed) return '请先在设置中确认此浏览器接入的作用域'
+    if (!this.state.probe.scopeId || this.state.probe.scopeId !== connection.scopeId)
+      return '浏览器接入作用域已变化，请先在设置中重新确认'
+    if (!this.state.probe.capabilities.attach) return '此接入不支持导入已有 Profile'
+    if (this.state.pendingCreateId) return '上次创建结果待核对，请先核对操作'
+    if (
+      this.state.operations.some(
+        (operation) =>
+          operation.kind === 'create' &&
+          !['committed', 'cancelled', 'failed'].includes(operation.phase),
+      )
+    )
+      return '上次创建结果待核对，请先核对操作'
+    return null
+  }
+
+  async discover(connectionId = this.state.connectionId): Promise<RemoteProfile[]> {
+    if (!connectionId) throw new Error('请先选择 Workspace')
+    const connection = this.state.connections.find((row) => row.id === connectionId)
+    if (!connection?.capabilities.attach) throw new Error('此接入不支持导入已有 Profile')
+    return (await this.api.call('browser_profile_discover', {
+      connectionId,
+    })) as RemoteProfile[]
+  }
+
+  async attach(
+    profileIds: string[],
+    connectionId = this.state.connectionId,
+  ): Promise<RaccoonWindow[]> {
+    const unique = [
+      ...new Set(profileIds.map((id) => id.trim()).filter((id) => id.length > 0)),
+    ]
+    if (unique.length === 0) throw new Error('请至少选择一个 Profile')
+    if (!connectionId || connectionId !== this.state.connectionId)
+      throw new Error('Workspace 已切换，请重新打开接入弹窗')
+    const blocked = this.attachBlockReason()
+    if (blocked) throw new Error(blocked)
+    const generation = this.generation
+    this.reads++
+    const attached = (await this.api.call('browser_window_attach', {
+      connectionId,
+      profileIds: unique,
+    })) as RaccoonWindow[]
+    if (generation === this.generation) {
+      const attachedIds = new Set(attached.map((row) => row.id))
+      this.publish({
+        profiles: [
+          ...this.state.profiles.filter((row) => !attachedIds.has(row.id)),
+          ...attached,
+        ],
+      })
+      await this.refresh().catch(() => {})
+    }
+    return attached
+  }
+
+  async create(input: RaccoonCreateWindowInput) {
     const blocked = this.createBlockReason()
     if (blocked) throw new Error(blocked)
     if (input.connectionId !== this.state.connectionId)
@@ -253,7 +540,7 @@ export class NativeWorkspace {
     try {
       const profile = (await this.api.call('browser_window_create', {
         input,
-      })) as BrowserWindow
+      })) as RaccoonWindow
       if (generation === this.generation) {
         this.publish({
           pendingCreateId: null,
@@ -323,13 +610,21 @@ export class NativeWorkspace {
     }
   }
 
-  async start(id: string) {
+  async start(id: string, password?: string, confirmDirect = false) {
     if (this.profile(id).state !== 'stopped') throw new Error('请先核对 Profile 状态')
-    await this.mutation(id, 'browser_window_start', { id })
+    await this.mutation(id, 'browser_window_start', {
+      id,
+      confirmDirect,
+      ...(password === undefined ? {} : { password }),
+    })
   }
-  async stop(id: string) {
+  async stop(id: string, password?: string) {
     if (this.profile(id).state !== 'running') throw new Error('请先核对 Profile 状态')
-    await this.mutation(id, 'browser_window_stop', { id })
+    await this.mutation(
+      id,
+      'browser_window_stop',
+      password === undefined ? { id } : { id, password },
+    )
   }
   async cleanupCloakSession(id: string) {
     const profile = this.profile(id)
@@ -344,13 +639,17 @@ export class NativeWorkspace {
     if (this.profile(id).state !== 'stopped') throw new Error('请先确认 Profile 已停止')
     await this.mutation(id, 'browser_window_delete', { id, deleteEnvironment: true })
   }
-  async update(input: UpdateBrowserWindowInput) {
-    if (this.profile(input.id).state !== 'stopped')
+  async update(input: RaccoonUpdateWindowInput) {
+    const current = this.profile(input.id)
+    const canEditRunning =
+      current.providerId === 'shardbrowser' && current.state === 'running'
+    if (current.state !== 'stopped' && !canEditRunning)
       throw new Error('请先确认 Profile 已停止')
     await this.mutation(input.id, 'browser_window_update', { input })
   }
   async move(ids: string[], groupId: string | null) {
     for (const id of ids) this.profile(id)
+    this.reads++
     await this.api.call('browser_window_move_group', {
       input: { connectionId: this.state.connectionId, ids, groupId },
     })
@@ -392,6 +691,7 @@ export class NativeWorkspace {
     return folder
   }
   async deleteFolder(id: string) {
+    this.reads++
     await this.api.call('browser_folder_delete', {
       connectionId: this.state.connectionId,
       id,
@@ -399,6 +699,7 @@ export class NativeWorkspace {
     await this.refresh()
   }
   async reconcile(operationId: string) {
+    this.reads++
     await this.api.call('browser_operation_reconcile', { operationId })
     const operation = (await this.api.call('browser_operation_get', {
       operationId,
@@ -412,6 +713,7 @@ export class NativeWorkspace {
     await this.refresh()
   }
   async endOperation(id: string) {
+    this.reads++
     await this.api.call('browser_operation_resolve', {
       input: { action: 'abandon', id, confirmed: true },
     })
@@ -426,6 +728,6 @@ export class NativeWorkspace {
         : ((await this.api.call('browser_managed_shardbrowser_set', {
             enabled,
           })) as BrowserConnection)
-    await this.initialize(enabled ? connection.id : null)
+    await this.reloadConnections(enabled ? connection.id : null)
   }
 }

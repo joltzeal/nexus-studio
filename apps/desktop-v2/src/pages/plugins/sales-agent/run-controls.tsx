@@ -141,7 +141,7 @@ export function RunControls({
               isLoading={busy === action}
               aria-label={
                 job
-                  ? `${LABELS[action]}${reason(action) ? ` · ${reason(action)}` : ''}`
+                  ? `${LABELS[action]}${reason(action) ? ` — ${reason(action)}` : ''}`
                   : undefined
               }
               variant={action === 'cancel' ? 'destructive' : 'outline'}

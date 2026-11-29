@@ -14,6 +14,7 @@ import { FolderField } from './FolderField'
 import { ColorRow, NotesRow } from './fields'
 import { TagsField } from './TagsField'
 import { teamRefusal } from '../../../entities/space'
+import { useT } from '../../../shared/i18n'
 
 export function BitBasicsTab({
   draft,
@@ -22,6 +23,7 @@ export function BitBasicsTab({
   draft: ProfileFormDraft
   nameRef: RefObject<HTMLInputElement | null>
 }) {
+  const t = useT()
   const tried = useProfileForm((s) => s.tried)
   const keep = useProfileForm((s) => s.saved?.folder)
   const [blurred, setBlurred] = useState(false)
@@ -31,7 +33,7 @@ export function BitBasicsTab({
     <div className="flex flex-col gap-4">
       <Input
         ref={nameRef}
-        label="名称"
+        label={t('profileForm.name')}
         inputSize="xsmall"
         wrapperClassName="gap-[6px]"
         required
@@ -64,17 +66,17 @@ export function BitBasicsTab({
       </PropertySheet>
       <div className="grid grid-cols-2 gap-[12px]">
         <Input
-          label="内核版本"
+          label={t('raccoon.profileDetails.engineVersion')}
           inputSize="xsmall"
           wrapperClassName="gap-[6px]"
-          placeholder="例如 130"
+          placeholder={t('raccoon.bitForm.kernelMajorHint')}
           aria-invalid={!!problems.bit?.kernel || undefined}
           value={bit.kernel}
           error={tried ? problems.bit?.kernel : undefined}
           onChange={(event) => patchBit({ kernel: event.target.value })}
         />
         <Input
-          label="起始地址"
+          label={t('raccoon.form.startUrl')}
           inputSize="xsmall"
           wrapperClassName="gap-[6px]"
           inputMode="url"

@@ -37,6 +37,7 @@ function listen() {
 /** Reads the ones not read yet; resolves when they are in (a failed read is
  *  tried again on the next call). The answers land in one write. */
 export async function readLocales(ids: string[]): Promise<void> {
+  if (isNativeRaccoon()) return;
   listen();
   // A protected one opens only with its password: never read here.
   const locked = new Set(useProfile.getState().profiles.filter((p) => p.protected).map((p) => p.id));

@@ -2,19 +2,24 @@
 //! spoofing flags the desktop launcher uses, plus pre-launch auto-resolve,
 //! screen strategy, and UDP probe.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::auto_resolve::{has_auto_fields, resolve_auto_fields};
+use crate::auto_resolve::{has_auto_fields, resolve_auto_fields_with};
 use crate::geo::{geo_check_via, GeoInfo};
 use crate::profile::{ensure_profile_stopped, user_data_dir, Profile, ProfileLock};
-use crate::proxy::{parse_proxy, probe_udp, proxy_to_arg, ParsedProxy, ProxyScheme};
+use crate::proxy::{
+    host_can_send_stun_udp_with_stun, parse_proxy, probe_udp_detailed_with_stun, proxy_to_arg,
+    ParsedProxy, ProxyScheme, UdpProbeOutcome,
+};
 use crate::runtime::Runtime;
 use crate::screen::{apply_screen_strategy, default_screen_mode_for, ScreenStrategy};
+
+pub const RACCOON_START_PAGE: &str = "chrome://raccoon";
 
 /// Deterministic non-zero 32-bit FNV-1a of `<id>::<slot>`.
 fn noise_seed(id: &str, slot: &str) -> u32 {
@@ -75,6 +80,12 @@ pub struct LaunchOptions {
     pub proxy: Option<String>,
     /// HTTP(S) page opened as a positional argument after validated switches.
     pub start_url: Option<String>,
+    /// Ask for Raccoon's built-in start page when no explicit `start_url` is
+    /// set. The engine must declare the `raccoon` WebUI host in its package;
+    /// otherwise the engine's own default start page is left untouched.
+    pub prefer_raccoon_start_page: bool,
+    /// Absolute PNG handed to the patched engine for the window/Dock/taskbar icon.
+    pub profile_icon: Option<PathBuf>,
     pub cdp: bool,
     pub headless: bool,
     pub extra_args: Vec<String>,
@@ -83,8 +94,12 @@ pub struct LaunchOptions {
     pub webrtc_public_ip: Option<String>,
     /// Override the UDP-probe auto-decision for QUIC.
     pub quic: Option<bool>,
-    /// Defaults to `CapToHost` on macOS, `UseHost` on Win/Linux.
+    /// Defaults to `CapToHost` on macOS, `UseHost` on Win/Linux. A phone always keeps its own screen.
     pub screen_mode: Option<ScreenStrategy>,
+    /// Ask the engine to use the host monitor for the running window. This is
+    /// separate from `screen_mode`: the launcher never rewrites a saved
+    /// profile's screen claim just because this switch is present.
+    pub real_screen: bool,
     pub probe_timeout_ms: Option<u64>,
     /// Custom user-data-dir root. Defaults to `<profiles_root>/<id>/`.
     pub user_data_dir: Option<PathBuf>,
@@ -96,12 +111,25 @@ pub struct LaunchOptions {
     pub android_media: bool,
     /// No profile name in the address bar and the window title.
     pub hide_profile_name: bool,
+    /// Use the engine's virtual camera instead of the host camera.
+    pub camera: bool,
+    /// Keep Chromium's crash-restore bubble out of headed launches.
+    pub hide_crash_restore_bubble: bool,
+    /// Expose the engine's in-browser proxy change action and shortcut.
+    pub change_ip: bool,
+    pub change_ip_key: Option<String>,
+    /// Join this profile to the engine's input-sync group.
+    pub sync_group: Option<String>,
     /// Managed hosts fail closed when a proxy cannot resolve identity fields.
     pub require_proxy_geo: bool,
     /// Unpacked extension roots selected from the managed ShardBrowser library.
     pub extensions: Vec<PathBuf>,
     /// The managed extension library root used by patched ShardBrowser engines.
     pub extension_library: Option<PathBuf>,
+    /// Optional custom geo endpoint URL tried before the built-in providers (#157).
+    pub geo_custom_url: Option<String>,
+    /// Optional custom STUN server (`host` or `host:port`) tried first for SOCKS5 UDP (#157).
+    pub stun_server: Option<String>,
 }
 
 /// A running engine process + the decisions made at launch.
@@ -289,7 +317,7 @@ impl Browser {
 
     pub async fn launch(&self, profile: Profile, opts: LaunchOptions) -> Result<BrowserSession> {
         self.runtime.install(false).await?;
-        self.launch_inner(profile, opts, false).await
+        self.launch_inner(profile, opts, false, None).await
     }
 
     pub async fn launch_pinned(
@@ -297,33 +325,22 @@ impl Browser {
         profile: Profile,
         opts: LaunchOptions,
     ) -> Result<BrowserSession> {
-        if opts.randomize {
-            anyhow::bail!("a pinned identity cannot be randomized at launch");
-        }
-        for arg in &opts.extra_args {
-            let name = arg.split('=').next().unwrap_or(arg);
-            if !arg.starts_with("--")
-                || [
-                    "--user-data-dir",
-                    "--fingerprint-profile",
-                    "--proxy-server",
-                    "--proxy-bypass-list",
-                    "--no-proxy-server",
-                    "--proxy-pac-url",
-                    "--proxy-auto-detect",
-                    "--remote-debugging-port",
-                    "--remote-debugging-address",
-                    "--remote-debugging-pipe",
-                    "--load-extension",
-                    "--disable-extensions-except",
-                    "--shardx-extension-library",
-                ]
-                .contains(&name)
-            {
-                anyhow::bail!("pinned launch argument overrides managed identity or networking");
-            }
-        }
-        self.launch_inner(profile, opts, true).await
+        validate_pinned_options(&opts)?;
+        self.launch_inner(profile, opts, true, None).await
+    }
+
+    /// Launch a pinned identity and consult `cancelled` immediately before
+    /// spawning. Earlier networking and fingerprint preparation can therefore
+    /// be abandoned without leaving an engine process behind.
+    pub async fn launch_pinned_checked(
+        &self,
+        profile: Profile,
+        opts: LaunchOptions,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<BrowserSession> {
+        validate_pinned_options(&opts)?;
+        self.launch_inner(profile, opts, true, Some(cancelled))
+            .await
     }
 
     async fn launch_inner(
@@ -331,7 +348,9 @@ impl Browser {
         mut profile: Profile,
         opts: LaunchOptions,
         pinned: bool,
+        cancelled: Option<&(dyn Fn() -> bool + Sync)>,
     ) -> Result<BrowserSession> {
+        ensure_not_cancelled(cancelled)?;
         let root = opts
             .user_data_dir
             .clone()
@@ -339,6 +358,9 @@ impl Browser {
         let profile_lock = ProfileLock::acquire(&root, &profile.id)?;
         let udd = user_data_dir(&self.runtime, &profile.id, Some(&root))?;
         ensure_profile_stopped(&udd)?;
+        if let Err(error) = self.runtime.prewarm_widevine(&udd) {
+            eprintln!("[shardx] Widevine pre-warm skipped: {error:#}");
+        }
         let parsed: Option<ParsedProxy> = match &opts.proxy {
             Some(u) => Some(parse_proxy(u)?),
             None => None,
@@ -361,9 +383,15 @@ impl Browser {
             anyhow::bail!("pinned proxy launches require a successful proxy-only preflight");
         }
         // ---- pre-launch: auto-resolve, screen strategy, UDP probe ----
+        let geo_source = opts
+            .geo_custom_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
         let mut geo: Option<GeoInfo> = None;
         if opts.require_proxy_geo && parsed.is_some() {
-            let result = crate::geo::geo_check_via(parsed.as_ref(), "ipwho.is").await?;
+            let result = crate::geo::geo_check_via(parsed.as_ref(), geo_source).await?;
             if result.ip.parse::<std::net::IpAddr>().is_err() || result.timezone.is_empty() {
                 anyhow::bail!("proxy exit identity is unavailable");
             }
@@ -372,45 +400,72 @@ impl Browser {
             }
             geo = Some(result);
         } else if has_auto_fields(&profile.config) {
-            geo = resolve_auto_fields(&mut profile.config, parsed.as_ref()).await;
+            geo = resolve_auto_fields_with(
+                &mut profile.config,
+                parsed.as_ref(),
+                (!geo_source.is_empty()).then_some(geo_source),
+            )
+            .await;
         }
 
-        let mode = opts
-            .screen_mode
-            .unwrap_or_else(|| default_screen_mode_for(&profile.platform()));
+        // A phone keeps its own screen whatever the option says, as in the launcher (#131).
+        let mode = if profile.claims_mobile() {
+            ScreenStrategy::Profile
+        } else {
+            opts.screen_mode
+                .unwrap_or_else(|| default_screen_mode_for(&profile.platform()))
+        };
         apply_screen_strategy(&mut profile.config, mode);
 
-        let mut proxy_udp_ms: Option<u128> = None;
+        let custom_stun = opts
+            .stun_server
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mut udp_outcome: Option<UdpProbeOutcome> = None;
         if let Some(p) = &parsed {
             if p.scheme == ProxyScheme::Socks5
                 && !(opts.quic == Some(false) && opts.webrtc == Some(WebRtcMode::TcpOnly))
             {
-                let timeout = Duration::from_millis(opts.probe_timeout_ms.unwrap_or(6000));
-                proxy_udp_ms =
-                    tokio::time::timeout(timeout, probe_udp(p, timeout.as_millis() as u64))
-                        .await
-                        .ok()
-                        .and_then(|result| result.ok());
+                let timeout_ms = opts.probe_timeout_ms.unwrap_or(6000);
+                udp_outcome = Some(probe_udp_detailed_with_stun(p, timeout_ms, custom_stun).await);
             }
         }
-        let udp_ok = proxy_udp_ms.is_some();
-        let quic_enabled = opts.quic.unwrap_or(parsed.is_some() && udp_ok);
-        let mut webrtc_mode = opts.webrtc.unwrap_or(WebRtcMode::Auto);
-        if webrtc_mode == WebRtcMode::Auto && parsed.is_some() && !udp_ok {
-            webrtc_mode = WebRtcMode::TcpOnly;
-        }
+        let proxy_udp_ms = match udp_outcome {
+            Some(UdpProbeOutcome::Supported(ms)) => Some(ms),
+            _ => None,
+        };
+        let host_udp_ok = if udp_outcome == Some(UdpProbeOutcome::Unreachable) {
+            host_can_send_stun_udp_with_stun(1200, custom_stun).await
+        } else {
+            true
+        };
+        let (quic_enabled, webrtc_mode) = decide_udp_transport(
+            opts.quic,
+            opts.webrtc,
+            parsed.is_some(),
+            parsed
+                .as_ref()
+                .is_some_and(|p| p.scheme == ProxyScheme::Socks5),
+            udp_outcome,
+            host_udp_ok,
+        );
 
         if !pinned {
             freeze_identity(&mut profile, &self.runtime);
         }
         let fp_file = udd.join("fingerprint.json");
-        std::fs::write(&fp_file, serde_json::to_string(&profile.config)?)?;
+        let engine_config = engine_fingerprint_config(&profile.config);
+        std::fs::write(&fp_file, serde_json::to_string(&engine_config)?)?;
 
         let mut argv: Vec<String> = vec![
             format!("--fingerprint-profile={}", fp_file.display()),
             format!("--user-data-dir={}", udd.display()),
-            "--no-first-run".into(),
         ];
+        if let Some(argument) = profile_icon_arg(opts.profile_icon.as_deref()) {
+            argv.push(argument);
+        }
+        argv.push("--no-first-run".into());
         // Match the launcher's OSCrypt mode so explicit Cookie import/export
         // uses the same v10 key as the browser writing this Profile's database.
         #[cfg(target_os = "macos")]
@@ -429,11 +484,13 @@ impl Browser {
         if opts.hide_profile_name {
             argv.push("--shardx-hide-profile-name".into());
         }
-        if !opts.headless && !opts.cdp {
-            argv.push("--restore-last-session".into());
+        if opts.camera {
+            argv.push("--shardx-camera".into());
+        }
+        if !opts.headless && opts.hide_crash_restore_bubble {
             argv.push("--hide-crash-restore-bubble".into());
         }
-        if mode == ScreenStrategy::UseHost {
+        if opts.real_screen {
             argv.push("--shardx-real-screen".into());
         }
         if let Some(p) = &parsed {
@@ -467,7 +524,12 @@ impl Browser {
                     .or_else(|| geo.as_ref().map(|g| g.ip.clone()).filter(|s| !s.is_empty()));
                 if ip.is_none() {
                     if let Some(p) = &parsed {
-                        if let Ok(g) = geo_check_via(Some(p), "ip-api.com").await {
+                        let source = if geo_source.is_empty() {
+                            "ip-api.com"
+                        } else {
+                            geo_source
+                        };
+                        if let Ok(g) = geo_check_via(Some(p), source).await {
                             if !g.ip.is_empty() {
                                 ip = Some(g.ip);
                             }
@@ -479,6 +541,25 @@ impl Browser {
                 }
             }
             WebRtcMode::Auto => {}
+        }
+        if let Some(group) = opts
+            .sync_group
+            .as_deref()
+            .map(str::trim)
+            .filter(|group| !group.is_empty())
+        {
+            argv.push(format!("--shardx-sync-group={group}"));
+        }
+        if opts.change_ip {
+            argv.push("--shardx-change-ip".into());
+            if let Some(key) = opts
+                .change_ip_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+            {
+                argv.push(format!("--shardx-change-ip-key={key}"));
+            }
         }
         if opts.cdp {
             let marker = udd.join("DevToolsActivePort");
@@ -496,6 +577,15 @@ impl Browser {
         }
         if opts.headless {
             argv.push("--headless=new".into());
+        }
+        let display = std::env::var("DISPLAY").ok();
+        if should_inject_x11_ozone(
+            cfg!(target_os = "linux"),
+            opts.headless,
+            display.as_deref(),
+            &opts.extra_args,
+        ) {
+            argv.push("--ozone-platform=x11".into());
         }
         let extension_paths = validate_extension_paths(&opts.extensions)?;
         let extension_library = validate_extension_library(opts.extension_library.as_deref())?;
@@ -518,10 +608,11 @@ impl Browser {
             }
         }
         argv.extend(opts.extra_args.iter().cloned());
-        if let Some(url) = &opts.start_url {
-            argv.push(url.clone());
+        if let Some(target) = start_argument(&opts, self.runtime.supports_webui_host("raccoon")) {
+            argv.push(target);
         }
 
+        ensure_not_cancelled(cancelled)?;
         let mut cmd = Command::new(self.runtime.binary_path());
         cmd.args(&argv)
             .stdin(Stdio::null())
@@ -555,6 +646,144 @@ impl Browser {
         }
         Ok(session)
     }
+}
+
+fn validate_pinned_options(opts: &LaunchOptions) -> Result<()> {
+    if opts.randomize {
+        anyhow::bail!("a pinned identity cannot be randomized at launch");
+    }
+    for arg in &opts.extra_args {
+        let name = arg.split('=').next().unwrap_or(arg).to_ascii_lowercase();
+        if !arg.starts_with("--")
+            || name.starts_with("--remote-debugging-")
+            || name.starts_with("--proxy-")
+            || name.starts_with("--fingerprint-")
+            || [
+                "--user-data-dir",
+                "--fingerprint-profile",
+                "--proxy-server",
+                "--proxy-bypass-list",
+                "--no-proxy-server",
+                "--proxy-pac-url",
+                "--proxy-auto-detect",
+                "--remote-debugging-port",
+                "--remote-debugging-address",
+                "--remote-debugging-pipe",
+                "--load-extension",
+                "--disable-extensions-except",
+                "--shardx-extension-library",
+                "--renderer-cmd-prefix",
+                "--gpu-launcher",
+                "--utility-cmd-prefix",
+                "--ppapi-plugin-launcher",
+                "--browser-subprocess-path",
+                "--nacl-loader-cmd-prefix",
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-gpu-sandbox",
+                "--no-zygote",
+                "--host-resolver-rules",
+                "--host-rules",
+                "--ignore-certificate-errors",
+                "--ignore-certificate-errors-spki-list",
+                "--allow-running-insecure-content",
+                "--disable-web-security",
+                "--disk-cache-dir",
+                "--media-cache-dir",
+                "--log-net-log",
+                "--net-log-capture-mode",
+                "--sslkeylogfile",
+                "--ssl-key-log-file",
+            ]
+            .contains(&name.as_str())
+        {
+            anyhow::bail!("pinned launch argument overrides managed identity or networking");
+        }
+    }
+    Ok(())
+}
+
+fn ensure_not_cancelled(cancelled: Option<&(dyn Fn() -> bool + Sync)>) -> Result<()> {
+    if cancelled.is_some_and(|cancelled| cancelled()) {
+        anyhow::bail!("launch cancelled");
+    }
+    Ok(())
+}
+
+/// The profile as the engine reads it: launcher-owned `_meta` stays behind, and
+/// `ui_language` is passed only for the opt-in "profile" choice. This mirrors
+/// the launcher's `engine_config`, so Raccoon IDs and bookkeeping never become
+/// part of the browser's fingerprint.
+fn engine_fingerprint_config(config: &serde_json::Value) -> serde_json::Value {
+    let mut value = config.clone();
+    if let Some(object) = value.as_object_mut() {
+        object.remove("_meta");
+        if object.get("ui_language").and_then(|value| value.as_str()) != Some("profile") {
+            object.remove("ui_language");
+        }
+    }
+    value
+}
+
+/// The engine only accepts an existing absolute PNG. Anything else is ignored
+/// rather than passed as a switch the browser would silently mishandle.
+fn profile_icon_arg(path: Option<&Path>) -> Option<String> {
+    path.filter(|path| {
+        path.is_absolute() && path.metadata().is_ok_and(|metadata| metadata.is_file())
+    })
+    .map(|path| format!("--shardx-profile-icon={}", path.display()))
+}
+
+fn decide_udp_transport(
+    quic_override: Option<bool>,
+    webrtc_override: Option<WebRtcMode>,
+    has_proxy: bool,
+    is_socks5: bool,
+    outcome: Option<UdpProbeOutcome>,
+    host_udp_ok: bool,
+) -> (bool, WebRtcMode) {
+    let udp_usable = if !has_proxy || !is_socks5 {
+        false
+    } else {
+        match outcome {
+            Some(UdpProbeOutcome::Supported(_)) => true,
+            Some(UdpProbeOutcome::RefusedByProxy) | None => false,
+            Some(UdpProbeOutcome::Unreachable) => !host_udp_ok,
+        }
+    };
+    let quic_enabled = quic_override.unwrap_or(has_proxy && udp_usable);
+    let mut webrtc_mode = webrtc_override.unwrap_or(WebRtcMode::Auto);
+    if webrtc_mode == WebRtcMode::Auto && has_proxy && !udp_usable {
+        webrtc_mode = WebRtcMode::TcpOnly;
+    }
+    (quic_enabled, webrtc_mode)
+}
+
+fn should_inject_x11_ozone(
+    is_linux: bool,
+    headless: bool,
+    display: Option<&str>,
+    extra_args: &[String],
+) -> bool {
+    is_linux
+        && !headless
+        && display.is_some_and(|d| !d.trim().is_empty())
+        && !extra_args.iter().any(|arg| {
+            let trimmed = arg.trim();
+            let name = trimmed
+                .split('=')
+                .next()
+                .unwrap_or(trimmed)
+                .to_ascii_lowercase();
+            name == "--ozone-platform" || name == "--ozone-platform-hint"
+        })
+}
+
+fn start_argument(opts: &LaunchOptions, raccoon_webui: bool) -> Option<String> {
+    if let Some(url) = &opts.start_url {
+        return Some(url.clone());
+    }
+    (opts.prefer_raccoon_start_page && raccoon_webui).then(|| RACCOON_START_PAGE.to_string())
 }
 
 fn validate_extension_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -596,17 +825,14 @@ fn validate_extension_library(path: Option<&std::path::Path>) -> Result<Option<P
 
 pub(crate) fn freeze_identity(profile: &mut Profile, runtime: &Runtime) {
     let (grease_brand, grease_version) = runtime.grease();
-    let android = profile
-        .claims_mobile()
-        .then(|| runtime.android_chromium_version())
-        .flatten();
+    let claimed = runtime.claimed_chromium_version(&profile.platform(), profile.claims_mobile());
     crate::profile::apply_engine_version(
         &mut profile.config,
         &runtime.chromium_version(),
         grease_brand.as_deref(),
         grease_version.as_deref(),
         runtime.tls().as_ref(),
-        android.as_deref(),
+        claimed.as_deref(),
     );
     crate::profile::adopt_library_fields(&mut profile.config, &runtime.fingerprints_dir());
     crate::profile::apply_apple_webgpu_features(&mut profile.config);
@@ -781,5 +1007,201 @@ mod pinned_options_tests {
             .await
             .is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod launch_config_tests {
+    use super::*;
+
+    #[test]
+    fn launcher_metadata_and_default_ui_language_do_not_reach_the_engine() {
+        let config = serde_json::json!({
+            "name": "Dawn Badger",
+            "navigator": {},
+            "ui_language": "auto",
+            "_meta": {"id": "raccoon-id", "color": "#336699"}
+        });
+        let engine = engine_fingerprint_config(&config);
+        assert_eq!(engine["name"], "Dawn Badger");
+        assert!(engine.get("_meta").is_none());
+        assert!(engine.get("ui_language").is_none());
+
+        let opt_in = serde_json::json!({
+            "navigator": {},
+            "ui_language": "profile",
+            "_meta": {"id": "raccoon-id"}
+        });
+        let engine = engine_fingerprint_config(&opt_in);
+        assert_eq!(engine["ui_language"], "profile");
+        assert!(engine.get("_meta").is_none());
+    }
+
+    #[test]
+    fn only_an_existing_absolute_png_becomes_the_icon_switch() {
+        let root =
+            std::env::temp_dir().join(format!("shardx-icon-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir_all(&root).unwrap();
+        let icon = root.join("profile.png");
+        std::fs::write(&icon, b"png").unwrap();
+
+        assert_eq!(
+            profile_icon_arg(Some(&icon)),
+            Some(format!("--shardx-profile-icon={}", icon.display()))
+        );
+        assert!(profile_icon_arg(Some(Path::new("relative.png"))).is_none());
+        assert!(profile_icon_arg(Some(&root.join("missing.png"))).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn raccoon_start_page_needs_engine_support_and_yields_to_an_explicit_url() {
+        let mut opts = LaunchOptions::default();
+        assert!(start_argument(&opts, true).is_none());
+
+        opts.prefer_raccoon_start_page = true;
+        assert!(start_argument(&opts, false).is_none());
+        assert_eq!(
+            start_argument(&opts, true).as_deref(),
+            Some(RACCOON_START_PAGE)
+        );
+
+        opts.start_url = Some("https://example.com/".into());
+        assert_eq!(
+            start_argument(&opts, true).as_deref(),
+            Some("https://example.com/")
+        );
+    }
+
+    #[test]
+    fn udp_transport_decision_distinguishes_proxy_refusal_from_host_udp_block() {
+        // Direct connection (no proxy): QUIC flag not auto-enabled, WebRTC stays Auto.
+        assert_eq!(
+            decide_udp_transport(None, None, false, false, None, true),
+            (false, WebRtcMode::Auto)
+        );
+
+        // HTTP/HTTPS proxy: raw UDP unavailable -> QUIC disabled, WebRTC downgraded to TcpOnly.
+        assert_eq!(
+            decide_udp_transport(None, None, true, false, None, true),
+            (false, WebRtcMode::TcpOnly)
+        );
+
+        // SOCKS5 with verified UDP relay -> QUIC enabled, WebRTC stays Auto.
+        assert_eq!(
+            decide_udp_transport(
+                None,
+                None,
+                true,
+                true,
+                Some(UdpProbeOutcome::Supported(38)),
+                true,
+            ),
+            (true, WebRtcMode::Auto)
+        );
+
+        // SOCKS5 explicitly refused UDP_ASSOCIATE -> disable QUIC + downgrade WebRTC to TcpOnly,
+        // regardless of whether host direct UDP works.
+        for host_ok in [true, false] {
+            assert_eq!(
+                decide_udp_transport(
+                    None,
+                    None,
+                    true,
+                    true,
+                    Some(UdpProbeOutcome::RefusedByProxy),
+                    host_ok,
+                ),
+                (false, WebRtcMode::TcpOnly)
+            );
+        }
+
+        // SOCKS5 UDP_ASSOCIATE succeeded, STUN timed out, and host CAN reach STUN over UDP ->
+        // the proxy relay itself failed to forward UDP, so disable QUIC + TcpOnly.
+        assert_eq!(
+            decide_udp_transport(
+                None,
+                None,
+                true,
+                true,
+                Some(UdpProbeOutcome::Unreachable),
+                true,
+            ),
+            (false, WebRtcMode::TcpOnly)
+        );
+
+        // SOCKS5 UDP_ASSOCIATE succeeded, STUN timed out, and host itself CANNOT reach STUN ->
+        // preserve QUIC + Auto instead of falsely blaming the SOCKS5 proxy.
+        assert_eq!(
+            decide_udp_transport(
+                None,
+                None,
+                true,
+                true,
+                Some(UdpProbeOutcome::Unreachable),
+                false,
+            ),
+            (true, WebRtcMode::Auto)
+        );
+
+        // Probe skipped (explicit quic=false + TcpOnly) and explicit caller overrides win.
+        assert_eq!(
+            decide_udp_transport(
+                Some(false),
+                Some(WebRtcMode::TcpOnly),
+                true,
+                true,
+                None,
+                true,
+            ),
+            (false, WebRtcMode::TcpOnly)
+        );
+        assert_eq!(
+            decide_udp_transport(Some(true), Some(WebRtcMode::Block), true, false, None, true,),
+            (true, WebRtcMode::Block)
+        );
+        assert_eq!(
+            decide_udp_transport(
+                Some(false),
+                None,
+                true,
+                true,
+                Some(UdpProbeOutcome::Supported(15)),
+                true,
+            ),
+            (false, WebRtcMode::Auto)
+        );
+    }
+
+    #[test]
+    fn linux_headed_display_injects_x11_ozone_unless_overridden() {
+        assert!(should_inject_x11_ozone(true, false, Some(":0"), &[]));
+        assert!(should_inject_x11_ozone(
+            true,
+            false,
+            Some(":1.0"),
+            &["--mute-audio".into(), "--lang=en-US".into()]
+        ));
+
+        // Non-Linux or headless or missing/blank DISPLAY must not inject X11 Ozone.
+        assert!(!should_inject_x11_ozone(false, false, Some(":0"), &[]));
+        assert!(!should_inject_x11_ozone(true, true, Some(":0"), &[]));
+        assert!(!should_inject_x11_ozone(true, false, None, &[]));
+        assert!(!should_inject_x11_ozone(true, false, Some(""), &[]));
+        assert!(!should_inject_x11_ozone(true, false, Some("   "), &[]));
+
+        // Explicit Ozone platform or hint flags in extra_args suppress injection.
+        for flag in [
+            "--ozone-platform=wayland",
+            "--ozone-platform",
+            "--OZONE-PLATFORM=x11",
+            "--ozone-platform-hint=auto",
+            "--ozone-platform-hint",
+        ] {
+            assert!(
+                !should_inject_x11_ozone(true, false, Some(":0"), &[flag.into()]),
+                "flag {flag} should suppress default --ozone-platform=x11"
+            );
+        }
     }
 }

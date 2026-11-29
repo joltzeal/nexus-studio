@@ -59,6 +59,17 @@ export class AutomationWorkspaceChanged extends Error {
   constructor() { super("Workspace 已切换，自动化结果属于之前的连接"); }
 }
 
+function isDefinitiveRunRejection(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("code" in error)) return false;
+  const code = String((error as { code?: unknown }).code ?? "");
+  if (!code) return false;
+  return ![
+    "operation_uncertain",
+    "timeout",
+    "provider_unreachable",
+  ].includes(code) && !/uncertain|timeout/i.test(code);
+}
+
 export class NativeAutomationClient {
   private connectionId: string | null = null;
   private generation = 0;
@@ -104,6 +115,11 @@ export class NativeAutomationClient {
       if (run) run.confirmed = true;
       if (generation !== this.generation) throw new AutomationWorkspaceChanged();
       return parsed;
+    } catch (error) {
+      if (run && !(error instanceof AutomationWorkspaceChanged) && isDefinitiveRunRejection(error)) {
+        run.confirmed = true;
+      }
+      throw error;
     } finally {
       if (run) run.active--;
       if (runKey && run?.confirmed && run.active === 0) this.pendingRuns.delete(runKey);

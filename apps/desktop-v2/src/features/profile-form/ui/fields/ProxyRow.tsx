@@ -117,7 +117,9 @@ export function ProxyRow({
             },
           ]
         : []),
-      ...(keep ? [{ value: keep.id, label: keep.label, hint: '当前' }] : []),
+      ...(keep
+        ? [{ value: keep.id, label: keep.label, hint: t('raccoon.proxyPool.currentHint') }]
+        : []),
       ...proxies.map((p) => {
         const n = p.id === value ? 0 : (usedBy.get(p.id) ?? 0)
         const label = proxyLabel(p)
@@ -202,7 +204,7 @@ export function ProxyRow({
                 <ProtocolPill kind={proxy.kind} />
               </>
             ) : (
-              <span className="truncate">选择代理</span>
+              <span className="truncate">{t('raccoon.batchDialog.chooseProxy')}</span>
             )}
           </PropertyButton>
           {/* The list, with the way to add a proxy under it: the one picker

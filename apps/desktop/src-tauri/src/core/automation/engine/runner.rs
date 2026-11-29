@@ -188,7 +188,11 @@ pub async fn retire_recovered(state: RunState) -> Result<bool> {
         .lock()
         .map_err(|_| anyhow!("run state lock poisoned"))? = state;
     run.persistence_failed.store(false, Ordering::Release);
-    retire_terminal(&run)
+    let retired = retire_terminal(&run)?;
+    if retired {
+        wasm::remove_snapshot(&run.modules.root);
+    }
+    Ok(retired)
 }
 
 impl Run {
@@ -3363,8 +3367,12 @@ pub async fn start(
         run.log("finished");
         if let Err(error) = run.persist().await {
             run.log(format!("final state needs persistence: {error}"));
-        } else if let Err(error) = retire_terminal(&run) {
-            run.log(format!("terminal registry retirement failed: {error}"));
+        } else {
+            match retire_terminal(&run) {
+                Ok(true) => wasm::remove_snapshot(&run.modules.root),
+                Ok(false) => {}
+                Err(error) => run.log(format!("terminal registry retirement failed: {error}")),
+            }
         }
     });
     Ok(initial)

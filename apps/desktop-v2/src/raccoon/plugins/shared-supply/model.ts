@@ -64,7 +64,7 @@ export function supplyMerchantTitle(merchant: SupplyMerchant): string {
 export function supplyMerchantLocation(merchant: SupplyMerchant): string {
   return [merchant.floor, merchant.houseNumber]
     .filter((part) => part.trim() !== '')
-    .join(' · ')
+    .join(' / ')
 }
 
 export function supplyPublishedText(product: SupplyProduct): string {

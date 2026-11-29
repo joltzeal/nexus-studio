@@ -15,7 +15,7 @@ import { useT } from "../../../shared/i18n";
 import { SpreadProxyList } from "../../manage-profiles/ui/SpreadProxyList";
 import { isNativeRaccoon } from "../../../raccoon/runtime";
 import { useProxy } from "../../../entities/proxy/lib/useProxy";
-import { poolProxyEndpoint } from "../../../raccoon/profile-proxy";
+import { isPoolProxyChoice } from "../../../raccoon/profile-proxy";
 import { useProxyPoolAvailable, useWorkspaceProxyPool } from "../../manage-profiles/ui/ProxyChoiceList";
 
 type T = ReturnType<typeof useT>;
@@ -53,7 +53,7 @@ export function AssignDialog({ open, from, onClose }: {
   const usedBy = useMemo(() => {
     const m: Record<string, string[]> = {};
     for (const p of isNativeRaccoon() ? globalProfiles : profiles) if (p.proxy_id) (m[p.proxy_id] ??= []).push(p.id);
-    if (isNativeRaccoon()) for (const p of profiles) if (p.proxy_id && poolProxyEndpoint(p.proxy_id) !== null) (m[p.proxy_id] ??= []).push(p.id);
+    if (isNativeRaccoon()) for (const p of profiles) if (p.proxy_id && isPoolProxyChoice(p.proxy_id)) (m[p.proxy_id] ??= []).push(p.id);
     return m;
   }, [profiles, globalProfiles]);
   // The profiles the Proxies side can choose from: a Folder, and those
@@ -72,8 +72,8 @@ export function AssignDialog({ open, from, onClose }: {
   // opened from there, else the order of the proxy list.
   const proxyIds: (string | null)[] = from.kind === "proxies"
     ? from.proxyIds
-    : [...proxies.filter((p) => poolProxyEndpoint(p.id) === null && picked.has(p.id)).map((p) => p.id),
-      ...[...picked].filter((choice) => poolProxyEndpoint(choice) !== null)];
+    : [...proxies.filter((p) => !isPoolProxyChoice(p.id) && picked.has(p.id)).map((p) => p.id),
+      ...[...picked].filter((choice) => isPoolProxyChoice(choice))];
   const plan = planAssignment(targetIds, proxyIds, { allowSharing, usedBy });
   // Profiles whose own proxy the plan takes away (for another one, or for No
   // proxy): the preview names them. A deleted proxy counts as none.
@@ -83,7 +83,7 @@ export function AssignDialog({ open, from, onClose }: {
     return !!p?.proxy_id && p.proxy_id !== proxyId && !proxyMissing(p, proxies);
   }).length;
   const libraryProxies = useProxy((state) => state.proxies);
-  const poolUnavailable = [...picked].some((id) => poolProxyEndpoint(id) !== null) && !(allowPool && poolAvailable);
+  const poolUnavailable = [...picked].some((id) => isPoolProxyChoice(id)) && !(allowPool && poolAvailable);
   const noProxies = from.kind === "profiles" && picked.size === 0 && (isNativeRaccoon() ? libraryProxies : proxies).length === 0 && !(allowPool && poolAvailable);
   const noCreate = !!teamRefusal("create");
 
@@ -146,9 +146,9 @@ export function AssignDialog({ open, from, onClose }: {
             <Checkbox label={t("assign.allowSharing")} checked={allowSharing} onChange={(e) => setAllowSharing(e.target.checked)} />
             {poolUnavailable && (
               <div className="flex items-center justify-between gap-2">
-                <p role="status" className="m-0 text-secondary text-warning-text">已选的代理池端点暂不可用</p>
-                <Button size="3xsmall" mode="ghost" variant="neutral" onClick={() => setPicked((values) => new Set([...values].filter((id) => poolProxyEndpoint(id) === null)))}>
-                  移除代理池选择
+                <p role="status" className="m-0 text-secondary text-warning-text">{t("raccoon.proxyPool.selectedUnavailable")}</p>
+                <Button size="3xsmall" mode="ghost" variant="neutral" onClick={() => setPicked((values) => new Set([...values].filter((id) => !isPoolProxyChoice(id))))}>
+                  {t("raccoon.proxyPool.clearSelection")}
                 </Button>
               </div>
             )}

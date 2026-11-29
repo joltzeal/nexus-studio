@@ -352,6 +352,22 @@ impl BookmarkStore {
     }
 }
 
+pub(crate) fn list_at(path: &Path, connection_id: &str) -> BrowserResult<Vec<Bookmark>> {
+    BookmarkStore::new(path.to_path_buf())?.list(connection_id)
+}
+
+pub(crate) fn save_at(
+    path: &Path,
+    connection_id: &str,
+    bookmark: Bookmark,
+) -> BrowserResult<Bookmark> {
+    BookmarkStore::new(path.to_path_buf())?.save(connection_id, bookmark)
+}
+
+pub(crate) fn delete_at(path: &Path, connection_id: &str, id: &str) -> BrowserResult<()> {
+    BookmarkStore::new(path.to_path_buf())?.delete(connection_id, id)
+}
+
 fn resolve_folder(
     db: &Connection,
     connection_id: &str,

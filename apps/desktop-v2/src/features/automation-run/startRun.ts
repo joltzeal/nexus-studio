@@ -89,5 +89,5 @@ export async function startProjectRun(project: Project): Promise<void> {
   if (!scope.current()) return;
   if (choice === "assign") { useProfileUi.getState().openAssign(targets.filter((p) => !p.proxy_id).map((p) => p.id)); return; }
   if (choice !== "start") return;
-  await automationRun(project.id).catch((e) => { if (scope.current()) toast.fail({ title: t("projectEditor.runFailed", { name: project.name }), detail: e }); });
+  await automationRun(project.id, true).catch((e) => { if (scope.current()) toast.fail({ title: t("projectEditor.runFailed", { name: project.name }), detail: e }); });
 }

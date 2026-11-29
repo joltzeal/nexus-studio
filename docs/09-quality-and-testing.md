@@ -1,5 +1,359 @@
 # 质量门禁与验证记录
 
+## 2026-11-29 全 Workspace 侧边栏拖拽归档、三选一删除撤销、表格行内重命名与通用交互对齐
+
+- **全部 5 类 Workspace（`BitBrowser` / `AdsPower` / `ShardBrowser` / `CloakBrowser` / `AliasMode`）通用交互补齐**：
+  - **侧边栏拖拽归档与全量交互对齐（`apps/desktop-v2/src/raccoon-preview/sidebar.tsx`、`widgets/Sidebar/prefs.ts`、`raccoon/Application.tsx`）**：为所有 Folder 项及 `All Profiles`（`__all__`）接入 `useDropTarget` + `readDragIds`（展开态与 56px 折叠 Rail 态均可单行或多选拖拽入夹、拖回「全部配置」移出文件夹，且不引入 `widgets/Sidebar/Sidebar.tsx` 死模块）；补齐按 `connectionId` 隔离持久化的 `useSidebarPrefs`（含 `plugins` / `pinned` / `folders` / `views` 折叠态、`foldersOpen` 与 `rail`）及 `< 1280px` 窄窗打开 Peek 自动收起侧边栏（`byPeek` / `overPeek`）；补齐 Folder 超 8 项折叠展开（`Show N more` / `Show fewer`）、Rail 默认文件夹色点（`defaultFolderColor`）、注册表驱动 Folder 右键/键盘菜单、`useAllViews` + `useViewCounts` 自定义视图计数徽章与右键菜单、`leaveList` 未保存视图筛选守卫、`All Profiles` 实时 `运行中/总数` 滚动计数徽章、扩展更新数徽章、支持外部点击/`Esc`/键盘导航的 Workspace 切换菜单及 `useRovingFocus` 方向键游走焦点。
+  - **移动文件夹提示、幂等检测与 `Mod+Z` 撤销（`raccoon/profile-adapter.ts`、`features/manage-profiles/ui/FolderCellMenu.tsx`）**：`setProfileFolder`、`moveMany` 与 `restoreFolders` 统一支持同目录幂等提示（`alreadyInFolder` / `notInAnyFolder`）与 `toast.undo`（一键恢复原所属文件夹及可见选中态），消除原生环境下 `FolderCellMenu` 重复 Toast。
+  - **非空 Folder 三选一删除确认 + 整包撤销（`raccoon/profile-adapter.ts`、`raccoon/trash-adapter.ts`）**：删除含配置的 Folder 时提供 `取消` / `仅删除文件夹（保留配置至全部配置）` / `将配置一并移入回收站` 三选一确认，选择连同移入回收站时支持一键撤销重建原颜色/图标 Folder 并将配置从回收站还原归位。
+  - **全 Workspace 表格行内原地重命名、批量启停进度与按能力控制单元格入口（`command-policy.ts`、`profile-actions.ts`、`ProfileRow.tsx`）**：放行未加密锁定的 Profile 执行 `profile.rename` 时直接进入表格 `<InlineText />` 行内改名（仅加密锁定环境跳转解锁弹窗，且同步 `ShardBrowser` 内部配置名称）；多选启停接入 `toast.progress` 进度与失败后一键 `Select failed`；批量分配代理补齐完成提示；克隆补齐 `createBlockReason` 门禁、多语言命名、`arrived` 入场动画与 `Show in list` 定位；`ProfileRow.tsx` 在全部 5 类 Workspace 保持 `Folder` / `Tags` 单元格常驻可编辑，并按各 Provider 更新能力及运行态精准门控 `Proxy` / `Notes` 行内编辑与运行态窗口聚焦。
+  - **公开包 Lint 与格式清理**：将 `packages/browser-runtime/src/{profile-runtime.ts,runtime-window.ts}` 控制字符正则改为显式字符码判断以通过全仓 `no-control-regex` 门禁，并对 `apps/desktop/src-tauri` 执行 `cargo fmt`。
+- **实际执行检查结果（低并发串行、无 `dist/` 状态）**：
+  - 全量静态门禁（`pnpm run lint`）：`eslint --max-warnings 0` **0 错误 0 警告**；`check-classes.mjs`（`305` 类，0 豁免）、`check-errors.mjs`、`check-allowlist.mjs`（0 豁免）、`check-i18n.mjs`（**`i18n OK — 4364 keys, all called, all translated`**）、`check-contrast.mjs`（`2,416` 组）全部通过。
+  - 无产物 TypeScript 检查：`@raccoon/desktop-v2`、`ui-kit/tsconfig.app.json`、根 `tsconfig.tests.json` 与 `@nexus/browser-runtime` **全部 0 错误**。
+  - 单测：`run-desktop-v2-node-tests.mjs` **354/354 通过**（含 `main.strip.test.ts` 生产图谱零死模块断言）；Vitest `desktop-v2-node` + `desktop-v2-jsdom` **69/69 文件（462/462 项）通过**（含 `acceptance-chain.vitest.ts` 新增跨 `BitBrowser` / `AdsPower` / `ShardBrowser` 拖拽移动、撤销、行内改名、克隆与侧边栏偏好隔离回归测试）。
+  - 格式与边界：`apps/desktop/src-tauri` 与 `packages/shardx-sdk` 的 `cargo fmt --check`、`pnpm run format:check`、`check-public-boundary.mjs` 与 `git diff --check` 全部通过。
+  - 未执行项：按仓库本地约束，未执行应用构建/打包、Cargo 编译/测试/Clippy、Windows 宿主验证与真实浏览器实机联调。
+
+## 2026-11-29 ShardBrowser 官方 v2.1.6 核心/反检测同步与三项工作台特性对齐
+
+- **P0-1 / P0-2 / P1 官方 `ProxyShard/ShardBrowser`（至 `v2.1.6`）核心与反检测修复同步**：
+  - **P0-1（`12b704364e` macOS Cookie `v11` 只读解密）**：`apps/desktop/src-tauri/src/core/shardbrowser_profiles.rs` 补齐 `v11_key()`（macOS `PBKDF2_HMAC_SHA1(b"mock_password", b"pepper", 1003)`、Linux 复用 `v10_key()`、Windows 返回 `None`），`decrypt` 与 `export_profile_cookies` 兼容解密 Core `158 b1` 写入的 `v11` Cookie，导入写出保持 `v10`。
+  - **P0-2（`b07f818f66` `shardx-sdk` 与前端反检测/移动端修复）**：`packages/shardx-sdk/src/{runtime.rs,profile.rs,randomize.rs,screen.rs,browser.rs,lib.rs}`（保留 Raccoon Widevine 扩展）与 `apps/desktop/src-tauri/src/core/shardbrowser_fingerprints.rs` 同步各桌面 OS 独立 `desktop_chromium_versions` / `claimed_chromium_version`、退役指纹 `"linux-unknown-amdcedardr" -> "linux-navi21"` 自动映射与过滤、桌面最低 4 核（`adopt_desktop_min_cores` / `x86_cores_for`）、MacBook/Air15 电池与屏幕参数校准、Linux GLX/Vulkan WebGL 与扩展同步、Android ANGLE WebGL 与 `ANDROID_MAJORS = 10..=17` `platform_version` 守卫及移动端屏幕策略保护；前端新增 `apps/desktop-v2/src/entities/profile/lib/phone.{ts,test.ts}` 并同步 `useProfile.tsx`、`useFingerprintPick.tsx`、`useProfileForm.ts` 与 `profile-actions.ts`。
+  - **P1（`35e26aab34` `client_rects` 反检测告警）**：`apps/desktop-v2/src/shared/ui/Pair.tsx` 支持 `note` / `warn` 告警行，`NoiseFields.tsx` 为 `client_rects` 噪声展示反检测风险提示。
+- **三项 ShardBrowser / 全局代理工作台特性对齐**：
+  - **全局代理 Peek `Change IP` 与 SOCKS5 UDP 徽章（`#162`）**：`proxy_library.rs` 新增 `browser_proxy_change_ip` 命令（扩展 `ChangeIpResult.city` 并在换 IP 探测后写回快照且保留原 SOCKS5 UDP 测速记录）并注册至 `lib.rs`；`@nexus/contracts` 新增 `BrowserProxyChangeIpResultSchema`；前端接入 `entities/proxy/lib/rotation.ts`、`EditProxyDialog.tsx` 换 IP 链接格式校验及 `ProxyPeek.tsx` `<ChangeIp />` 按钮与原生 SOCKS5 UDP 状态徽章。
+  - **Profile“另存为模板”（`#145`）**：新增 `apps/desktop-v2/src/raccoon/SaveTemplateDialog.tsx` 并挂载于 `Application.tsx`，打通行菜单、Peek 菜单、命令面板（`profile.saveAsTemplate`，仅 `ShardBrowser` Workspace 显示，放行 `stopped | running` 非加密 Profile）及 `ProfileFormDialog.tsx` 顶栏入口，支持指纹来源二选一（基于指定指纹库 ID 或按操作系统随机抽取）与重名拦截；`profile-form-adapter.ts` 支持 `sourceOs` 默认模板与切换模板时的指纹重抽及硬件/平台版本富化；`ProfileTemplates.tsx` 支持行内重命名与双向默认开关。
+  - **自定义代理探测端点（`#157`）**：`packages/shardx-sdk`、`workbench_settings.rs`、`proxy_library.rs`、`providers/shardbrowser.rs` 与前端 `Settings.tsx` / `SettingsSections.tsx`（`NativeProxyProbes`）/ `probe-endpoints.ts` 接入 `geoCustomUrl`（自定义地理位置探测 URL，优先于内置备用源）与 `stunServer`（自定义 SOCKS5 UDP STUN 服务器）读写及双向格式门禁。
+- **实际执行检查结果（全程低并发串行、无 `dist/` 状态）**：
+  - 全量静态门禁（`pnpm run lint`）：`eslint --max-warnings 0` **0 错误 0 警告**；`check-classes.mjs`（`305` 类，0 豁免）、`check-errors.mjs`、`check-allowlist.mjs`（0 豁免）、`check-i18n.mjs`（**`i18n OK — 4366 keys, all called, all translated`**）、`check-contrast.mjs`（`2,416` 组）全部通过。
+  - 无产物 TypeScript 检查：`@raccoon/desktop-v2`、`ui-kit/tsconfig.app.json`、根 `tsconfig.tests.json` 与 `@nexus/contracts` **全部 0 错误**。
+  - 单测：`run-desktop-v2-node-tests.mjs` **354/354 通过**（含新增 `phone.test.ts` 与探测端点/换 IP Schema 校验）；Vitest `desktop-v2-node` + `desktop-v2-jsdom` **69/69 文件（461/461 项）通过**（含 `acceptance-chain.vitest.ts` 新增 `profile.saveAsTemplate` 门禁与 `proxyChangeIp` 用例）；`test:scripts` **80/80 通过**。
+  - 格式与边界：`apps/desktop/src-tauri` 与 `packages/shardx-sdk` 的 `cargo fmt --check`、`check-public-boundary.mjs` 与 `git diff --check` 全部通过。
+  - 未执行项：按仓库本地约束，未执行应用构建/打包、Cargo 编译/测试/Clippy、Windows 宿主验证、签名及真实代理/内核实机联调。
+
+## 2026-11-29 ShardBrowser 运行态 Profile 编辑放行、密码保护环境重密封保护与官方仓库差异核查
+
+- **修复 `ShardBrowser` Workspace 浏览器启动后无法编辑 Profile 的全链路阻断**：
+  - 前端层：更新 `apps/desktop-v2/src/raccoon/command-policy.ts`、`controller.ts`、`profile-actions.ts`、`profile-form-adapter.ts`、`features/profile-form/model/useProfileForm.ts` 与 `pages/plugins/proxy-pool/AssignDialog.tsx`，对齐官方 `ProxyShard/ShardBrowser` 行为——在 `ShardBrowser` Workspace 下允许对 `running` 态 Profile 执行编辑弹窗（`profile.edit`）、行内重命名（`profile.rename`）、代理修改/分配（`profile.proxy`）、克隆（`profile.clone`）与重新生成指纹（`profile.regenerate`），同时继续对 `trash`、`importCookies` 及密码增改删保持 `stopped` 门禁（表单内若为运行中环境选择了 Cookie 文件则按官方语义提示先关闭浏览器而不回滚其他已保存修改）。
+  - 后端与密码密封层：更新 `apps/desktop/src-tauri/src/core/window_service.rs`（`update_window_held`、`seal_profile`、`reconcile_operation`）、`core/browser/providers/shardbrowser.rs`（`update_profile`）与 `core/shardbrowser_fingerprints.rs`（`shardbrowser_profile_config`）——对 `ShardBrowser` 允许 `Stopped | Running` 态持久化更新（当前运行实例保持不可变启动快照，新配置下次启动生效；`Starting` / `Stopping` / `Unknown` 及外部 Provider 运行态仍阻断）；修复密码保护 Profile 运行中关闭编辑弹窗误触发 `seal_profile` 报错及 `shardbrowser_profile_config` 未读取已解锁配置覆盖层两处隐患。
+  - 回归用例：在 `controller.test.ts`、`acceptance-chain.vitest.ts` 与 `window_service_tests.rs` 补充运行态普通/密码保护 `ShardBrowser` Profile 编辑、重命名、停窗重密封及外部 Provider 运行态拒绝回归测试。
+- **实际执行检查结果（低并发串行、无 `dist/` 状态）**：
+  - 无产物 TypeScript 检查：`pnpm --filter @raccoon/desktop-v2 run typecheck`、`tsconfig.tests.json` **0 错误**。
+  - 全量静态门禁（`pnpm run lint`）：`eslint --max-warnings 0` **0 错误 0 警告**；`check-classes.mjs`（`305` 类，0 豁免）、`check-errors.mjs`、`check-allowlist.mjs`（0 豁免）、`check-i18n.mjs`（**`i18n OK — 4340 keys, all called, all translated`**）、`check-contrast.mjs`（`2,416` 组）全部通过。
+  - 单测：`run-desktop-v2-node-tests.mjs` **349/349 通过**；`acceptance-chain.vitest.ts` **3/3 通过**；`AttachProfileDialog.test.tsx` 与 `ProfileCopyDialog.test.tsx` **4/4 通过**。
+  - 格式与边界：`apps/desktop/src-tauri` 的 `cargo fmt --check`、`check-public-boundary.mjs` 与 `git diff --check` 通过。
+  - 未执行项：按仓库本地约束，未执行应用构建/打包、Cargo 编译/测试/Clippy、Windows 宿主验证及真实内核/外部厂商实机操作。
+
+## 2026-11-29 全仓可达链路审查、ShardBrowser 扩展停窗更新修复、上游侧边栏剥离与三语门禁加固
+
+- **原生 `ShardBrowser` 扩展“停止占用环境并更新”IPC 断点与落盘修复**：
+  - 修复 `apps/desktop-v2/src/features/manage-extensions/lib/stopAndUpdate.ts` 在原生 Raccoon 环境下两处缺陷：（1）`waiting_on` 中未被当前快照跟踪的 Profile 回退调用上游未注册命令 `process_kill`（被 `shared/api/invoke.ts` 拦截报错）；（2）停止窗口后未调用 `useExtensionUpdates.getState().update(e)`（`shardbrowser_extension_update`），导致已下载扩展更新包停留在暂存态而未写盘生效。
+  - 现对已知 Profile 走 `profiles.stopMany(known)`（兼容密码保护环境重密封提示），对未跟踪 ID 走 `nativeApi.call("browser_window_stop", { id })` 并刷新当前 Workspace，全部占用窗口停止后显式触发 `update(e)`（若仍有未关闭窗口则调用 `load()` 刷新剩余占用列表）；新增 `stopAndUpdate.vitest.ts` 并接入 `desktop-v2-jsdom`。
+- **剥离 1,565 行上游死代码 `widgets/Sidebar/Sidebar.tsx` 并修复非插件导航 `activePluginId` 残留**：
+  - 将 `PinnedGroup` 与 `SidebarGroup` 独立拆出至 `apps/desktop-v2/src/widgets/Sidebar/PinnedGroup.tsx`，使生产壳层侧边栏（`src/raccoon-preview/sidebar.tsx`）不再传递引入 `widgets/Sidebar/Sidebar.tsx`、`launcher_update_check`、`api_info`（`ApiStatus`）、`JoinTeamHost` 与 `CreateTeamHost`；升级 `apps/desktop-v2/src/main.strip.test.ts` 递归解析 `@/` 与 `@proxyshard/shardx-ui-kit` 别名（遍历 400+ 生产模块）并断言上述死模块与未注册 IPC 零可达。
+  - 修复 `apps/desktop-v2/src/raccoon/Application.tsx` 中 `useNav.subscribe`：当通过快捷键（`G + 键`）、命令面板或侧边栏置顶 Profile 从 `plugins` 切往其他一级模块时，同步执行 `cancelDetailNavigation()` 与 `usePluginCatalog.setState({ activeId: null })`，消除返回或高亮状态残留。
+- **Rust 静态契约交叉复核、全适配器三语收口与 `check-i18n.mjs` 门禁加固**：
+  - 静态交叉复核 `apps/desktop/src-tauri/src/lib.rs` 全部 227 个注册命令、`connection_store.rs` JSON 字符串 `provider` 列与 `profile_templates.rs` 查询、`shardx-sdk`（`LaunchOptions.env`、`probe_udp_detailed`、`host_can_send_stun_udp`）、`shardbrowser_obs_camera.rs` 条件编译、`build.rs` 含空格路径参数、`profile_copy.rs` 与 `workbench_trash.rs`，无未注册可达 IPC 或字段/可见性失配。
+  - 将 `profile-adapter.ts`（`confirmNativeDirect` 弹窗、插件代理标签、缺失 Profile/Folder 错误）、全部 4 套表单适配器（`bit-form-adapter.ts`、`cloak-form-adapter.ts`、`other-provider-form-adapter.ts`、`profile-form-adapter.ts`）及 `raccoon-preview/sidebar.tsx` 中剩余硬编码文案接入 `en` / `zh` / `ru` 三语词典（增至 `4,340` 个词条且 0 术语违规）；加固 `check-i18n.mjs` 纳入生产使用的 `src/raccoon-preview/sidebar.tsx` 并新增三元表达式 `toast.*(cond ? 'a' : 'b')` 硬编码扫描；移除 `apps/desktop-v2/tsconfig.json` 已弃用的 `"baseUrl": "."`。
+- **实际执行检查结果（全程低并发串行、无 `dist/` 状态）**：
+  - 全量静态门禁（`pnpm run lint`）：`eslint --max-warnings 0` **0 错误 0 警告**；`check-classes.mjs`（`305` 个 Token 类编译通过，0 豁免）、`check-errors.mjs`、`check-allowlist.mjs`（0 豁免）、`check-i18n.mjs`（**`i18n OK — 4340 keys, all called, all translated`**）、`check-contrast.mjs`（`2,416` 组对比度）全部通过。
+  - 无产物 TypeScript 检查：`pnpm --filter @raccoon/desktop-v2 run typecheck`、`apps/desktop-v2/ui-kit/tsconfig.app.json` 与 `tsconfig.tests.json` **全部 0 错误**。
+  - 单测：`desktop-v2-node` **49/49 文件（360/360 项）通过**；`desktop-v2-jsdom` **20/20 文件（101/101 项，含新增 `stopAndUpdate.vitest.ts`）通过**；`run-desktop-v2-node-tests.mjs` **348/348 通过（含全图谱 `main.strip.test.ts`）**；`test:scripts` **80/80 通过**。
+  - 格式与边界：`apps/desktop/src-tauri` 与 `packages/shardx-sdk` 的 `cargo fmt --check` 通过；`check-public-boundary.mjs` 与 `git diff --check` 通过。
+  - 未执行项：按仓库本地约束，未执行应用构建/打包、Cargo 编译/测试/Clippy、Windows 宿主验证及外部厂商真实环境写操作。
+
+## 2026-11-28 目录迁移恢复、无构建态源码解析、原生命令策略修复与全量门禁复核
+
+- **工作区跨盘移动后依赖恢复与无 `dist/` 源码直连解析**：
+  - 在含空格路径的新工作区目录按 `pnpm-lock.yaml` 低并发（`--network-concurrency=2 --child-concurrency=2`）完整恢复全部 21 个工作区包依赖，锁文件零改动。
+  - 修复清理 `dist/` 后暴露的无构建态解析断点：`apps/desktop-v2/ui-kit/package.json` 将 `./tokens.css` 指向 `src/styles/tokens.css`，`apps/desktop-v2/src/app/styles/index.css` 改为 `@source "../../../ui-kit/src"`，`apps/desktop-v2/tsconfig.json` 与 `src/vite-env.d.ts` 补齐 `@proxyshard/shardx-ui-kit`、`@/*` 源码路径映射及 `*.svg?react` 类型声明；`packages/{contracts,plugin-sdk,browser-runtime}/package.json` 与 `tsconfig.tests.json` 补齐 `development` 条件导出，`scripts/run-desktop-v2-node-tests.mjs` 注入 `--conditions=development`。
+- **原生命令策略阻断修复、空列表接入入口与残余提示词本地化**：
+  - 修复 `apps/desktop-v2/src/raccoon/command-policy.ts` 未将 `profile.attachExisting` 列入 `SUPPORTED`（导致原生环境菜单禁用）以及 `profile.copyToWorkspace` 仍只放行 `CloakBrowser`（拦截非密码保护 `ShardBrowser -> ShardBrowser` 复制且漏检 `provider` 代理）两处阻断问题。
+  - 更新 `ImportProfilesButton.tsx`：在原生环境下对具备 `capabilities.attach` 的 Workspace（比特浏览器 / AdsPower）直接展示“接入已有环境”空状态按钮，对 `ShardBrowser` 开放配置剪贴板导入按钮，并补充 `AttachProfileDialog.test.tsx` 与 `ProfileCopyDialog.test.tsx` 原生策略回归用例。
+  - 将 `command-policy.ts`、`profile-actions.ts`、`profile-form-adapter.ts`、`agent-deep-links.ts` 中剩余硬编码中文提示词与 Toast 接入 `en` / `zh` / `ru` 三语词典（增至 `4,311` 个词条），在 `check-i18n.mjs` 新增对 `toast.(ok|saved|undo|info|err)` 硬编码文本的门禁扫描，并修复 `ui-runtime.vitest.ts` 与 `sales-agent/deep-links.test.ts` 的语言初始化。
+- **实际执行检查结果（全程单进程串行、无 `dist/` 状态）**：
+  - 全量静态门禁（`pnpm run lint`）：`eslint --max-warnings 0` **0 错误 0 警告**；`check-classes.mjs`（`305` 个 Token 类编译通过，0 豁免）、`check-errors.mjs`、`check-allowlist.mjs`（0 豁免）、`check-i18n.mjs`（**`i18n OK — 4311 keys, all called, all translated`**）、`check-contrast.mjs`（`2,416` 组对比度）全部通过。
+  - 无产物 TypeScript 检查：`apps/desktop-v2`、`apps/desktop-v2/ui-kit`、`tsconfig.tests.json`、`packages/contracts`、`packages/plugin-contracts`、`packages/plugin-sdk`、`packages/browser-runtime` 共 7 套配置 **全部 0 错误**。
+  - 单测：Vitest 三项目串行（`maxWorkers: 2`）——`workspace-node` 全部活跃文件通过（排除本地沙箱禁止监听 `127.0.0.1` 的 `profile-lifecycle.test.ts`）、`desktop-v2-node` **49/49 文件（360/360 项）通过**、`desktop-v2-jsdom` **19/19 文件（99/99 项）通过**；`run-desktop-v2-node-tests.mjs` **348/348 通过**；`desktop-v2` 与 `ui-kit` 脚本单测 **80/80 通过**；`packages/automation-mcp` **10/10 通过**。
+  - 格式与边界：`apps/desktop/src-tauri` 与 `packages/shardx-sdk` 的 `cargo fmt --check` 通过；`check-public-boundary.mjs` 与 `git diff --check` 通过。
+  - 未执行项：按仓库本地约束，未执行应用构建/打包、Cargo 编译/测试/Clippy、真实浏览器内核启停与外部厂商真实环境写操作。
+
+## 2026-11-28 外部环境接入、离线 Cookie 复制、回收站目录体积、STUN/X11 与全量中文 i18n 收口
+
+- **外部浏览器已有环境接入 UI 与命令闭环（`BitBrowser` / `AdsPower`）**：
+  - `apps/desktop-v2/src/raccoon/api.ts` 与 `controller.ts` 接入 `browser_profile_discover`（`RemoteProfileSchema.array()`）与 `browser_window_attach`（`RaccoonWindowSchema.array()`），补充 `attachBlockReason()`、`discover()`、`attach()` 及 Workspace 切换世代校验。
+  - 新增 `apps/desktop-v2/src/raccoon/attach/{store.ts,AttachProfileDialog.tsx,AttachProfileDialog.test.tsx}`，注册 `profile.attachExisting` 至页面更多菜单与命令面板（仅 `capabilities.attach` 连接展示，已绑定 `providerProfileId` 行自动置灰防重，切换 Workspace 自动关闭弹窗）。
+- **`ProfileCopy` 离线 Cookie 迁移与非加密 `ShardBrowser` 源支持**：
+  - `apps/desktop/src-tauri/src/core/profile_copy.rs` 扩展 `PortableSourceFlavor::{Cloak, Shard}`，支持 `CloakBrowser -> ShardBrowser` 与非密码保护 `ShardBrowser -> ShardBrowser` 复制。
+  - 实现 `include_cookies: true` 离线提取与导入：`CloakBrowser` 在创建目标资源前执行 `<node> <browser_script> snapshot <user_data>`（Windows `CREATE_NO_WINDOW`、`ProxyMode::Direct`、120 秒超时）解析 Playwright `storageState.cookies`；`ShardBrowser` 复用 `export_profile_cookies` 并重置目标 `_meta` 身份字段与 `noise.*.seed = 0`；写入目标后调用 `import_profile_cookies`，失败则回滚新建 Profile；前端 `ProfileCopyDialog.tsx` 开放 `includeCookies` 勾选项。
+- **受管内核回收站有界目录体积统计与 ShardX STUN UDP / Linux X11 守护**：
+  - `apps/desktop/src-tauri/src/core/workbench_trash.rs` 对受管内核（`ShardBrowser` / `CloakBrowser` / `AliasMode`）已归档目录在 SQLite 事务外执行有界非符号链接体积扫描（`MAX_SCAN_DEPTH = 16`、`MAX_SCAN_ENTRIES = 25_000`），外部厂商条目保持 `size_bytes: None`。
+  - `packages/shardx-sdk/src/{proxy.rs,browser.rs}` 新增 `host_can_send_stun_udp` 宿主直连 STUN UDP 自检，区分代理不支持 UDP 与本机防火墙阻断 UDP，避免误关 QUIC 或将 WebRTC 误降级为 `TcpOnly`；Linux 有头模式在 `DISPLAY` 非空且未显式指定 `--ozone-platform*` 时自动注入 `--ozone-platform=x11`。
+- **纯中文/西里尔硬编码门禁升级、全量三语收口与测试并发限流**：
+  - `apps/desktop-v2/scripts/check-i18n.mjs` 新增对 `human()`、JSX 文本、`t(...)` 与文案属性的 `[\u4e00-\u9fff\u0400-\u04ff]` 检测；清理 `src/raccoon/**`、`src/features/**`、`src/widgets/**`、`src/pages/{automation,settings,plugins}/**` 全部残留纯中文硬编码并补齐 `en` / `zh` / `ru` 三语词典（共 `4,287` 个词条），同步更新 `docs/ShardBrowser-Raccoon-差异清单-2026-11-25.md`。
+  - 在 `vitest.config.ts` 设置 `maxWorkers: 2`、在 `scripts/run-desktop-v2-node-tests.mjs` 设置默认 `--test-concurrency=2`，防止多项目 Fork 池与 `node --test` 并发派生过多子进程耗尽 macOS 进程表。
+- **实际执行检查结果**：
+  - 多语言门禁：`node apps/desktop-v2/scripts/check-i18n.mjs` 通过（**`i18n OK — 4287 keys, all called, all translated`**，含 `copy-rules` 术语校验 0 违规）。
+  - Rust 格式检查：`profile_copy.rs`、`workbench_trash.rs`（`--edition 2024`）与 `packages/shardx-sdk/src/{proxy.rs,browser.rs}`（`--edition 2021`）`rustfmt --check` 全部通过。
+  - 单测：`apps/desktop-v2/src/raccoon/controller.test.ts` **28/28 通过**（含新增 `discover` / `attach` / `attachBlockReason` 用例）；`run-desktop-v2-node-tests.mjs` **319/323 通过**（其余 4 个插件测试依赖未构建的 `packages/*/dist` 产物）。
+  - 未执行项：当前工作区 `apps/desktop-v2/ui-kit/dist` 与 `packages/*/dist` 处于未构建状态，按本地不执行构建约束以及避免高并发 Node 子进程再次触发本机资源耗尽，暂停全仓 `vitest` / `tsc` / `check-classes` 重跑，且未执行 Cargo 编译/测试/Clippy、Vite/Tauri 打包与宿主真实厂商环境写操作。
+
+## 2026-11-28 生产包死代码剥离、豁免清零、三语门禁全绿、五类 Provider 全链路验收测试与文档收口
+
+- **生产构建剥离开发期 Mock / 预览分支与首屏语言预加载**：
+  - `apps/desktop-v2/src/main.ts` 将 `./raccoon-preview/main` 严格限定在 `import.meta.env.DEV || import.meta.env.VITE_MOCK === '1'` 条件内，使正式构建静态消除 `./raccoon-preview/main` 与 `./dev/mock/*`（`__shardxMock`、`shardx-mock-state`、`__shardxToast`），并新增 `apps/desktop-v2/src/main.strip.test.ts` 对从 `src/raccoon/main.tsx` 可达的 800+ 生产模块做传递引用与开发符号零泄漏校验。
+  - `apps/desktop-v2/src/raccoon/main.tsx` 首屏挂载前并行等待 `loadLang(savedLang())`，并以 `lang` 作为 `KitLabels` 根键，消除中文/俄语首帧闪现英文并保证切换语言即时重绘全树。
+- **工具链尾债与样式/ESLint 豁免白名单全部清零**：
+  - 修复 `apps/desktop-v2/eslint.config.js` 在 pnpm TS 5.8.3 存储下的 `@typescript-eslint/parser` 解析与 `check-allowlist.mjs` 跨平台路径归一化；移除 `sim8` 与 `vinted-monitor` 下冗余的临时 `vitest.config.ts`。
+  - 修复 `BlockPicker.tsx` 与 `BlockCanvas.tsx` 剩余非角色圆角/字号类，将 `check-classes.allow.json` 与 `eslint.allowlist.json` **全部豁免数组清零**。
+- **多语言与文案门禁（`check-i18n.mjs`）从 476 项告警收口至 0 项**：
+  - 修复 `check-i18n.mjs` 单引号 `t('...')` / 属性扫描、测试文件排除与 TS 泛型误报，清除插件页新增的 7 处中圆点（`·`），将核心工作台壳层、设置、实验室、五类表单、弹窗及适配器全部接入 `en` / `zh` / `ru` 三语词典（共 `3,847` 个词条全部被调用且完成三语翻译），清理 4 个真实死键，并将 `check-allowlist.mjs`、`check-i18n.mjs`、`check-contrast.mjs` 全部并入根 `pnpm lint` 门禁。
+- **五类 Provider 全链路受控验收测试与架构文档同步**：
+  - 新增前端 `apps/desktop-v2/src/raccoon/acceptance-chain.vitest.ts` 与后端 `window_service_tests.rs::acceptance_chain_isolates_workspaces_and_persists_across_service_restart`，在受控 Mock 下覆盖 `bitbrowser`、`adspower`、`shardbrowser`、`cloakbrowser`、`aliasmode` 的创建、跨重启持久化、跨 Workspace Folder 隔离、增量 `poll()` 引用保持、ShardBrowser 密码密封/重密封与代理不可用阻断启动（Fail-closed）。
+  - 同步更新 `docs/README.md`、`01`、`02`、`04`、`11`、`14`、`22`、`24`、`30`、`34`、`38`、`42`、`44` 共 13 份文档至 `0.2` 当前架构事实，并复核公开仓库边界（`plugins/` 与 `market/` 0 跟踪文件）。
+- **实际执行检查结果**：
+  - 无产物 TypeScript 检查：`apps/desktop-v2`、`apps/desktop`、`packages/contracts`、`packages/plugin-contracts`、`packages/plugin-sdk`、`packages/browser-runtime`、`tsconfig.tests.json` **全部 0 错误**。
+  - 全量静态门禁（`pnpm lint`）：全仓 `eslint` **0 错误 0 警告**；`check-classes.mjs`（**0 处豁免残留**）、`check-errors.mjs`、`check-allowlist.mjs`（**0 处豁免残留**）、`check-i18n.mjs`（**`i18n OK — 3847 keys, all called, all translated`**）、`check-contrast.mjs`（`2,416` 组对比度）、`gen-colors.mjs --check`、`git ls-files -- plugins market`（空）与 `git diff --check` **全部通过**。
+  - Rust 格式检查：`apps/desktop/src-tauri` 全部改动 `.rs` 文件 `rustfmt --check --edition 2024` 通过。
+  - 单测：全仓 Vitest **110/110 活跃测试文件通过**（含新增 `acceptance-chain.vitest.ts` 与并行完成的 `products/content.test.tsx`，排除本地沙箱禁止监听 `127.0.0.1` 的 `profile-lifecycle.test.ts`）；`desktop-v2` Node 测试 **346/346 通过**（含 `main.strip.test.ts`）；`desktop-v2` 脚本与文案规则测试 **17/17 通过**；`packages/automation-mcp` **10/10 通过**。
+  - 未执行项：按仓库本地约束，未执行 Cargo 编译/测试/Clippy、Vite/Tauri 生产构建打包及宿主本机真实厂商 Profile 增删改实测（本机真实厂商环境保持零改动，可按验收清单在运行中的 `desktop:dev` 手动点验）。
+
+## 2026-11-28 0.2 性能批处理、事件推送、按需分包与 0.1 前端退役
+
+- **SQLite WAL 与 `WindowService::list` 批量查询（消除 `5 × N` 连接开销与锁内 I/O）**：
+  - `database.rs` 在一次性初始化阶段启用 `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;`（Unix 下同步保护 `-wal` / `-shm` `0600` 权限），并将 `profile_activity` 建表收口至 `ensure_profile_protection`。
+  - `window_store.rs` 新增按 `connection_id` 过滤并携带 `group_id` 的单查询 `list_with_groups` 与单主键 `get_optional_with_group`，并对无变化的外部浏览器元数据跳过写事务；`session_store.rs`、`profile_activity.rs`、`workbench_tags.rs` 新增批量读取与增量写回接口（静止态轮询 **0 次写事务**），`WindowService::list` 在 `state.lock()` 内仅执行内存调度器状态演进，不再持锁访问 SQLite。
+- **单连接轮询合并 IPC（`browser_workspace_poll`）与进程状态事件推送**：
+  - 新增 `browser_workspace_poll` 命令一次返回 `{ profiles, operations, probe }`，并在创建、更新、删除、Folder 移动、启停及后台 `watch_sessions` 观察到进程变化时推送 `raccoon://workspace-changed` 事件。
+  - 前端 `NativeWorkspace.poll()` 改为单 IPC 增量轮询且不重复拉取静态 `folders`；`reconcileProfiles` 在数据未变时复用行引用与数组引用，使空闲轮询 `O(1)` 跳过表格重投影；监听 `raccoon://workspace-changed` 即时刷新并按页面/活跃态自适应放宽后台轮询间隔（5s / 10s / 20s）。
+- **受管内核 `O(1)` 进程表快照与配置哈希缓存**：
+  - `shardbrowser.rs` 对 `profile.json` 增加基于规范路径与 `(len, modified)` 的 SHA-256 缓存并在写入/删除时主动失效；`shardbrowser.rs` 与 `aliasmode.rs` 的 `observe_profiles` 改为按批惰性拉取单次系统进程表快照（无运行回执时 **0 次子进程派生**），并补齐 `aliasmode.rs` Windows 下 `CREATE_NO_WINDOW` 与 PowerShell UTF-8 输出编码。
+- **前端路由/弹窗 `React.lazy` 按需分包与旧版 `0.1` `apps/desktop/src` 退役**：
+  - `Application.tsx` 保持 `ProfilesPage` 与侧边栏首屏直出，其余二级页面、`RetainedAgentPage`（首次访问前不挂载）及重型弹窗全部改为 `React.lazy` + `Suspense`，并在 `apps/desktop-v2/vite.config.ts` 配置 `vendor-react`、`vendor-icons`、`vendor-core` 分包。
+  - 彻底移除已废弃的 `0.1` 前端源码（`apps/desktop/src`、`public`、`components.json`、`index.html`、`vite.config.ts`、`tsconfig.node.json`），保留 `apps/desktop/src-tauri` 宿主与 CLI 包装，清理 `vitest.config.ts` 与 `eslint.config.mjs` 残留配置。
+- **实际执行检查结果**：
+  - 无产物 TypeScript 检查：`apps/desktop`、`packages/contracts`、`packages/plugin-contracts`、`packages/plugin-sdk`、`packages/browser-runtime`、`tsconfig.tests.json` **全部 0 错误**；`apps/desktop-v2` 本轮及核心壳层/适配器文件 **0 错误**（并行改动中的 `pages/plugins/products/{ProductPeek.tsx,content.test.tsx}` 存在 9 处待对齐 `packages/plugin-contracts/src/products.ts` 字段的进行中诊断，按并行分工未覆盖）。
+  - 静态与样式门禁：全仓 `eslint` **0 错误 0 警告**；`check-classes.mjs`、`check-errors.mjs`、`check-contrast.mjs`、`ui-kit/scripts/gen-colors.mjs --check` 与 `git diff --check` **全部通过**。
+  - Rust 格式检查：`apps/desktop/src-tauri` 全部改动文件 `rustfmt --check --edition 2024` 通过。
+  - 单测：全仓 Vitest（`workspace-node` + `desktop-v2-node` + `desktop-v2-jsdom`）**108/108 非并行进行中测试文件通过**（`1,121` 项通过；排除本地沙箱禁止监听 `127.0.0.1` 的 `profile-lifecycle.test.ts` 与他人并行改动中的 `pages/plugins/products/content.test.tsx`）；`desktop-v2` Node 测试（含新增 `controller.test.ts` 增量轮询用例 `26/26`）全部通过；`packages/automation-mcp` `10/10` 通过。
+  - 未执行项：按仓库本地约束，未执行 Cargo 编译/测试/Clippy、Vite/Tauri 生产打包构建及真机浏览器/安装包实测。
+
+## 2026-11-28 0.2 分支全量审查与架构收敛修复
+
+- **结构性元数据提级与代理池跨连接引用门禁**：
+  - `WindowRecord`、`CreateWindowInput`、`UpdateWindowInput`、`BrowserWindow` 及 `@nexus/contracts/browser` / `automation-mcp` 将 `color`、`pinned`、`tag_ids`（`tagIds`）提级为顶层一等公民字段（保留旧 `settings.shardbrowser._meta` 只读回退），彻底清除 CloakBrowser / BitBrowser / AdsPower / AliasMode 写入伪造 `settings.shardbrowser` 载体的历史包袱；`browser_window_set_pin` 与 `browser_tag_assign` 现原生支持全部 5 种 Provider，且移除未使用的 0.1 `group_*` Tauri 命令。
+  - `WindowService::plugin_proxy_usage`（`browser_plugin_proxy_usage`）与 `plugin_service.rs::guard_proxy_pool_delete` 拦截 `studio.proxy-pool` 单条、批量及服务商账号/订阅级联删除，跨全部 Workspace 校验 `profile_records`、密封引用 `profile_secret_refs` 与未完成 `browser_operations`；前端代理池详情 Peek 展示关联 Profile 并支持跨 Workspace 跳转。
+- **Rust 核心存储、安全、性能与多 Workspace 收口（`apps/desktop/src-tauri` & `packages/shardx-sdk`）**：
+  - 修复 `shardbrowser_fingerprints.rs` 默认指纹抽取写成 `min_by_key` 的问题，改用 `SystemRandom` 均匀随机采样并消除重复 `installed()` 调用。
+  - 在 `shardbrowser_kernels.rs` 增加基于规范路径与 `(len, modified)` 的内核二进制 SHA-256 缓存，避免列表观察与 10 秒轮询按 Profile 重复计算 ~300MB 二进制哈希；在 `database.rs` 增加数据库初始化缓存并将 16 个同步 `#[tauri::command]` 改为 `async` + `spawn_blocking`，启动期临时 Profile / 过期回收站清扫移至后台线程。
+  - 修复 `ProfileVault`（`profile_vault.rs` / `window_service.rs` / `window_store.rs` / `shardbrowser_profiles.rs`）：单条密封记录不再导致整连接 `observe_profiles` 退化为 `Unknown`；`stub_of` 直接保留顶层 `color`、`pinned`、`tag_ids` 并清空 `settings.shardbrowser`；新增 `profile_secret_refs` 保护密封期间全局代理、插件代理与扩展引用，并在解锁/取消密封时清理已删标签外键；`lib.rs` 退出时统一关闭 `ShardBrowser` / `AliasMode` / `CloakBrowser` 并重密封已停止的解锁 Profile，清理 Chromium `Singleton*` 残留符号链接。
+  - 修复 `data_root.rs` 目录迁移：修正外部浏览器 `binding.profile_id` 状态核对键；校验无活跃自动化/Agent 任务后先停写 `PluginHost` 与 `AutomationHttpServer`，保留包内合法相对符号链接，最后执行 `VACUUM INTO` 并重基址 SQLite 与创建回执中的受管内核路径。
+  - 修复删除含书签 Folder 的外键错误（`group_store.rs`）；补齐 `browser/sync.rs` / `automation/helper.rs`、WASM 模块运行快照授权（`automation/host.rs`）与 `core/agent`（草稿、列表、并发门禁）的 `connectionId` 隔离；HTTP 新增 `GET /connections`、校验 `scope.connection_id` 存在性、模板代理缺失严格返回 `proxy_missing`（不再回退直连）；补齐 Windows `CREATE_NO_WINDOW`、PowerShell UTF-8 输出与无托盘关闭顺序；收紧 `launch_args.rs` / `shardx-sdk` 危险命令与单横杠参数校验，并将 `widevine.rs` 改为遵循应用网络代理、5 秒有界等待、失败写回检查时间且移除未验签跨 Profile 二进制收割。
+- **前端 `desktop-v2` 多 Workspace 隔离、表单、样式规范与多语言收敛**：
+  - 挂载 `<PasswordHost />`、放开 ShardBrowser 专属密码菜单、保留解锁编辑 `provider` 身份以确保可保存且关闭即重密封、禁止缓存解密表单；修复 `main.tsx` 挂载独立 `<NativeSyncPanelHost />` 悬浮控制条；修复 `useProfileForm.ts` 中 `bitProblems` 早退死代码与备注长度门禁。
+  - 补齐 `adspower` 与 `aliasmode` 的 v2 新建/编辑表单适配与能力门禁；统一 `plugin:studio.proxy-pool:*` 可打印代理编码；修复 `launch_cancel`、`vinted-monitor` / `ai-image` 外链打开、`LiveView` 启停同步、自动化失败 `operationId` 清理及 `KernelAutoUpdater` 6 小时高频轮询死循环。
+  - 按 `connectionId` 隔离 `shardx.signals.hidden`、`shardx.overview.room`、`shardx.palette.recent` 并在切换 Workspace 时重置弹窗、表单缓存与临时运行态；防止实验室/设置保存意外切换当前激活 Workspace；兼容 `raccoon://`、`raccoon-preview://` 与 `nexus://` Deep Link。
+  - 修复全部失效选择器、43 处非网格数值尺寸与 Token 违规，清除全部 UI 中圆点（`·`），并补齐主壳层与侧边栏 `en` / `zh` / `ru` 多语言词条。
+- **根入口切换至 0.2、Windows 发行矩阵恢复与 CI 门禁**：
+  - 根 `package.json`（`dev` / `desktop:dev` / `build` / `desktop:build`）与 `scripts/package-desktop.mjs` 全面切换至 `@raccoon/desktop-v2` + `tauri.v2.conf.json`；版本统一为 `0.2.13`。
+  - `.github/workflows/release.yml` 恢复 `windows-latest`（`x86_64-pc-windows-msvc`）构建矩阵，连同 macOS arm64 / x64 一并验签发布并同步 `raccoon-v2` 更新源（`windows.v2.nsi` 独立注册表键、`raccoon://` 协议、无 `'unsafe-eval'` CSP）。
+  - `packages/automation-mcp` 新增 `list_connections` 工具（共 64 个工具），对齐 `color`、`pinned`、`tagIds`、`proxyId`、`extraLaunchArgs`、`shardbrowserCamera` 与数值范围。
+  - 根 `vitest.config.ts` 拆分为 `workspace-node`、`desktop-v2-node`、`desktop-v2-jsdom` 三项目；根 `lint` 集成 `desktop-v2` 原生控件/安全规则、`check-classes.mjs` 与 `check-errors.mjs`。
+- **实际执行检查结果**：
+  - 无产物 TypeScript 检查：`apps/desktop-v2`、`apps/desktop`、`packages/contracts`、`packages/plugin-sdk`、`packages/plugin-contracts`、`packages/browser-runtime`、`tsconfig.tests.json` **全部 0 错误**。
+  - 静态与样式门禁：全仓 `eslint` **0 错误 0 警告**；`check-classes.mjs` **0 违规**（314 个 Token 类编译通过）；`check-errors.mjs` 通过；`check-contrast.mjs`（2,416 组对比度）与 `gen-colors.mjs --check` 通过；`git diff --check` 通过。
+  - Rust 格式检查：`apps/desktop/src-tauri`（edition 2024）与 `packages/shardx-sdk`（edition 2021）全部改动文件 `rustfmt --check` 通过。
+  - 单测：`desktop-v2` Vitest `65/65` 文件（454 项）通过；`desktop-v2` Node 测试 `340/340` 通过；`desktop-v2` 脚本与 UI Kit 测试 `80/80` 通过；`packages/automation-mcp` `10/10` 通过；`workspace-node`（`contracts`、发行/安装包工作流、`apps/desktop/src`）`182` 个文件 / `2,214` 项通过（仅 `packages/browser-runtime/src/profile-lifecycle.test.ts` 1 项受本地沙箱禁止 `127.0.0.1` 监听限制）。
+  - 未执行项：按仓库本地约束，未执行 Cargo 编译/测试/Clippy、Vite/Tauri 应用构建打包、真实内核下载启动、真实代理网络及 macOS/Windows 安装包实机验收。
+
+## 2026-11-25 内核静默更新约束
+
+- 旧桌面入口新增应用级 `KernelAutoUpdater`，从已启用连接读取 CloakBrowser /
+  ShardBrowser，6 小时节流检查并在本机版本低于最新版本时后台下载；本机任一版本
+  等于或高于最新版本只报告“已是最新版本”，不调用下载命令。连接禁用会清除快照，
+  迟到的检查结果不能回写状态。
+- 旧实验室的 CloakBrowser 内核页移除“检查更新”“下载最新内核”“下载指定版本”
+  和“刷新本机列表”；ShardBrowser 页移除手动下载和刷新入口。两页只显示自动更新
+  状态、下载进度和已安装版本，保留删除确认。CloakBrowser 未保存并验证激活码时
+  只读本地清单，不查询最新版本也不下载。
+- v2 内核更新器增加相同语义的禁用连接时代次隔离；相等版本判定、6 小时缓存、
+  CloakBrowser 激活门禁和失败不伪装“已是最新”继续由共享测试覆盖。
+- 旧桌面 5 个定向 Vitest 文件、87 项通过；v2 内核、启动参数与模板 3 个 Node
+  测试文件、18 项通过。
+  v2 `tsc --noEmit`、本次修改源码的 ESLint、Prettier 检查和 `git diff --check`
+  通过。旧桌面 `tsc --noEmit` 仍被仓库既有的账户检查、销售代理夹具和
+  `Array.prototype.at` lib 配置诊断阻断，过滤输出未发现本次修改文件的新增诊断。
+- 未执行 Tauri/应用/Rust 构建、Cargo 测试、`desktop:dev`、真实内核检查/下载或
+  Windows/macOS 实机验收；静默网络与真实安装结果仍未验证。
+
+## 2026-11-25 五项功能源码补齐
+
+- ShardBrowser Widevine 增加中央缓存、跨 Profile 按版本收割、Google 组件更新和
+  CRX3 大小/SHA-256/签名/组件 ID 校验；只有 ShardBrowser Provider 启动路径会调用，
+  首次最多等待 45 秒，已有缓存后台刷新最多 180 秒，5 小时重检，失败不阻断启动。
+- 摄像头只接入 ShardBrowser：全局 `camera_enabled` 加逐 Profile `host` / `virtual`
+  来源；`host` 不注入 `--shardx-camera`，页面可枚举 OBS Virtual Camera；`virtual`
+  强制注入。该设置只在 ShardBrowser Workspace 显示。官方视频文件、静态图片、屏幕
+  区域和设备名仍由运行中内核工具栏选择；其他接入不读取此开关。
+- 直连确认是 ShardBrowser 启动规则：Tauri、HTTP、自动化 Run、Agent Job 和前端
+  在缺省 `confirmDirect=false` 时对无代理 ShardBrowser Profile 返回
+  `direct_confirmation_required`；AdsPower、比特、CloakBrowser、AliasMode 不借用
+  此规则。
+- 7 天回收站策略是 ShardBrowser 专属：列表读取和应用启动只清扫
+  `provider_id='shardbrowser'` 的过期条目，移入时只清除 ShardBrowser 可重建缓存，
+  保留 Cookie、登录数据、LocalStorage、IndexedDB、`profile.json` 和
+  `fingerprint.json`；其他 Workspace 返回 `expires_at=null`，需手动永久删除。
+  过期删除走完整 Provider/插件/本地记录删除链路。
+- 新建 ShardBrowser Profile 可逐次选择模板并在表单内“另存为模板”；全局和逐
+  Profile 额外启动参数按受管参数之后追加，受管开关继续拒绝覆盖。模板组和
+  ShardBrowser 内核设置组只在 ShardBrowser Workspace 显示；非 ShardBrowser
+  Profile 表单不会被回退到 ShardBrowser 指纹/模板适配器。
+- 已执行 `rustfmt --edition 2024 --check`（相关 Rust 文件）、desktop-v2 无产物
+  TypeScript 检查、5 份 Markdown/三份语言 JSON/Raccoon 设置与 Peek 文件的
+  Prettier 检查和 `git diff --check`，均通过。`pnpm --filter ... exec tsc` 当前
+  被 pnpm 自身 SQLite store 错误阻断，改用仓库已安装的本地 `tsc` 直接执行。
+- 14 项启动参数、Profile 模板与表单脏状态 Node 测试已重新运行并通过；9 项 MCP
+  Node 测试仍为上一轮结果。本轮新增 Rust 源码断言覆盖回收站期限与 AdsPower
+  直连启动，但因禁止 Cargo test 未执行。进程表只读核对未发现
+  Raccoon/Cargo/Tauri/`desktop:dev` 构建进程；无关项目的 `kyc-face` Vite
+  进程未终止。
+- `check-i18n` 与 `check-errors` 仍因仓库既有的大批未本地化字符串、文案规则和
+  两处 raw error toast 失败；本轮修改的回收站文案已去掉新增直引号与“您”，但
+  没有把全仓基线失败计作本功能通过。
+- 未执行 Cargo 编译/测试/Clippy、Tauri/应用构建、打包、`desktop:dev`、真实内核、
+  真实 Google 网络、真实 CDM 播放、真实回收站删除或模板启动验收。
+
+## 2026-11-25 P0 官方调用对齐
+
+- ShardBrowser Change IP 改为在请求前后观察代理出口，HTTP 返回
+  `before`、`ip`、`country` 和 `changed`。服务商接受请求但出口未变化时返回成功且
+  `changed:false`；Helper bus 只在该结果下要求浏览器重连。真实服务商和浏览器
+  重连仍未验证。
+- 启动取消已从 Tauri 命令贯通到 SDK 最终 `spawn()` 前：启动开始和最终调用前各
+  检查一次，取消且观察为停止时持久化 `cancelled`、释放启动快照并返回
+  `launch_cancelled`。HTTP 与 MCP 已提供入口。浏览器已经启动后不能取消，需停止
+  Profile；真实慢启动和代理检测路径未实机验收。
+- 命名模板增加规范化 `sourceOS`。模板来源指纹不存在时按 OS 回退，再回退全库；
+  普通创建和临时 Profile 的显式 `fingerprintId` 仍严格失败，不静默改抽其它指纹。
+  模板标签在创建前写入持久化创建意图，同一 `operationId` 重试可补偿标签分配失败。
+- HTTP 支持官方 ShardBrowser 平铺 Profile 创建/编辑字段：`fingerprint`、`name`、
+  `notes`、`proxy_id`、`proxy`、`folder`、`color`、`extensions`、`refresh_rate`，
+  编辑另支持 `tags`。未知扩展、非法颜色/刷新率和跨 Workspace Folder/标签会被拒绝；
+  `password` 与 `rev` 明确返回 `unsupported`。
+- MCP 新增 `create_profile_from_payload` 和 `update_profile_payload`，工具数从
+  61 增至 63；两者只接受官方平铺字段，不建立通用 `invoke` 别名。`save_template`
+  已接受 `sourceOs`。
+- 已执行 `node --test packages/automation-mcp/test/client.test.js
+packages/automation-mcp/test/server.test.js`，9 项通过；
+  `node --test apps/desktop-v2/src/raccoon/profile-template-preset.test.ts
+apps/desktop-v2/src/raccoon/launch-args.test.ts`，10 项通过。
+  `@nexus/contracts` 与 `@raccoon/desktop-v2` 无产物 TypeScript 检查通过；
+  相关 Rust 文件 rustfmt 和 `git diff --check` 通过。
+- 未执行 Cargo 编译/测试/Clippy、Tauri 或应用构建，也未启动真实 ShardBrowser
+  内核、真实代理、headless、启动取消、模板创建或官方平铺 API 实机调用。
+
+## 2026-11-25 临时 Profile、模板创建与 MCP 对齐
+
+- ShardBrowser Profile 记录新增 `temporary`，临时记录禁止同时设置密码；
+  普通 `/profiles` 列表不返回临时记录，停止后永久删除，浏览器自然关闭后由观察循环
+  清理，应用启动时清扫崩溃遗留。
+- `POST /profiles/temporary` 和 `POST /templates/:id/profiles` 使用稳定
+  `operationId` 持久化创建意图，重试复用原输入，避免重复抽取指纹或生成不同名称。
+  模板创建复用模板指纹来源、设置、Folder、标签、代理、扩展和颜色校验，移除已不存在的引用。
+- MCP 新增 `create_temporary_profile` 与 `create_profile_from_template`，工具数从
+  58 增至 60；路由客户端允许模板创建路径。README 不再声明这两项未开放。
+- 新增 Rust 源码测试覆盖临时记录禁止密码、模板设置映射、自动编号名称和临时噪声
+  布尔/对象形式及未知向量拒绝。
+- `node --test packages/automation-mcp/test/*.test.js` 9 项通过。
+  `@nexus/contracts` 与 `@raccoon/desktop-v2` 无产物 TypeScript 检查通过；
+  `@nexus/desktop` 检查仍受既有
+  `packages/plugin-sdk/src/agent.ts` 的 `Array.prototype.at` lib 配置错误阻塞，
+  本轮改动文件没有新增诊断。
+- 改动 Rust 文件 `rustfmt --edition 2024` 通过；未执行 Cargo 编译/测试、Tauri
+  或应用构建、打包，也未启动真实 ShardBrowser 内核或验证崩溃/关闭清理。
+
+## 2026-11-24 AI 生图创建与编辑弹窗
+
+- 创建和测试生图弹窗改为约 1080px 的双栏布局，按“模型与输出、参考图片、
+  提示词与场景、图片增强”分组；相机模板完整字段移入独立嵌套弹窗。
+- 参考图片选择区支持拖放和本机选择，只接受 JPEG/PNG/WebP；本地图片立即预览，
+  Vinted 受控图片在下载后预览，其他远程来源在上传完成后使用插件文件回显。
+- 模型选择在插件未返回最近组合时回退到独立 localStorage 记录；打开弹窗默认恢复
+  上次可用组合，失效组合不会被静默替换。
+- 生图页面定向 Vitest 3 个文件、13 项通过；AI 生图领域 Vitest 12 个文件、
+  119 项通过。desktop-v2 无产物 TypeScript、定向 ESLint 与本次源码/文档 Prettier 检查通过。
+- 本轮未执行应用或插件构建、截图/图像验证、真实模型计费调用及 Windows 验收。
+
+## 2026-11-24 代理池本地删除、Peek 基线与 1.2.2
+
+- 代理池 `proxy.delete` 不再拒绝服务商来源端点。单条和批量删除都只软删除本地库存、
+  释放本地密码引用，不调用服务商接口，也不移除远端账户或订阅；历史 `origin` 不再阻断删除。
+- Peek 属性行改用 CSS 基线对齐。受控无头 Chromium 以 824×704 视口核对普通值和
+  “出口与风险”的可换行值，标签与值文字底边一致。
+- 代理表格不增加邮编和时区列；两项只在 Peek 的“出口检测”和“出口与风险”中展示。
+- `proxycheck.io` v3 真实匿名响应对照确认 `location.postal_code` 为 `60185`、
+  `location.timezone` 为 `America/Chicago`，插件映射、持久化与 Peek 展示链路保留。
+- 插件删除与信誉映射定向 Vitest 38 项通过；desktop-v2 代理池 Vitest 11 项通过；
+  相关 ESLint 与插件 TypeScript 检查通过。desktop-v2 全量 TypeScript 仅剩
+  `realFingerprints.ts` 既有的 `Uint8Array`/`BlobPart` 错误。
+- `studio.proxy-pool` 源码、构建产物和签名目录升级到 `1.2.2`，包通过 43 方法握手验证；
+  已发布至官方 R2 市场，公开目录回读版本为 `1.2.2`，SHA-256 为
+  `76fa26d4439885527f5e3a69119c87b9ab75c41eb33c337b4efab540596c2eb1`。
+- 本机安装目录仍为 `1.1.0`；未运行应用、Tauri 或 Rust，也未在安装版中复测更新后的插件。
+
+## 2026-11-24 代理池高级筛选与队列检测
+
+- 用户要求密码可直接复制后，插件公开行新增明文 `password`；`proxy.exportUrls` 改为
+  含认证信息的完整 URL，表单、表格与 Peek 不再以“已配置”代替密码。
+  代理池插件源码版本为 `1.2.1`，信誉缓存命名空间提升为 `v2`，避免旧属地缓存隐藏邮编与时区。
+- `proxycheck.io` v3 实际匿名响应已核对：包含 `detections.risk`、代理/VPN/Tor/数据中心、
+  `network.asn`、城市与 `location.postal_code`，因此沿用该免费服务，不增加第二套 API。
+- desktop-v2 代理池页面 Vitest 10 项通过，覆盖全列默认展示、列头升降序、高级筛选面板、
+  出口评分与属性 Badge、邮编、明文密码列、共享 Peek 和批量检测；有界队列单测验证并发上限与完成即补位。
+- 代理池边界解析 Node 测试 6 项通过，包含明文密码保留与旧插件缺字段兼容。
+- 插件定向 Vitest 88 项通过，覆盖明文密码公开行与 URL、邮编/时区信誉映射、历史观测、`proxy.facets` 聚合、
+  按城市、ISP、网络类型和出口评分筛选，以及缺少新字段的旧迁移快照。排除回环传输文件后，
+  插件全量 Vitest 144 项通过；`proxy-transport.test.ts` 的 7 项因沙箱禁止
+  `127.0.0.1` `listen` 而超时，不是业务断言失败。
+- `plugins/proxy-pool` 构建与 `packages/plugin-contracts` 无产物 TypeScript 检查通过；
+  desktop-v2 无产物 TypeScript 仅剩 `realFingerprints.ts` 既有的
+  `Uint8Array`/`BlobPart` 类型错误，代理池相关文件无错误。
+- 已生成并发布 `market/plugins/studio.proxy-pool/1.2.1.nexuspkg` 到官方 R2 市场；
+  公开目录回读为 1.2.1，SHA-256 与本地包一致。真实 Node 进程握手确认声明
+  `proxy.facets` 与 `proxy.exportUrls`，真实 RPC 调用确认 `password` 明文行和含密码导出 URL。
+  未替换本机已安装插件，未运行应用、Tauri 或 Rust，也未验收真实代理连接；
+  上述测试使用受控传输和回环夹具。
+
+## 2026-11-24 跨 Workspace Profile 复制第一阶段
+
+- `@nexus/contracts` 无产物 TypeScript 检查通过；浏览器边界 Vitest 12 项通过，
+  新增用例覆盖完整复制方案往返、未知字段和非法处理类型的拒绝。
+- 新增 `profile-copy` 前端文件、命令策略和 `Application` 的定向 ESLint 通过；
+  相关 TypeScript/Markdown 文件 Prettier 通过；全部改动 Rust 文件 rustfmt 通过。
+- desktop-v2 全量无产物 TypeScript 仍有 4 个既有插件契约错误：缺少
+  `@nexus/plugin-contracts/mail-style`，以及 `previousProxyIpObservations`、
+  `ProxyIpObservation`、`ProxyIpHistorySchema` 未导出。本轮新增文件没有出现在这些错误中。
+- `check:classes` 仍因既有页面失败：4 个类名无法编译、43 个数字尺寸、1 个侧边条和
+  9 个 token 规则命中；输出中没有 `raccoon/profile-copy` 文件。
+- 仓库规则禁止本机 Rust 编译、Rust 测试和 Clippy，因此本轮没有运行这些门禁。
+  未启动真实 CloakBrowser/ShardBrowser 内核，也未验证真实代理、Cookie、扩展、
+  站点存储或 Windows/macOS 双平台目标创建。
+
+## 2026-11-24 desktop-v2 0.2.13 发行候选
+
+- 代理池页面 Vitest 6 项通过，覆盖共享 Peek 布局、当前行、单条和批量检测、检测结果与 IP 历史回读。
+- 邮件阅读器 9 项、Vinted 账号池 17 项、批量 Profile 和激活码 Node 回归 26 项通过。
+- 插件、公开契约、updater 和发行工作流 Vitest 共 34 个文件、420 项通过。HTTP 与 SOCKS5 传输使用本机回环夹具。
+- desktop-v2 无产物 TypeScript、ESLint、allowlist、发行工作流 actionlint 及公开源码边界检查通过。
+- `v0.2.12` 两个 macOS 任务均在构建后创建 Release 时收到 GitHub 403。新流程在打包前用已推送的标签创建草稿，
+  以同一个 Release ID 接收两架构产物，并核对更新清单。最后复跑发行配置、工作流及 updater 回归 15 项通过。
+- GitHub Actions 负责双架构 macOS 打包、原生回归和发布。0.2 完整 Release 会成为 Latest，
+  同一更新清单同步到已安装的早期 0.2 客户端使用的地址。
+
+未在本机编译应用或插件，也未验收真实代理、邮箱、原生 WebView 或安装包。代理池完整 IP 历史
+和原始邮件样式解析需要独立插件包，当前记录覆盖源码检查和受控回归。
+
 ## 2026-11-22 desktop-v2 安装版响应优化
 
 - `NativeWorkspace` 对原生快照做结构比较，相同响应不再广播；Profile 表投影只在 Profile、Folder、代理或加载/错误状态变化时更新。插件目录内容相同则保留原数组引用。
@@ -4521,3 +4875,85 @@ Rust 新增和改动的校验/测试源码未作为已运行的 Rust 验证。
 单独删除端点的服务端保护测试先失败，修改删除实现后通过。TXT 行数与 UTF-8 校验、到期时间转换、续期不重传保持成员均由表单测试覆盖；手动订阅导入、无效行原子拒绝、续期端点 ID 保持及到期解析阻断由现有插件服务用例覆盖。
 
 未执行插件 build、应用 build、Rust 编译/测试/Clippy、真实 Decodo API、代理连通性、应用安装或 Windows 验收。测试只使用合成响应和代理地址。
+
+## 2026-11-24 ShardX 启动参数与官方 Launcher 对照
+
+对照官方 `src-tauri/src/launch.rs::command_line`、`profile_icon.rs`、
+`settings.rs` 与 `sync_bus.rs`，检查 Raccoon 的 `shardx-sdk` 和
+`ShardBrowserProvider` 当前源码。完整参数表与逐项差异见
+[浏览器接入](05-browser-integration.md#2026-11-24-shardx-启动参数与官方启动器对照)。
+
+本轮源码补入 `--shardx-profile-icon`、`--shardx-camera`、
+`--hide-crash-restore-bubble`、独立 `real_screen` 开关、启动前 Widevine 预热，
+并从引擎 `fingerprint.json` 删除 `_meta` 和非 opt-in 的 `ui_language`。
+启动前把 Raccoon Profile 名称写回引擎配置，避免旧 Profile 缺少顶层 `name`。
+换 IP 链路补入独立 `browser_proxy_rotation` 存储、三个 Tauri 命令、代理编辑入口、
+工作台快捷键、Provider 注入与 bus 应答；同步组补入组校验、批量启动、
+Provider 注入、与 Helper 共用的输入中继、暂停/排列/排除/关闭命令和前端 SyncPanel。
+同组 Helper fill 现在向所有未排除成员发送各自的 fill，非同步 Profile 仍只填充自身；
+面板 dismiss 按排序后的字段种类集合判重，页面滚动改变坐标不会重新弹出同一组字段。
+两者均为源码接通，尚未用真实服务商链接或 158 内核做端到端验收。
+换 IP 的成功判定已收紧为“请求前读取当前出口 IP，请求后观察到地址确实变化”；
+没有历史检测记录时也不会再把首次读取误判为变化。
+`chrome://raccoon` 仍不是可选启动页：本地 158 Framework 只注册
+`chrome://shardx`，没有该 WebUI 主机名或可配置别名。Raccoon 侧已补
+`raccoon-capabilities.json` 能力契约：只有具体内核版本的浏览器归档顶层
+声明 `webuiHosts: ["raccoon"]` 时，SDK 才为空起始网址传入
+`chrome://raccoon`；157/158 当前缺少声明，继续回退内核默认页。该检测不按
+版本号推测，也不接受启动参数或用户数据目录里的声明。
+
+| 检查                                                                     | 实际结果                                                                                                                          |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| SDK `browser.rs`、`runtime.rs` rustfmt（edition 2021）                   | 通过，仅格式/语法检查                                                                                                             |
+| Provider、helper、sync、代理库、WindowService、设置、lib rustfmt（2024） | 通过，仅格式/语法检查                                                                                                             |
+| desktop-v2 `tsc --noEmit`                                                | 通过                                                                                                                              |
+| 本次改动文件 ESLint、Prettier                                            | 通过                                                                                                                              |
+| `git diff --check`                                                       | 通过                                                                                                                              |
+| 已安装 `/Applications/Raccoon.app` 字符串核对                            | 无 `shardx-profile-icon`/`shardx-camera`/`shardx-change-ip`/`shardx-sync-group`；有 `restore-last-session`、`shardx-real-screen`  |
+| 官方 `/Applications/ShardBrowser Launcher.app` 字符串核对                | 有 `shardx-profile-icon`；`runtime/profile-icons` 已存在生成 PNG                                                                  |
+| 158 Framework 字符串                                                     | 含 `shardx-profile-icon`、`shardx-camera`、`shardx-real-screen`、`shardx-sync-group`、`shardx-change-ip`；只含 `chrome://shardx/` |
+| 157 Framework 字符串                                                     | 含图标、摄像头、真实屏幕、同步组和 Helper；不含 `shardx-change-ip`；只含 `chrome://shardx/`                                       |
+
+未执行 Cargo 编译/测试/Clippy、Tauri/应用构建、安装包替换、真实 ShardX 内核启动、
+图标视觉检查、真实代理换 IP 或同步输入联调。源码中的参数存在不等于已安装包已包含，
+也不等于闭源内核接受并完成对应动作。当前安装包的浏览器窗口仍会显示内核默认图标；
+必须重新构建并替换安装包后才可能通过 `--shardx-profile-icon` 改变。
+`chrome://raccoon` 仍需修改闭源内核 WebUI，不能用启动参数或本地 HTTP 页面替代。
+新增的能力解析与起始页选择测试已写入源码，但按“不执行构建”约束没有运行
+`cargo test`，不能记作通过。
+
+品牌收口同步修正了 v2 原生侧栏：移除 ShardLogo/ShardMini 标记与 ProxyShard
+商店入口，命令面板不再提供官网和商店命令；Provider `ShardBrowser` 名称、
+Workspace 连接名和 About 页 MIT 归属保留。Settings 的 Helper/同步说明改为
+“Helper 与同步组已接入本机 bus，团队服务器/云同步仍未接入”，不再声称 Helper
+尚未实现。原生入口不挂载 `PsTrialModal`，`proxyshard`/`team` 深链落到设置页；
+ProxyShard 页面和试用弹窗只存在于旧 App 壳，不在原生可达路径上。
+
+原生 ShardBrowser Profile 表单新增“启动时打开（可选）”，复用
+`WindowSettings.startUrl`。编辑时只改该字段也会进入 dirty、`canSave`、保存和
+未保存提示；保存成功后清除该字段的脏状态。新增
+`src/raccoon/native-form-state.test.ts` 2 项，覆盖空白归一化、脏状态与保存后清除。
+
+改动后再次运行 `tsc --noEmit`、新增 Node 单测、改动文件 ESLint/Prettier、相关
+rustfmt 检查和 `git diff --check`，均通过；Raccoon 的 1420/1422 开发端口已停止监听。
+
+## 2026-11-26 摄像头设备名、指纹整库发布与内核前台准备
+
+本轮范围限定在 ShardBrowser Workspace：逐 Profile 摄像头设备名称、官方指纹库
+ETag 条件同步与整库原子发布、创建/导入 Profile 的前台内核准备、本地启动参数
+允许清单。逐 Profile 视频文件、静态图片和屏幕区域仍没有闭源内核的持久化协议，
+没有把路径写进未使用字段冒充已实现。
+
+| 检查                                                  | 实际结果                                                                      |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------- |
+| desktop-v2 `tsc --noEmit`                             | 通过                                                                          |
+| 本轮改动文件 ESLint                                   | 通过                                                                          |
+| 本轮改动文件 Prettier                                 | 通过                                                                          |
+| `launch-args`、原生表单、内核更新、模板预设 Node 测试 | 26 项通过                                                                     |
+| Rust 改动文件 rustfmt（SDK 2021，桌面 2024）          | 通过，仅格式/语法检查                                                         |
+| `git diff --check`                                    | 通过                                                                          |
+| 运行时进程核对                                        | 已停止遗留的 `@raccoon/desktop-v2 desktop:dev`、Tauri CLI、Vite、esbuild 进程 |
+
+未执行 Cargo 编译/测试/Clippy、Tauri/应用构建、真实内核启动、真实 CDN 下载、
+Widevine 更新或摄像头画面验收。新增的指纹库原子发布与无效模板回滚 Rust 测试已写入
+源码，但按“不执行构建”约束没有运行 `cargo test`，不能记作通过。

@@ -40,16 +40,18 @@ export const automationCall = <T = unknown>(
 ) => isNativeRaccoon() ? nativeAutomationApi.call<T>(profileId, method, params) : invoke<T>("automation_call", { profileId, method, params });
 
 /** `restart`: a profile already open without automation is closed and started again with it. */
-export const automationLaunch = (profileId: string, restart = false) =>
-  isNativeRaccoon() ? nativeAutomationApi.launch(profileId, restart) : invoke<number>("automation_launch", restart ? { profileId, restart } : { profileId });
+export const automationLaunch = (profileId: string, restart = false, confirmDirect = false) =>
+  isNativeRaccoon()
+    ? nativeAutomationApi.launch(profileId, restart, confirmDirect)
+    : invoke<number>("automation_launch", { profileId, ...(restart ? { restart } : {}), ...(confirmDirect ? { confirmDirect } : {}) });
 
 export const automationPick = (profileId: string, x: number, y: number) =>
   isNativeRaccoon() ? nativeAutomationApi.pick(profileId, x, y) : invoke<Picked>("automation_pick", { profileId, x, y });
 
 // ---- Runs ----
 
-export const automationRun = (projectId: string) =>
-  isNativeRaccoon() ? nativeAutomationApi.run(projectId) : invoke("automation_run", { projectId });
+export const automationRun = (projectId: string, confirmDirect = false) =>
+  isNativeRaccoon() ? nativeAutomationApi.run(projectId, confirmDirect) : invoke("automation_run", { projectId, confirmDirect });
 export const automationRunStop = (projectId: string) =>
   isNativeRaccoon() ? nativeAutomationApi.runStop(projectId) : invoke("automation_run_stop", { projectId });
 export const automationRunStatus = (projectId: string) =>

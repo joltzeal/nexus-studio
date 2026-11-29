@@ -1,7 +1,10 @@
 import { Activity, lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react'
 import { Button, EmptyState } from '@proxyshard/shardx-ui-kit'
+import { NavExtensionsIcon } from '../../shared/icons'
+import { useT } from '../../shared/i18n'
+import { LoadingRows } from '../../shared/ui/ListStates'
 import { PageHeader } from '../../widgets/PageHeader'
-import { PluginWorkspace } from './PluginWorkspace'
+import { PluginPageLayout } from './PluginLayout'
 import { usePluginCatalog } from '../../raccoon/plugins/catalog'
 import {
   PluginPageLifetime,
@@ -67,6 +70,7 @@ function RetainedAgentWorkspace({
   connectionId: string | null
   onManage: () => void
 }) {
+  const t = useT()
   const [visited, setVisited] = useState(active)
   const [lifetime] = useState(() => new PluginPageLifetime(active))
   useLayoutEffect(() => {
@@ -81,7 +85,7 @@ function RetainedAgentWorkspace({
       <Activity mode={active ? 'visible' : 'hidden'}>
         {(active || visited) && (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <Suspense fallback={<PageHeader title="正在加载 Ecom Agent" />}>
+            <Suspense fallback={<PageHeader title={t('raccoon.plugins.loadingAgent')} />}>
               <SalesAgentPage connectionId={connectionId} onManage={onManage} />
             </Suspense>
           </div>
@@ -100,6 +104,7 @@ export function PluginPage({
   connectionId?: string | null
   onManage: () => void
 }) {
+  const t = useT()
   const plugin = usePluginCatalog((state) => state.plugins.find((item) => item.id === id))
   const relationGate = usePluginCatalog((state) =>
     state.plugins
@@ -114,10 +119,8 @@ export function PluginPage({
   )
   const pending = (
     <>
-      <PageHeader title={plugin?.name ?? '插件'} />
-      <PluginWorkspace>
-        <p>正在加载插件页面</p>
-      </PluginWorkspace>
+      <PageHeader title={plugin?.name ?? t('raccoon.plugins.fallbackTitle')} />
+      <PluginPageLayout list={<LoadingRows card />} />
     </>
   )
   if (id === 'studio.proxy-pool')
@@ -206,23 +209,28 @@ export function PluginPage({
   return (
     <>
       <PageHeader
-        title={plugin?.name ?? '插件'}
+        title={plugin?.name ?? t('raccoon.plugins.fallbackTitle')}
         actions={
           <Button size="xsmall" mode="stroke" variant="neutral" onClick={onManage}>
-            管理插件
+            {t('raccoon.plugins.managePlugins')}
           </Button>
         }
       />
-      <PluginWorkspace>
-        <EmptyState
-          title="此插件的业务页面尚未接入"
-          hint={
-            plugin
-              ? `${plugin.version} · ${plugin.capabilities.join(' · ')}`
-              : '请重新读取插件目录'
-          }
-        />
-      </PluginWorkspace>
+      <PluginPageLayout
+        list={
+          <div className="list-tile flex flex-1 items-center justify-center">
+            <EmptyState
+              icon={<NavExtensionsIcon />}
+              title={t('raccoon.plugins.pageNotConnected')}
+              hint={
+                plugin
+                  ? `${plugin.version} / ${plugin.capabilities.join(' / ')}`
+                  : t('raccoon.plugins.reloadCatalogHint')
+              }
+            />
+          </div>
+        }
+      />
     </>
   )
 }

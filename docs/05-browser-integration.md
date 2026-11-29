@@ -28,15 +28,15 @@ Firefox 与占位 Camoufox 的真实执行仍待协议和 Provider 实现，缺�
 
 v2 原生入口通过 Raccoon adapter 调用 `browser_connection_*`、
 `browser_window_*`、`browser_folder_*` 和 `browser_operation_*`。
-实验室的 ShardBrowser 启用开关采用草稿与保存栏，内核清单、下载及删除直接
+实验室的 ShardBrowser 启用开关采用草稿与保存栏，内核清单、静默更新及删除直接
 调用 Rust 内核服务。Profile 的创建、编辑、详情、启停与删除复用原版表格和
 UI Kit 弹窗框架；Workspace 由已配置连接读取，以 connectionId 隔离。
 创建操作 ID 在一次提交期间固定，结果未知时核对持久操作，应用重启后仍可恢复。
 `browser_operation_get` 可读回明确失败或已提交的单条操作。
 Folder 使用 UUID 及连接范围，新数据库 schema 为 4。
 
-原生开发和发行共用 `apps/desktop/src-tauri/tauri.conf.json`。
-普通浏览器打开 Vite 地址时进入明确标注的样例预览。
+原生开发入口使用 `apps/desktop/src-tauri/tauri.v2.conf.json`，0.1 默认发行
+脚本仍使用旧前端。普通浏览器在原根地址进入明确标注的样例预览。
 受控 Raccoon IPC 的前端生命周期测试已执行；Rust 编译、真实内核、代理、
 原生重启及 Windows 验收尚待完成。实际检查见质量记录。
 
@@ -60,6 +60,11 @@ SDK 源码位于 `packages/shardx-sdk/`，保留上游 MIT 许可，添加了本
 当前源码尚未运行 Rust 编译、安装、代理实测或 Windows/macOS 真机启动；
 SDK 内核下载现读取 Raccoon 应用代理设置，手动/系统代理无法解析时不回退直连。
 该下载链路仍须使用真实网络进行验证。
+ShardBrowser 与 CloakBrowser 的实验室页面共用静默版本判定：本机已安装版本达到
+最新版本时只显示“已是最新版本”，不显示下载入口；低于最新版本时才自动后台下载，
+不要求用户检查或指定版本。旧桌面入口和 v2 都在应用壳中启动更新器，页面只消费
+状态；检查失败、未激活和下载失败分别保留真实状态。完整规则见
+[浏览器内核](27-browser-kernels.md)。
 
 > 0.2 重写分支现状：新工作区会自动建立常开的 `builtin-bitbrowser` 接入；
 > 比特浏览器是默认 Provider，实验室只管理其他实验接入。实验室中的
@@ -75,7 +80,7 @@ SDK 内核下载现读取 Raccoon 应用代理设置，手动/系统代理无法
 > Local API 可连接”等描述仅适用于 0.1 历史行为，不能作为 0.2 功能承诺。
 >
 > `apps/desktop-v2` 的实验室已经接入 CloakBrowser 的启用开关、明文激活码回显与校验、
-> 内核检查/下载/指定版本/删除、Profile 创建/编辑/启停/删除、Folder、标签、备注和代理。
+> 内核自动更新状态/删除、Profile 创建/编辑/启停/删除、Folder、标签、备注和代理。
 > CloakBrowser Workspace 复用 ShardBrowser 的大型 Profile 表单、标签栏、属性行和保存栏，
 > Basics 保留名称、Folder、标签、颜色和备注，再接固定内核与起始地址；
 > Fingerprint 沿用 ShardBrowser 指纹标签的分组标题、字段网格和帮助文案，
@@ -592,14 +597,499 @@ Cookie 读写采用官方 Chromium 数据库格式与对应平台 OSCrypt 模式
 每次打开创建弹窗生成一次，弹窗会话内保持稳定，并避开当前列表已有名称。
 ShardBrowser 启动错误按代理配置、代理出口检查、Profile 占用、CDP 建立和内核执行分类。
 底层错误文字经过安全映射后写入操作记录，代理凭据保持在瞬时启动边界内。
+绑定代理的启动前出口识别与代理页测试使用同一 provider 链
+（`ip-api.com` → `ipapi.co` → `ipwho.is`），不硬编码单一 geo 服务；
+全部来源失败时阻断启动并保留原因，不回退直连或用 UTC 冒充自动匹配结果。
 创建、更新和启动的操作意图只持久化代理模式、代理库 ID、插件 ID 与端点 ID 等来源引用；
 解析后的代理连接 URL 不写入 operation payload。创建重试会从原始引用重新解析本次凭据，
 更新恢复只使用提交前生成的字段摘要核对远端结果，启动恢复只观察 Provider 状态。
 旧调用方提交的 inline 手动代理会先规范化到 Rust 代理库的稳定引用，再准备 Profile 操作意图。
 已有数据库中的历史 operation 记录不会在正常启动时自动改写，后续清理采用显式维护流程。
 
-移入回收站保留 Profile 及浏览器数据，支持恢复与显式永久删除。
-原生回收站采用手动清理策略，保留期限与未统计的磁盘大小以无数据状态展示。
+所有 Workspace 都可移入 Raccoon 回收站，保留 Profile、Folder 与标签关系，并支持
+恢复与显式永久删除。**7 天自动过期与移入时剔除缓存是 ShardBrowser 专属策略**：
+仅 `provider_id='shardbrowser'` 的条目在 `deleted_at + 7 天` 到期，并在回收站
+列表读取和应用启动时清扫；其他 Provider 的条目返回 `expires_at=null`，由各自
+Provider/产品策略管理，Raccoon 不自动过期，也不删除其缓存。
+
+ShardBrowser 条目移入回收站时先提交 SQLite 标记，再尽力清除可重建缓存；缓存清理
+失败不会回滚已提交的回收站状态。清理范围包括 `Cache`、`Code Cache`、GPU/Shader/
+Dawn/Media cache、Service Worker 缓存和 Shared Dictionary；`Default/Cookies`、
+`Default/Login Data`、`Default/Local Storage`、`Default/IndexedDB`、
+`profile.json` 与 `fingerprint.json` 保留。其他 Workspace 不会执行这套 ShardBrowser
+目录清理。`size_bytes` 仍未统计，界面显示为无数据。
 
 配置 JSON 导入创建新 UUID，并清空导入文件中的原 Workspace 标签 ID，
 避免把其他接入的业务引用写入本机。代理 ID 由本机代理库校验，缺失时显示错误。
+
+## 2026-11-25 命名 Profile 模板（源码接入）
+
+ShardBrowser Workspace 新增按 `connectionId` 隔离的命名 Profile 模板。
+Rust 在 `profile_templates` 表保存模板名称、默认标记、Folder、标签、
+指纹来源 ID 和可复用设置；同一 Workspace 内名称大小写不敏感唯一，
+最多一个默认模板。模板不保存 Profile 名称、备注、指纹本体、Cookie、
+浏览器数据或密码。Folder、标签和代理引用在保存时按当前 Workspace
+或全局代理库校验，拒绝跨 Workspace 引用。
+
+设置页“Profile 默认设置”现在可查看、从现有 ShardBrowser Profile 创建、
+切换默认和删除模板。新建 ShardBrowser Profile 时，默认模板会恢复
+可复用设置、Folder、标签、来源指纹和颜色；调用方显式选择的代理优先，
+模板代理只在调用方未指定代理时应用。编辑已有 Profile 不重新套模板，
+模板读取失败也不会阻止编辑表单打开。模板组仅在当前 Workspace 为
+ShardBrowser 时显示；Rust 对模板的读写继续校验 `provider_id='shardbrowser'`，
+其他接入不能借用此模板模型。
+
+新建 ShardBrowser Profile 的表单已提供逐次模板选择：默认模板预先选中并应用，
+操作者可在保存前切换任一模板；模板会恢复可复用设置、Folder、标签、来源指纹、
+颜色和模板额外启动参数。调用方显式选择的代理优先于模板代理。表单内也可把当前
+字段直接“另存为模板”，支持名称和默认标记，不需要先创建 Profile。设置页继续
+提供模板查看、从现有 Profile 创建、切换默认和删除。
+
+模板来源记录具体指纹来源 ID 和规范化后的操作系统来源；模板创建时，来源 ID 在
+当前指纹库存在就优先使用，缺失时按来源 OS 随机选一条，没有匹配 OS 时再回退全库，
+与官方 Launcher 的 `template_fingerprint` 语义一致。普通创建和临时 Profile
+仍严格解析显式 `fingerprintId`，不会静默改抽其它指纹。本轮只有源码和前端状态
+转换测试，未用真实模板启动内核。
+
+HTTP API 与 MCP 已暴露模板列出、保存、删除和从模板创建。
+`POST /templates/:id/profiles` 要求调用方提供稳定 `operationId`，同一操作重试
+会复用已持久化的创建输入，不会重新抽取指纹或名称。标签在创建前写入
+`_meta.raccoon_tag_ids`；若创建成功而标签分配失败，使用同一 `operationId`
+重试会从持久化输入恢复标签并再次分配，不再要求新操作。创建输入与标签写入
+仍是两个本地事务，不是跨表原子事务。返回对象带 `templateId` 和
+`fingerprintId`，缺失的代理、扩展和标签引用不会写入新 Profile。
+
+本轮通过 desktop-v2 TypeScript 无产物检查、变更文件 ESLint、Prettier
+和 `profile_templates.rs` 的 rustfmt 检查；未执行 Cargo 编译/测试、
+Tauri/应用构建、真实 SQLite 迁移或真实内核启动。
+
+## 2026-11-25 额外启动参数（受管源码接入）
+
+ShardBrowser Workspace 的“Profile 默认设置”新增专属“额外启动参数”字段，保存在
+`workbench_settings.extra_launch_args`；每个 ShardBrowser Profile 的编辑表单
+另有 `WindowSettings.extra_launch_args`。其他 Workspace 不显示该设置组，后端也
+拒绝在非 ShardBrowser Profile 上保存非空逐 Profile 参数。启动时先追加全局参数，
+再追加当前 Profile 参数，最后才传入位置参数 `startUrl`。SDK 仍在所有受管开关之后
+写入这些参数，因此未受管开关可以覆盖前面的重复项；逐 Profile 值不会写回全局设置。
+
+tokenizer 与官方 Launcher 一致：空白分隔，单/双引号可包含空格，接受
+`-` 和 `--` 前缀。以下开关由 Provider 所有，设置保存和启动解析都会拒绝：
+用户目录、指纹文件、代理、调试端口/地址/管道、扩展加载、Automation、Helper、
+同步组、换 IP、图标、名称胶囊、摄像头、真实屏幕、Android media、
+Widevine/恢复会话、语言、窗口尺寸和启动最大化。前端对
+`--no-sandbox`、`--disable-web-security`、证书忽略和外部扩展等危险但未受管
+的开关显示非阻断警告；它们不会绕过 Provider 的受管参数检查。
+
+设置页另有 ShardBrowser 专属的“启动参数允许清单（本地）”，支持
+`--flag`、`--flag=exact` 和 `--flag=prefix*` 三种规则，最多 64 条。开关名
+大小写不敏感，值保持大小写敏感；受管开关即使出现在清单中也会被拒绝。空清单
+表示只保留受管开关保护、不额外收窄其他参数。该清单只属于当前 Raccoon
+Workspace，和官方团队 Spaces 的服务端参数 allowlist 不是同一机制；Raccoon
+没有团队、成员或服务端下发策略，不能把它描述成官方团队限制。
+
+本轮新增 `launch_args.rs` 单元测试覆盖 tokenizer、受管参数拒绝和数量/长度上限，
+desktop-v2 新增 `launch-args.test.ts` 覆盖同样的前端校验及风险提示。
+未执行 Cargo 编译/测试、真实内核启动或实际参数效果验证。
+
+## 2026-11-24 跨 Workspace Profile 复制（第一阶段）
+
+本阶段仅开放 **CloakBrowser → ShardBrowser**，入口为 Profile 行菜单、Peek 菜单
+和命令面板的“复制到其他 Workspace”。反向复制、AdsPower、比特浏览器和
+AliasMode 之间的复制尚未实现；不能把本入口描述成通用厂商迁移。
+
+Rust 持有完整流程，前端只读取预览并触发执行：
+
+- `browser_window_copy_prepare` 读取源 Raccoon 记录、源 Workspace 连接名、
+  源 Folder 和标签、代理来源及运行状态；源必须为 `stopped`。源使用
+  Provider 代理时直接拒绝，避免静默改直连。
+- 目标必须是已启用、作用域已确认、探测可达且 `capabilities.create` 的
+  ShardBrowser 连接，探测返回的 `scopeId` 必须与连接已确认的 `scopeId` 一致，
+  并至少有一个已安装内核。目标内核只从本机已安装列表选择，不触发下载。
+- 复制计划保存在 Rust 内存中，10 分钟过期；应用重启后计划失效，必须重新生成。
+  计划包含字段处理清单、目标 Folder/标签/代理摘要、延后对象和警告。
+- `browser_window_copy` 重新校验源记录摘要、源停止状态、目标连接 revision、
+  探测作用域和内核存在性；随后在目标 Workspace 解析或创建 Folder、复用同名标签，
+  最后调用现有 `WindowService::create`，复用创建操作日志、Provider 收据和恢复逻辑。
+
+字段规则：
+
+- 名称、备注、业务平台、起始地址、CPU 核心、内存、时区、语言、屏幕尺寸、
+  平台版本和噪声开关按目标能力转换；名称默认生成不重名的“源名称 副本”。
+- 源指纹的 UA、Client Hints、WebGL/WebGPU、WebGPU 适配器、硬件选择器和指纹种子
+  不直接复制。目标按源操作系统与 GPU 厂商重新选择已安装内核的指纹模板，
+  每次生成方案在匹配候选中重新抽取，降低同一源多次复制共用模板的概率；
+  ShardBrowser 的 seed 由 Raccoon 为新 Profile 重新生成。
+- 代理全量跟随：直连、手动代理、代理插件及代理库 ID/端点引用原样写入目标；
+  不复制明文凭据到预览或日志。
+- 界面默认按源 Folder 名称在目标重建；目标已有同名 Folder 时复用并提示。标签按
+  名称在目标重建，同名标签沿用目标颜色；Profile 标签关系只写入新 Profile。
+- 固定 WebRTC IP 本阶段降级为 `auto` 并给出警告；源 `nativeFingerprint` 不能
+  原样复用，也按目标模板重新生成。
+
+本阶段明确不复制：Cookie、浏览器扩展、站点存储（localStorage/IndexedDB/OPFS/
+站点会话）、Raccoon 插件业务关联，以及 CloakBrowser 的存储配额、第三方
+Cookie、SAPI、触控点、搜索引擎、透明代理和便携 Cookie 等无等价目标字段。
+Cookie 选项在界面保留为禁用占位；执行前即使请求 `includeCookies: true` 也会返回
+`unsupported`，不会静默跳过。
+
+执行失败时，目标 Folder 或标签可能已经创建；它们可以保留复用或手工删除，
+但不会因此重复创建 Profile。复制计划过期、源变化、目标连接变化和内核删除都会
+要求重新生成方案，不会盲目重试。
+
+实现位于 `apps/desktop/src-tauri/src/core/profile_copy.rs`。`PortableProfileV1`
+是后续完整迁移对象的扩展点；新增 Cookie、扩展、站点存储或插件关系时，必须先有
+已验证的源读取与目标写入契约，再扩展该结构，不能把 CloakBrowser 指纹 JSON
+直接序列化给其他 Provider。
+
+本轮只完成源码接入和契约检查；未在本机编译 Rust、启动真实 CloakBrowser/
+ShardBrowser 内核或验证真实代理、Cookie 和目标 Workspace 联调。真实双平台
+验收仍需单独执行。
+
+## 2026-11-24 ShardX 启动参数与官方启动器对照
+
+官方 ShardBrowser Launcher 的启动参数以 `src-tauri/src/launch.rs` 的
+`command_line` 为准；下面的“Raccoon”列是本仓库 `shardx-sdk` 与
+`ShardBrowserProvider` 当前源码实际生成的开关。本轮未编译、未重装应用，
+因此不能把源码差异当作已通过运行验证的结果。
+
+### 自定义图标
+
+官方启动器先用 `profile_icon::ensure_icon(runtime_dir, name, color)` 在运行时目录
+生成 512×512 PNG，再把它作为绝对路径传给引擎：
+
+```text
+--shardx-profile-icon=/.../profile-icons/<hash>.png
+```
+
+开关缺失时引擎回退到自带的 Chromium/ShardX 图标。Raccoon 之前没有传这个开关，
+所以从旧包打开的窗口显示默认图标；现在
+`apps/desktop/src-tauri/src/core/browser/shardbrowser_icon.rs` 会按 Profile
+`name` 和 `_meta.color` 生成 PNG，并在启动前写入 `LaunchOptions.profile_icon`。
+图标缓存位于
+`<profiles_root>/shardbrowser/profile-icons/<sha256>.png`。当前已安装的
+`/Applications/Raccoon.app` 不含这条链路；`target/debug/nexus-desktop` 含有早期
+图标实现。本机数据目录已经出现 `profile-icons/*.png`，说明当前源码路径能够生成
+图标；但旧安装包仍不会把文件交给内核，不能作为最新源码已实机通过的证据。要验证
+本轮结果，必须在获准后重新构建并实际启动一个 ShardBrowser Profile。
+
+`--shardx-profile-icon` 提供 Profile 的运行时图像。官方 `profile_icon.rs` 注释明确
+把 Dock、taskbar 和 Alt-Tab 作为区分多个窗口的目标，因此不能简化成“只换窗口
+图像、不改 Dock”。不过当前安装包尚未重建，macOS Dock 的最终覆盖行为仍待实机
+验证。
+
+它不改写应用包身份。本机 157/158 引擎包的 `Info.plist` 仍是
+`CFBundleName=ShardX`、`CFBundleDisplayName=ShardX`、
+`CFBundleIdentifier=org.chromium.Chromium`；菜单栏应用名、进程名和 `.app` 包内
+静态图标资源不会因为 `--shardx-profile-icon` 变成 Profile 名或 Profile 图像。
+要改应用包名称、包身份或 Finder 中显示的静态应用图标，必须改引擎包元数据并处理
+签名，不能靠启动参数完成。
+
+官方图标是 Noto Sans Bold 字体＋平台形状＋品牌标记；该字体不含 CJK 字形，
+因此中文名不会按字形排版，缺失字符由字体自身的 notdef 处理。Raccoon 当前是
+圆角方块＋内置 5×7 字形，只覆盖 ASCII，非 ASCII 名称会显示为 `PROFILE`，
+但底色仍由原名称派生，因此不同中文名称至少不会共用同一种颜色。
+
+官方没有 `--shardx-profile-name=<name>` 这个开关。Profile 名称是
+`fingerprint.json` 里的顶层 `name` 字段，由引擎显示到窗口标题和地址栏；
+`--shardx-hide-profile-name` 只是隐藏它，`--shardx-profile-pill-color` 只改
+名称胶囊颜色。应用包身份、菜单栏应用名和进程名来自引擎包 `Info.plist`，仍是
+`ShardX`；Profile 运行时图像由 `--shardx-profile-icon` 单独提供，两者不是同一个
+字段。
+Raccoon 在启动前把 `WindowRecord.name` 写回引擎配置，避免旧 Profile 的
+`fingerprint.json` 缺少名称时退回引擎默认标题；该字段只影响显示，不参与冻结的
+指纹身份。
+
+### 官方注入清单
+
+| 参数                                                        | 官方条件                                                    | 作用                                                |
+| ----------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------------- |
+| `--fingerprint-profile=<file>`                              | 总是                                                        | 指纹 JSON 路径                                      |
+| `--user-data-dir=<dir>`                                     | 总是                                                        | Profile 数据目录                                    |
+| `--no-first-run`                                            | 总是                                                        | 跳过首次运行流程                                    |
+| `--shardx-profile-icon=<png>`                               | 图标生成成功                                                | Profile 运行时图标；官方目标含 Dock/taskbar/Alt-Tab |
+| `--shardx-hide-profile-name`                                | 设置关闭“显示 Profile 名称”                                 | 隐藏地址栏/标题中的 Profile 名                      |
+| `--shardx-profile-pill-color=<hex>`                         | 显示名称且配置了颜色                                        | 地址栏名称胶囊颜色                                  |
+| `--disable-extensions-except=<list>`                        | 旧内核或团队 Profile                                        | 限制可加载扩展                                      |
+| `--load-extension=<list>`                                   | 有扩展                                                      | 加载扩展                                            |
+| `--shardx-extension-library=<dir>`                          | 新内核                                                      | 扩展库根目录                                        |
+| `--disable-features=WebGPU`                                 | 指纹没有 `webgpu`                                           | 模拟无 WebGPU                                       |
+| `--hide-crash-restore-bubble`                               | 非 headless 且非 CDP                                        | 抑制崩溃恢复气泡                                    |
+| `--proxy-server=<url>`                                      | 绑定代理                                                    | 代理                                                |
+| `--enable-quic` / `--disable-quic`                          | 绑定代理                                                    | 按 UDP 探测结果启用/禁用 QUIC                       |
+| `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` | WebRTC `block`/`tcp_only`                                   | 禁止非代理 UDP                                      |
+| `--shardx-webrtc-policy=block` / `tcp_only`                 | 对应模式                                                    | 引擎 WebRTC 策略                                    |
+| `--shardx-webrtc-public-ip=<ip>`                            | `tcp_only` 且已知出口 IP                                    | ICE 公网 IP 伪装                                    |
+| `--shardx-real-screen`                                      | 全局“真实屏幕”且非手机、非手选屏幕                          | 使用宿主屏幕参数                                    |
+| `--shardx-bus=127.0.0.1:<port>`                             | 启动器 bus 已就绪                                           | 浏览器到启动器的回环通道                            |
+| `--shardx-bus-token=<token>`                                | 同上                                                        | bus 准入令牌                                        |
+| `--shardx-sync-profile=<profile-id>`                        | 同上                                                        | bus 中的 Profile 身份                               |
+| `--shardx-sync-group=<group>`                               | 同步启动                                                    | 输入同步组                                          |
+| `--shardx-helper`                                           | 设置开启 Helper                                             | 生成资料/表单填充 Helper                            |
+| `--shardx-camera`                                           | 设置开启虚拟摄像头                                          | 引擎虚拟摄像头；来源在运行中工具栏选择              |
+| `--shardx-change-ip`                                        | 代理有换 IP 链接且 bus 已就绪（157 不识别，158 已含该开关） | 浏览器内换 IP 动作                                  |
+| `--shardx-change-ip-key=<hotkey>`                           | 同上且快捷键非空                                            | 换 IP 快捷键                                        |
+| `--remote-debugging-port=0`                                 | 自动化启动                                                  | 随机 CDP 端口                                       |
+| `--remote-allow-origins=*`                                  | 自动化启动                                                  | 允许 CDP 来源                                       |
+| `--shardx-automation`                                       | 自动化启动                                                  | 启用 Motion 自动化域                                |
+| `--headless=new`                                            | headless                                                    | 无头模式                                            |
+| `--ozone-platform=x11`                                      | Linux、有 `DISPLAY`、且无用户覆盖                           | 固定 X11                                            |
+| `--shardx-android-media`                                    | Profile 声明手机且 `_meta.android_media`                    | Android 媒体能力                                    |
+| 设置中的额外启动参数                                        | 用户填写                                                    | 最后追加，重复项覆盖前面的开关                      |
+
+官方启动器不传启动 URL，也不传 `--restore-last-session`。新标签页/主页由引擎内置的
+`chrome://shardx` 提供；Profile 的“启动时”行为由浏览器自身设置决定。官方也不改
+应用包名或可执行文件名：Profile 名称只影响地址栏/窗口标题，图标只提供运行时图像。
+
+摄像头也是同一模式：官方 Launcher 只传全局 `--shardx-camera`，视频文件、静态
+图片和屏幕区域由运行中浏览器的 `CameraToolbarButton` / `CameraPanel` 选择，
+不进入 `Preferences` 或启动器启动参数。Raccoon 在官方开关之上增加了逐 Profile
+的“摄像头来源”：跟随全局、ShardX 虚拟摄像头、OBS 虚拟摄像头（跟随指纹特征）、本机摄像头。
+
+- 选“OBS 虚拟摄像头（跟随指纹特征）”（`obs`，当前 macOS 已接入；非 macOS 启动时明确报错拒绝，不回退暴露真机相机）时：不传 `--shardx-camera`，启动器向浏览器进程树注入 `libraccoon_obs_camera_bridge.dylib`（由 `build.rs` 以通用双架构 `arm64`/`x86_64` 编译并 `adhoc` 签名），在 `AVCaptureDALDevice` 层自动挂起非 `OBS Virtual Camera` 的宿主相机，并将 `OBS Virtual Camera` 的 `localizedName`/`modelID`/`position` 映射为当前 Profile 指纹对应的摄像头特征（优先使用 `media_devices.video_input_labels` 首条非空名称，留空时按指纹系统与机型确定性生成并写入本次启动 `fingerprint.json`），从而无需注入网页脚本即可让 `enumerateDevices()` 与 `MediaStreamTrack.label` 原生一致。
+- 选“本机摄像头”（`host`）时不传 `--shardx-camera`，页面直接枚举宿主设备。
+  这仍不是 OBS RTMP/WHEP 网络推流接入。
+
+设备名称是内核原生能力，但只覆盖 `enumerateDevices()` / 授权选择器：内核读取
+`fingerprint.json` 的 `media_devices.video_input_labels`，按视频输入序号替换枚举
+标签。2026-11-26 在本机 158.0.8127.36 实测：宿主摄像头与 `--shardx-camera` 的
+`enumerateDevices()` 都会显示指纹名称，但 `MediaStreamTrack.label` 仍是系统设备名
+（虚拟摄像头固定为 `Camera`），且 `getSettings().deviceId` 与枚举项可直接对应。
+因此它不是完整的摄像头身份伪装，页面可以对比 track 标签和枚举标签。
+多摄像头时标签按 OS 枚举顺序与数组下标对应；Profile 表单按视频输入数量逐项编辑，
+留空项会回退到该设备的真实名称（158 实测），因此可以把 OBS 所在位置的项单独写成
+指纹名称。摄像头数量应与系统实际设备数一致；多出的项会暴露一个占位设备。
+Raccoon 不再注入页面脚本覆盖，避免用可检测的方式掩盖差异。要让 track 标签也一致，
+必须由内核在 `MediaStreamDevice` / `ShardXCamera` 层使用指纹名称，或提供系统级虚拟摄像头；
+视频文件、静态图片和屏幕区域仍必须在内核摄像头面板中选择。
+在闭源内核提供稳定的来源持久化协议或控制命令前，Raccoon 不能伪造这些字段，
+也不能把“运行中手工选择”描述成已保存的自动启动配置。
+
+因此“自动打开网址”有两个不同来源：官方 Launcher 完全交给浏览器自己的
+“On startup”设置；上游 SDK 在非 headless、非 CDP 启动时强制
+`--restore-last-session`，会覆盖该设置。Raccoon 当前源码不传 restore 开关，
+只在 `settings.start_url` 非空时把经过校验的 HTTP(S) 地址作为位置参数传入；
+该参数不会注册新的 `chrome://` 页面。原生 ShardBrowser Profile 表单已开放
+“启动时打开（可选）”：留空不传位置参数，由内核自己的启动页设置决定；填写后
+只接受不含账号密码的 HTTP(S) 地址。该字段复用 `WindowSettings.startUrl`，
+创建、编辑、脏状态和未保存提示走同一路径。
+
+### 官方调用链与非 argv 注入
+
+官方 UI 的启动入口最终都落到 `launch_using`：先校验数据迁移/空间切换/内核更新锁，
+再按权限取出 Profile、代理、扩展和 bookmarks，随后 `start_browser` 依次执行
+auto 字段解析、窗口补全、`fingerprint.json` 写入、Widevine 预置、图标生成、
+Folder bookmarks 写入、代理 UDP/出口 IP 探测，最后才由 `command_line` 组装参数并
+spawn 引擎。Raccoon 走的是
+`browser_window_start → WindowService → BrowserProvider::start_profile →
+shardx::launch_pinned_cdp → Browser::launch_pinned`，没有官方的空间/团队/权限对象，
+且始终启用 CDP。
+
+除命令行外，官方还会向 Profile 目录写入：
+
+| 载体                                     | 内容                                                                                                                                                                   |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<user-data-dir>/fingerprint.json`       | 去掉 `_meta` 后的完整指纹；顶层 `name` 是窗口标题/地址栏名称；`ui_language=profile` 才保留该字段；屏幕、窗口、时区、语言、地理定位、WebRTC、WebGPU、噪声种子等都在这里 |
+| 运行时目录的 `profile-icons/<hash>.png`  | 512×512 的 Profile 图标；只通过 `--shardx-profile-icon` 交给引擎                                                                                                       |
+| `<user-data-dir>/WidevineCdm/<version>/` | 预置/收割的 Widevine CDM，并写 component hint                                                                                                                          |
+| `<user-data-dir>` 的 bookmarks 文件      | Folder 绑定的书签，启动前合并                                                                                                                                          |
+| 扩展目录                                 | 通过 `--load-extension` / `--shardx-extension-library` 交给引擎                                                                                                        |
+| `<user-data-dir>/DevToolsActivePort`     | CDP 启动后由引擎写入，启动器读取端口和路径                                                                                                                             |
+
+官方不写应用包名、进程名、Dock 名称或 `chrome://` 注册表；这些不在 Profile
+配置或 argv 的可覆盖范围内。
+
+官方 Rust SDK 又是另一条路径：它不生成也不传 `--shardx-profile-icon`，并且在
+非 headless、非 CDP 启动时会追加 `--restore-last-session`。Raccoon 的 SDK 采用
+Launcher 语义，不传 `--restore-last-session`，同时补了图标开关；Raccoon 的
+ShardBrowser Provider 当前始终走 CDP，因此官方 SDK 的 restore 分支本来也不会触发。
+
+### Raccoon 当前注入清单与差异
+
+| 参数                                                                              | Raccoon 条件                                                                     | 与官方差异                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--fingerprint-profile`、`--user-data-dir`、`--no-first-run`                      | 总是                                                                             | 一致                                                                                                                                                                                                                                                                                                                                                                                        |
+| `--shardx-profile-icon=<png>`                                                     | 图标生成成功                                                                     | 已补；生成风格不同。当前安装包是旧构建，尚未把该参数交给内核                                                                                                                                                                                                                                                                                                                                |
+| `--shardx-hide-profile-name`                                                      | 工作台关闭“显示 Profile 名称”时                                                  | 已接入；开启时仍显示名称                                                                                                                                                                                                                                                                                                                                                                    |
+| `--shardx-profile-pill-color`                                                     | 配置 `_meta.color`                                                               | 与官方显示名称分支一致                                                                                                                                                                                                                                                                                                                                                                      |
+| `--disable-extensions-except` / `--load-extension` / `--shardx-extension-library` | 有扩展                                                                           | 条件接近，内核能力判断来自本仓库 SDK                                                                                                                                                                                                                                                                                                                                                        |
+| `--disable-features=WebGPU`                                                       | 无 `webgpu` 且非 Linux 桌面                                                      | 官方只判断 `webgpu`                                                                                                                                                                                                                                                                                                                                                                         |
+| `--hide-crash-restore-bubble`                                                     | 非 headless                                                                      | Raccoon 正常路径始终 CDP；官方 CDP 时不加                                                                                                                                                                                                                                                                                                                                                   |
+| `--restore-last-session`                                                          | 源码从不；当前已安装旧包包含该开关                                               | 官方 Launcher 从不；旧 Raccoon 构建可能由更早的 SDK 注入；当前源码与 Provider 路径不会触发                                                                                                                                                                                                                                                                                                  |
+| `--proxy-server`                                                                  | 绑定代理                                                                         | 一致                                                                                                                                                                                                                                                                                                                                                                                        |
+| `--proxy-bypass-list=<-loopback>`                                                 | 绑定代理                                                                         | Raccoon 独有，强制 loopback 也走代理                                                                                                                                                                                                                                                                                                                                                        |
+| `--no-proxy-server`                                                               | 直连                                                                             | Raccoon 独有，显式禁止系统代理                                                                                                                                                                                                                                                                                                                                                              |
+| `--enable-quic` / `--disable-quic`                                                | 绑定代理；SOCKS5 会实时探测 UDP，失败时禁用 QUIC                                 | 与官方接近：Raccoon SDK 用实时 SOCKS5 UDP 探测决定 QUIC；HTTP/HTTPS 代理固定关闭。官方还处理“启动器不能发 UDP”而降级保留 UDP 的分支，Raccoon 没有该分支                                                                                                                                                                                                                                     |
+| WebRTC 三个开关                                                                   | 按指纹；`auto` 在绑定代理但 UDP 不可用时降为 `tcp_only`                          | 与官方接近；官方还会在本机无法发送 UDP 时保留 UDP/auto，Raccoon 直接按探测失败处理                                                                                                                                                                                                                                                                                                          |
+| `--shardx-real-screen`                                                            | 工作台设置 `screen_resolution_mode=real`，且非手机、未设置 `_meta.screen_custom` | 已有全局开关，默认 `fingerprint`，与官方同义；Raccoon 不改写已保存指纹，只请求宿主屏幕。窗口尺寸与宿主屏幕的实机行为尚未验证                                                                                                                                                                                                                                                                |
+| `--shardx-bus` / `--shardx-bus-token` / `--shardx-sync-profile`                   | 总是；每次启动生成独立准入 token                                                 | Raccoon 的 loopback bus 由 Helper 与同步组共用；已实现 Helper 报告、字段面板、单 Profile 与同组 fill、同组 `t` 输入转发、暂停、排列、排除和 close，并按字段种类集合判断 dismiss。与官方完整 bus 的差异是没有 `focus`/`quit` 消息，helper_profiles 不按 trigger kind 过滤；焦点改由 CDP 命令处理                                                                                             |
+| `--shardx-helper`                                                                 | 工作台 `helper_enabled=true`                                                     | 已接入开关；关闭时不注入该参数，本机换 IP/同步组总线仍保留                                                                                                                                                                                                                                                                                                                                  |
+| `--shardx-camera`                                                                 | 工作台 `camera_enabled=true`，且 Profile 未覆盖为“本机摄像头”                    | 已接入全局开关与逐 Profile 来源；`host` 不注入，页面可枚举 OBS Virtual Camera；`virtual` 强制注入。逐 Profile 设备名称按视频输入逐项写入 `media_devices.video_input_labels`，空项回退真实名，内核原生只替换 `enumerateDevices()` 标签；`MediaStreamTrack.label` 仍是系统名或 `Camera`，Raccoon 不做页面脚本覆盖；视频/图片/屏幕区域仍只在内核运行中工具栏选择，官方 Launcher 也没有来源参数 |
+| `--shardx-sync-group`                                                             | `browser_sync_start` / `start_profile_synced`                                    | 已接入组校验、同步启动、面板、暂停、排列、排除和关闭；尚未实机验证输入协议                                                                                                                                                                                                                                                                                                                  |
+| `--shardx-change-ip` / `--shardx-change-ip-key`                                   | 手动或插件代理存在换 IP 链接；快捷键非空才加 key                                 | 已接入代理表、Tauri 命令、代理编辑、设置、Provider 注入和 bus 应答；尚未用真实服务商链接联调；157 Framework 不含该开关，158 Framework 已含                                                                                                                                                                                                                                                  |
+| `--remote-debugging-port=0`、`--remote-allow-origins=*`、`--shardx-automation`    | 总是                                                                             | Raccoon 总是 CDP；官方只在自动化启动时加                                                                                                                                                                                                                                                                                                                                                    |
+| `--remote-debugging-address=127.0.0.1`                                            | 总是                                                                             | Raccoon 独有                                                                                                                                                                                                                                                                                                                                                                                |
+| `--headless=new`                                                                  | headless                                                                         | 一致                                                                                                                                                                                                                                                                                                                                                                                        |
+| `--shardx-android-media`                                                          | 指纹声明手机且 `_meta.android_media`                                             | 与官方条件一致                                                                                                                                                                                                                                                                                                                                                                              |
+| `--ozone-platform=x11`                                                            | 从不                                                                             | Raccoon 未注入；官方仅在 Linux 且检测到 `DISPLAY` 时固定 X11                                                                                                                                                                                                                                                                                                                                |
+| `--use-mock-keychain`（macOS）/`--password-store=basic`（Linux）                  | 总是                                                                             | Raccoon 独有，用于 Cookie 导入导出的 OSCrypt 一致性                                                                                                                                                                                                                                                                                                                                         |
+| `--lang=<locale>`                                                                 | `ui_language=profile` 且有语言                                                   | Raccoon 独有；官方只把 `ui_language` 写进引擎配置                                                                                                                                                                                                                                                                                                                                           |
+| 位置参数 `<start_url>`                                                            | 原生表单“启动时打开”非空                                                         | Raccoon 独有；官方没有 URL 参数；留空不传，仍由内核启动页设置决定                                                                                                                                                                                                                                                                                                                           |
+
+官方还会把设置里的“额外启动参数”解析后追加到命令行末尾，因此操作者的开关可以
+覆盖前面的重复项。Raccoon 已把全局“额外启动参数”加入设置页，并在 Provider
+注入的受管参数之后、位置参数 `start_url` 之前追加；身份、网络、扩展、调试、
+图标、摄像头和窗口尺寸等受管开关会被拒绝，因此它不是任意覆盖，也不能绕过
+Profile 的代理与独占锁。官方团队 Profile 还会追加 team 专用参数和额外的扩展限制，
+Raccoon 没有团队 Profile 概念，不在当前对照范围。
+
+当前安装包与源码不是同一版本：`/Applications/Raccoon.app`（2026-11-22 构建）的
+二进制只有 `--restore-last-session`、`--shardx-hide-profile-name`、
+`--shardx-real-screen` 等旧参数，没有 `--shardx-profile-icon`、
+`--shardx-camera`、`--shardx-change-ip` 或 `--shardx-sync-group`。
+本机 Raccoon 数据目录已在 2026-11-25 00:30 生成一个
+`profiles/shardbrowser/profile-icons/*.png`，说明当前源码路径已经能生成图标；
+但旧安装包二进制不认识 `--shardx-profile-icon`，所以不会把这个文件交给内核。
+因此从当前安装包启动仍会落到内核自带的 Chromium/ShardX 图标，而不是本轮源码
+生成的 Profile 图标。
+官方 `/Applications/ShardBrowser Launcher.app` 的二进制包含
+`--shardx-profile-icon`，其 `runtime/profile-icons` 下已有生成的 PNG，这是同一个
+内核在不同启动器下显示不同图标的原因。重新构建并替换 Raccoon 安装包之前，
+源码改动不会改变现有安装包的行为。
+
+官方安装包也要区分版本：本机 `/Applications/ShardBrowser Launcher.app` 是 2.1.5，
+其二进制含 `--shardx-profile-icon`、`--shardx-camera`、`--shardx-helper`、
+`--shardx-sync-group` 和 `--shardx-real-screen`，但不含 `--shardx-change-ip`；
+GitHub `main` 的 `launch.rs` 已加入换 IP 开关。因此换 IP 对照以 `main` 为准，
+不能拿本机 2.1.5 包的行为反推当前 `main`。
+
+配置文件差异：官方在写 `fingerprint.json` 前删除 `_meta`，并且只在
+`ui_language == "profile"` 时保留 `ui_language`。Raccoon 本轮已改为同样的
+`engine_config` 语义；此前会把 Raccoon 的 `id`、`color`、`gpu_preset_id`、
+`extensions`、`raccoon_tag_ids` 等写进引擎指纹。图标生成和颜色读取在删除
+`_meta` 之前完成，不受影响。
+
+Widevine 差异：官方会从已有 Profile 收割更新版本、并可从 Google 组件服务拉取；
+Raccoon 已接入等价源码链路：在 `<v2>/widevine-cdm` 建中央缓存，启动前扫描所有
+本地 ShardBrowser Profile 的 `WidevineCdm/<version>/` 并按版本号收割最新副本，
+再安装到当前 Profile。缓存过期时向
+`https://update.googleapis.com/service/update2/json` 请求组件更新；有代理时经
+该 Profile 代理，无代理时直连。首次无缓存最多等待 45 秒，已有缓存时后台刷新
+最多 180 秒，5 小时内不重复检查；更新失败不阻断启动。
+
+CRX3 下载同时校验 Google offer 的大小与 SHA-256、CRX3 签名和组件 ID，拒绝 header
+内夹带 ZIP 标记、符号链接和超量解压。上述行为只有源码和单元测试，未进行真实
+Google 网络请求、真实 CDM 播放或跨 Profile 收割实机验收。
+
+### 当前边界与未实机验证
+
+- `chrome://raccoon`：本机 157/158 内核只注册 `chrome://shardx`，二进制里没有
+  `chrome://raccoon` 主机名或可配置的 WebUI 别名。启动参数、`start_url` 或
+  `Preferences` 都不能注册新的 `chrome://` scheme；需要修改闭源内核的 WebUI
+  注册和资源包，不能把本地 HTTP 页面冒充成 `chrome://raccoon`。Raccoon 源码
+  已增加内核能力检测：只有具体内核版本目录的浏览器归档顶层带有
+  `raccoon-capabilities.json` 且声明 `webuiHosts: ["raccoon"]` 时，空起始网址
+  的 Profile 才会显式传入 `chrome://raccoon`；缺少声明时继续使用内核默认页。
+  当前 157/158 都没有该文件，因此实际启动仍不是 Raccoon 页。内核侧交付要求见
+  [`chrome://raccoon` 内置启动页规格](superpowers/specs/2026-11-24-raccoon-webui-start-page-design.md)。
+- 换 IP：源码链路已经覆盖 `browser_proxy_rotation` 表、三个 Tauri 命令、代理编辑
+  弹窗、设置快捷键、Provider 注入和 bus 的 `{"change_ip":true}` 应答；但没有用
+  真实服务商链接验证失败提示或浏览器重连。换 IP 前会先读取当前代理出口 IP，
+  请求接受后轮询代理出口并返回 `before`、`ip`、`country` 和 `changed`；出口未变化
+  按成功但 `changed:false` 处理，不伪装成换 IP 失败；历史检测结果不参与判断。
+  HTTP 与 MCP 使用同一结果。157 内核不认识该开关，只有 158 才具备运行前提。
+- 同步组：源码已覆盖同一 Workspace、至少两个 Profile、去重、手机/桌面不混、
+  手机同尺寸校验，以及批量启动、同步面板、暂停、排列、排除和关闭。输入事件通过
+  与 Helper 共用的 loopback bus 转发；尚未用 158 内核实机验证鼠标/键盘帧格式、
+  手机尺寸、面板窗口和关闭行为。
+- 图标：生成、缓存和注入源码已存在，官方图标与 Raccoon 图标的字体/形状不同；
+  本机数据目录已生成一个 `profile-icons/*.png`，但当前安装包未重建，旧二进制
+  不认识 `--shardx-profile-icon`，尚未实机确认窗口、Dock、任务栏和 Alt-Tab 的最终效果。
+  Raccoon 内置字形只覆盖 ASCII，中文名目前落到 `PROFILE` 占位字样但仍按原名称
+  派生底色；官方 Noto Sans Bold 也不含 CJK 字形，因此双方都尚未做到中文名逐字
+  排版。要显示真实中文名称，后续需引入字体栅格化与可分发的中文字体，或改由
+  前端 Canvas 生成后交给原生层，不能拿占位字样冒充已完成。
+- 摄像头：全局 `camera_enabled`、逐 Profile 来源和 `--shardx-camera` 已接入；
+  `host` 不注入并交由页面枚举宿主设备，`virtual` 强制注入。OBS Virtual Camera
+  属于宿主设备，需在 OBS 中启动虚拟摄像头后由页面选择；真实设备枚举、权限和
+  工具栏交互尚未实机验证。视频文件、静态图片、屏幕区域仍只在内核工具栏选择。
+- 真实屏幕、崩溃气泡和 Widevine：源码已注入/预热/联网更新，但没有在本轮启动
+  真实内核验证宿主屏幕、CDP 启动下的气泡行为、Google 组件更新或 CDM 播放。
+- 旧 Profile 兼容：`settings.shardbrowser = None` 的启动路径也已统一补入摄像头、
+  真实屏幕、崩溃气泡、Android media、WebRTC 和名称胶囊颜色；同样未实机验证。
+- 品牌：v2 侧栏标题和 Raccoon 自有内核/指纹文案已改为 Raccoon／浏览器；
+  原生侧栏已移除 ShardLogo/ShardMini 品牌标记与 ProxyShard 商店入口，命令面板
+  不再提供 shardbrowser.com 和 ProxyShard 页面；Provider 名称、Workspace 连接名、
+  上游 URL 和 MIT 归属仍保留 ShardBrowser。
+  原生入口不挂载 `PsTrialModal`；`proxyshard`/`team` 深链会落到设置页，旧 App
+  壳中的 ProxyShard 页面和试用弹窗不在 Raccoon 原生可达路径上。
+  内核 `Info.plist` 仍是 `CFBundleName=ShardX`、`CFBundleIdentifier=org.chromium.Chromium`，
+  应用名/Dock 名称不能靠 argv 改成 Raccoon，必须改内核包元数据并处理签名。
+
+### 本轮检查
+
+- `rustfmt --edition 2021 --check`：`packages/shardx-sdk/src/browser.rs`、
+  `runtime.rs` 通过。
+- `rustfmt --edition 2024 --check`：Provider、helper bus、sync、代理库、图标模块、
+  WindowService、设置、数据库入口、启动参数和模板模块通过。
+- `pnpm --filter @raccoon/desktop-v2 exec tsc --noEmit` 通过；
+  改动文件的 ESLint、Prettier 和 `git diff --check` 通过。
+- `launch-args.test.ts`、`profile-template-preset.test.ts` 与
+  `native-form-state.test.ts` 共 14 项通过，覆盖启动参数解析/受管开关拒绝、
+  模板设置映射和额外参数脏状态。
+- 2026-11-25 Profile 生命周期与官方平铺字段：`node --test
+packages/automation-mcp/test/client.test.js
+packages/automation-mcp/test/server.test.js` 9 项通过，MCP 工具数为 63；
+  `profile-template-preset.test.ts` 与 `launch-args.test.ts` 10 项通过。
+  `@nexus/contracts`、`@raccoon/desktop-v2` 无产物 TypeScript 检查通过；
+  相关 Rust 文件 rustfmt 和 `git diff --check` 通过。未执行 Cargo 编译/测试。
+- 未执行 Cargo 编译/测试、Tauri/应用构建、真实内核启动或图标实机验证。
+
+## 2026-11-25 官方 Launcher 功能接入差距
+
+以下对照基于官方 README、OpenAPI 和仓库文件树，不以本机安装包版本代替
+`main`。状态只描述当前 Raccoon 源码和已经记录的验证结果；“已接入”不等于
+真实内核、真实代理或双平台验收通过。
+
+| 官方能力                                                           | Raccoon 当前状态                                                                                                                                                                                                                                                                                                                                                                                                                       | 仍未接入的部分                                                                                                                                                                                   |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Profile 工作台：Folder、标签、置顶、克隆、配置导入导出、Cookie I/O | 已接入                                                                                                                                                                                                                                                                                                                                                                                                                                 | 完整会话/站点存储迁移仍只在受管 CloakBrowser 转移链中，不等于通用 ShardBrowser 同步                                                                                                              |
+| 指纹库、硬件随机化、GPU/OS 选择、Android 指纹                      | 已接入 SDK 运行时指纹库、导入和随机化；模板来源支持按 OS 回退，普通创建保持显式来源严格                                                                                                                                                                                                                                                                                                                                                | 完整模板来源选择 UI；库数量随内核/SDK 归档，不单独保证固定 220 条                                                                                                                                |
+| 代理库、批量导入、TCP/UDP/Geo 检测、代理出口一致性                 | 已接入                                                                                                                                                                                                                                                                                                                                                                                                                                 | 官方代理商店/订单入口不属于当前 Raccoon 产品边界                                                                                                                                                 |
+| 内核下载、版本固定、按 Profile 独占启动                            | 已接入；启动取消已贯通到最终 spawn 前；ShardBrowser 与 CloakBrowser 支持静默检查、相等版本不下载和后台安装                                                                                                                                                                                                                                                                                                                             | 自动更新节流、并发下载队列和官方更新通道仍需真实网络验收                                                                                                                                         |
+| 首启自动运行时、指纹库 CDN 与 ETag                                 | 已接入已启用 Provider 的静默检查与后台内核下载；最新版本相等时不再提供下载入口，版本固定和 Profile 独占保持                                                                                                                                                                                                                                                                                                                            | 首次启动补齐其他运行组件、指纹库 CDN/ETag 增量更新和官方运行时完整更新通道仍待验收                                                                                                               |
+| 命名 Profile 模板                                                  | **仅 ShardBrowser Workspace**：默认模板、设置页管理、新建时逐次选择、表单内“另存为模板”；HTTP/MCP 列表、保存、删除和从模板创建；模板带稳定幂等、OS 回退和标签失败重试补偿                                                                                                                                                                                                                                                              | 真实模板创建/启动及双平台 UI 验收                                                                                                                                                                |
+| 扩展库、扩展更新、Folder 书签                                      | 已接入 URL/CRX/ZIP 导入、manifest 元数据、更新检查与应用、Folder 书签合并和启动注入；HTTP/MCP 读写路由已接入                                                                                                                                                                                                                                                                                                                           | Web Store 更新和书签写入尚未在真实内核、真实网络验收                                                                                                                                             |
+| 自定义窗口图标                                                     | 源码已生成 PNG 并注入 `--shardx-profile-icon`                                                                                                                                                                                                                                                                                                                                                                                          | 当前安装包是旧构建；平台专属造型、中文名字形和实机验证未完成                                                                                                                                     |
+| 额外启动参数                                                       | **仅 ShardBrowser Workspace**：全局 ShardBrowser 设置、逐 Profile 字段、官方同义 tokenizer、受管开关拒绝、危险开关警告、受管开关之后追加                                                                                                                                                                                                                                                                                               | 未用真实内核验证开关效果                                                                                                                                                                         |
+| 显示/隐藏 Profile 名称                                             | 已接入设置与 `--shardx-hide-profile-name` 注入                                                                                                                                                                                                                                                                                                                                                                                         | 实机标题/地址栏胶囊验收；名称仍来自 `fingerprint.json`，不是独立 argv                                                                                                                            |
+| 摄像头配置                                                         | **仅 ShardBrowser Workspace**：全局虚拟摄像头开关、逐 Profile 来源（跟随全局 / ShardX 虚拟 / OBS 虚拟摄像头跟随指纹 / 本机摄像头）、模板保存和 `--shardx-camera` 注入；macOS 下 `obs` 通过进程内 AVFoundation 桥接复用本机 OBS Virtual Camera 流，屏蔽其他宿主相机并原生统一 `enumerateDevices()` 与 `MediaStreamTrack.label`；Profile 表单按视频输入逐项保存并在模板中恢复 `media_devices.video_input_labels`；其他接入不读取这些字段 | 非 `obs` 模式下设备名称只原生影响 `enumerateDevices()`；Windows 的 OBS 指纹桥接尚未接入（启动时显式报不支持）。视频文件、静态图片、屏幕区域仍只在内核 `CameraPanel` 中选择；OBS 网络推流尚未桥接 |
+| Android DRM、WebRTC、QUIC                                          | Profile 配置和启动参数透传已接入                                                                                                                                                                                                                                                                                                                                                                                                       | 真实内核上的 L1 应答、UDP relay、QUIC 和 WebRTC 出口行为尚未验收                                                                                                                                 |
+| 自动打开网址                                                       | 已接入：`startUrl` 经校验后作为位置参数                                                                                                                                                                                                                                                                                                                                                                                                | 官方没有该 URL 参数，此项属于 Raccoon 扩展；不能与“恢复上次会话”混为一谈                                                                                                                         |
+| 自定义 GeoIP、探测主机、STUN                                       | 未接入                                                                                                                                                                                                                                                                                                                                                                                                                                 | 官方可选 GeoIP 服务、自定义 URL、TCP/UDP 探测主机和 STUN 地址；Raccoon 使用固定实现                                                                                                              |
+| 直连启动询问                                                       | **仅 ShardBrowser Profile**：Tauri、HTTP、自动化 Run、Agent Job 和前端均要求 `confirmDirect=true`；缺省为拒绝；其他 Provider 的直连启动不借用此规则                                                                                                                                                                                                                                                                                    | 真实内核和批量/Agent 交互验收                                                                                                                                                                    |
+| Helper 开关                                                        | 已接入设置；关闭时不注入 `--shardx-helper`                                                                                                                                                                                                                                                                                                                                                                                             | Helper 的完整 `focus`/`quit` 消息和按 trigger kind 过滤尚未接入                                                                                                                                  |
+| 完整本地 HTTP API                                                  | 已接入 `/profiles` 生命周期、`/profiles/temporary`、`/templates/:id/profiles`、`/running`、`/trash`、`/profiles/:id/launch-cancel`、Cookie 导入导出、Folder、标签、模板、代理、扩展、书签、指纹生成/库、`/automation/*`、`/health`；支持官方平铺 Profile 创建/编辑字段和 `headless`                                                                                                                                                    | 非 CDP 启动；内联代理完整对齐官方“入库、去重、全量测试后绑定”；`headless` 与真实换 IP 尚未实机验证                                                                                               |
+| MCP Profile 编排                                                   | 63 个工具：自动化项目/模块/Fleet，Profile 生命周期、临时 Profile、模板创建、启动取消，以及显式官方平铺创建/编辑；Folder、标签、模板、Cookie、代理、指纹、扩展和书签                                                                                                                                                                                                                                                                    | 官方浏览器 CDP 工具（导航、点击、输入、等待、截图、标签页、网络拦截等）、模板内嵌指纹选择                                                                                                        |
+| 团队 Spaces 与自托管同步                                           | 未接入                                                                                                                                                                                                                                                                                                                                                                                                                                 | 团队、成员权限、邀请、远程 Profile、团队回收站、团队自动化、个人跨设备同步和冲突保留                                                                                                             |
+| 临时/一次性 Profile                                                | 已接入 `POST /profiles/temporary` 和 MCP：普通列表隐藏、停止即永久删除、浏览器自然关闭后清理、启动时清扫崩溃遗留、内联单代理、逐次噪声与刷新率；复用稳定 `operationId`                                                                                                                                                                                                                                                                 | 真实内核关闭事件、崩溃和代理失败路径的实机验收                                                                                                                                                   |
+| 启动取消                                                           | 已接入 Tauri、HTTP 和 MCP；启动开始与最终 `spawn()` 前都会检查，取消且观察为停止时持久化 `cancelled` 并返回 `launch_cancelled`                                                                                                                                                                                                                                                                                                         | 只能在进程 spawn 前取消；未在真实慢启动、代理检测或内核下载路径验收                                                                                                                              |
+| 同步组标签页/扩展弹窗                                              | 部分接入                                                                                                                                                                                                                                                                                                                                                                                                                               | 当前有同步启动、鼠标/键盘转发、填充、暂停、排列、排除；官方还同步标签页和扩展弹窗，并支持 `focus`/`quit` 消息与 trigger kind 过滤                                                                |
+| 回收站保留策略                                                     | **仅 ShardBrowser Profile**：7 天自动过期；列表读取和应用启动清扫，先写标记再剔除缓存，保留 Cookie/登录/LocalStorage/IndexedDB；其他 Workspace 条目 `expires_at=null`，不自动清理缓存                                                                                                                                                                                                                                                  | 真实 Provider 永久删除、重启清扫和 Windows 验收                                                                                                                                                  |
+| Widevine                                                           | **仅由 ShardBrowser Provider 启动路径调用**：中央缓存、跨 Profile 按版本收割、Google 组件更新、CRX3 校验；失败不阻断启动                                                                                                                                                                                                                                                                                                               | 真实 Google 网络、代理路径、CDM 播放和跨 Profile 实机验收                                                                                                                                        |
+| `chrome://shardx` / `chrome://raccoon` 内置页                      | 未接入                                                                                                                                                                                                                                                                                                                                                                                                                                 | 本机 157/158 只注册 `chrome://shardx`；Raccoon 需要内核注册 `chrome://raccoon` 及资源包，不能用本地 HTTP 冒充                                                                                    |
+| 独立 Python / Node SDK                                             | 未接入                                                                                                                                                                                                                                                                                                                                                                                                                                 | Raccoon 当前只有本仓库 Rust `shardx` SDK；官方三语言 SDK 共用同一预启动管线                                                                                                                      |
+| 引导 Tour、首次使用教程                                            | 未挂载                                                                                                                                                                                                                                                                                                                                                                                                                                 | 上游 Tour/Onboarding 组件仍在源码中，但原生入口没有挂载；官方有首次启动和页面级 Tour，Raccoon 当前以空状态和设置说明替代                                                                         |
+| 可移动数据根                                                       | 源码已接入 `data_root_migrate`、迁移锁、复制校验和 Profile/Agent 阻断                                                                                                                                                                                                                                                                                                                                                                  | 真实跨磁盘迁移、断电/中断恢复和 Windows 验收未执行                                                                                                                                               |
+
+优先级建议：
+
+1. 继续补齐 **Profile HTTP API** 的非 CDP 策略和内联代理完整语义；启动取消、
+   官方换 IP 的 `before`/`ip`/`country`/`changed` 返回和 `headless` 已接入源码，
+   但尚未实机验证，生命周期主干仍需真实内核验证。
+2. **MCP Profile 生命周期** 已接入同一 Rust 边界，包括临时 Profile、模板创建、
+   启动取消和官方平铺创建/编辑；下一步补浏览器 CDP 工具，不应各自维护一套
+   Profile 状态。
+3. **团队 Spaces / 自托管同步** 是独立产品面，涉及权限、租约、冲突和加密，
+   不能作为普通 Profile 命令的薄包装。
+4. 摄像头逐 Profile 的 `host` / `virtual` 来源已接入；OBS Virtual Camera 的实机
+   枚举、视频/图片/屏幕区域和 OBS 网络推流桥接仍待真实内核与双平台验收。

@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import type { PluginUiNotice, PluginUiView } from '@nexus/plugin-sdk/ui'
 import { useToastStore, toast } from '../../shared/model/toast'
 import { clip } from '../../shared/lib/clipboard'
+import { t } from '../../shared/i18n'
 import { usePluginCatalog } from './catalog'
 import type { PluginUiTarget } from './ui-session'
 import { PluginUiTaskController } from './ui-task-runtime'
@@ -21,9 +22,11 @@ function showNotice(
     void clip
       .write(notice.copyText!)
       .then(() => {
-        useToastStore.getState().update(id, { action: { label: '已复制', run: copy } })
+        useToastStore.getState().update(id, {
+          action: { label: t('raccoon.pluginRuntime.copied'), run: copy },
+        })
       })
-      .catch(() => toast.fail({ title: '复制失败，请重试' }))
+      .catch(() => toast.fail({ title: t('raccoon.pluginRuntime.copyFailed') }))
     return false
   }
   id = useToastStore.getState().push(
@@ -33,13 +36,15 @@ function showNotice(
       detail: notice.message,
       persistent: true,
       dedupeKey: JSON.stringify([target.pluginId, target.identity, notice.id]),
-      action: notice.copyText ? { label: '复制', run: copy } : undefined,
+      action: notice.copyText
+        ? { label: t('raccoon.pluginRuntime.copy'), run: copy }
+        : undefined,
     },
     null,
   )
   if (notice.tone === 'success' && notice.speech) {
     const failed = () => {
-      if (current()) toast.warn({ title: '验证码语音播放失败，可复制通知中的验证码' })
+      if (current()) toast.warn({ title: t('raccoon.pluginRuntime.speechFailed') })
     }
     void sound
       .play(notice.speech.channel, notice.speech.code)

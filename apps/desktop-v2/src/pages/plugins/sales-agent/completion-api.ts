@@ -22,6 +22,7 @@ import {
   type AgentWorkspaceSave,
 } from '@nexus/plugin-sdk/agent'
 import {
+  activeWorkspaceConnectionId,
   agentId,
   agentNative,
   agentPagination,
@@ -30,6 +31,7 @@ import {
   requireAgentHost,
   agentConnectionId,
 } from './native-boundary'
+import { plansMatch } from './workspace-state'
 
 export type AgentJobControl = 'pause' | 'resume' | 'cancel' | 'takeover'
 
@@ -113,10 +115,16 @@ export async function listAgentWorkspaces(
   kind: 'draft' | 'template' | undefined,
   page = 1,
   pageSize = 20,
+  connectionId: string | null | undefined = activeWorkspaceConnectionId(),
 ): Promise<AgentWorkspacePage> {
   if (kind !== undefined && kind !== 'draft' && kind !== 'template')
     throw new Error('草稿类型无效。')
-  const query = { ...(kind ? { kind } : {}), ...agentPagination(page, pageSize) }
+  const scope = connectionId ? agentConnectionId(connectionId) : null
+  const query = {
+    ...(kind ? { kind } : {}),
+    ...agentPagination(page, pageSize),
+    ...(scope ? { connectionId: scope } : {}),
+  }
   const result = agentReply(
     AgentWorkspacePageSchema,
     await agentNative('sales_agent_workspace_list', query),
@@ -128,40 +136,92 @@ export async function listAgentWorkspaces(
   )
     throw new Error('草稿或模板资料不一致，请刷新。')
   const last = Math.max(1, Math.ceil(result.total / pageSize))
-  return result.page > last ? listAgentWorkspaces(kind, last, pageSize) : result
+  if (result.page > last) return listAgentWorkspaces(kind, last, pageSize, connectionId)
+  if (!scope) return result
+  const items = result.items.filter(
+    (item) => !item.connectionId || item.connectionId === scope,
+  )
+  return items.length === result.items.length
+    ? result
+    : {
+        ...result,
+        items,
+        total: Math.max(items.length, result.total - (result.items.length - items.length)),
+      }
 }
 
-export async function getAgentWorkspace(id: string) {
+export async function getAgentWorkspace(
+  id: string,
+  connectionId: string | null | undefined = activeWorkspaceConnectionId(),
+) {
+  const scope = connectionId ? agentConnectionId(connectionId) : null
   const result = agentReply(
     AgentWorkspaceEntrySchema,
-    await agentNative('sales_agent_workspace_get', { id: agentId(id) }),
+    await agentNative('sales_agent_workspace_get', {
+      id: agentId(id),
+      ...(scope ? { connectionId: scope } : {}),
+    }),
   )
   if (result.id !== id) throw new Error('草稿或模板关系不一致，请刷新。')
+  if (
+    scope &&
+    ((result.connectionId && result.connectionId !== scope) ||
+      (result.data.connectionId && result.data.connectionId !== scope))
+  )
+    throw new Error('草稿或模板属于其他 Workspace，请切换后查看。')
   return result
 }
 
-export async function saveAgentWorkspace(input: AgentWorkspaceSave) {
+export async function saveAgentWorkspace(
+  input: AgentWorkspaceSave,
+  connectionId: string | null | undefined = activeWorkspaceConnectionId(),
+) {
   requireAgentHost()
   const parsed = AgentWorkspaceSaveSchema.parse(input)
+  const explicitScope = connectionId ? agentConnectionId(connectionId) : null
+  if (
+    explicitScope &&
+    ((parsed.connectionId && parsed.connectionId !== explicitScope) ||
+      (parsed.data.connectionId && parsed.data.connectionId !== explicitScope))
+  )
+    throw new Error('草稿或模板属于其他 Workspace，不能跨 Workspace 保存。')
+  const scope =
+    explicitScope ??
+    (parsed.data.connectionId ? agentConnectionId(parsed.data.connectionId) : null) ??
+    (parsed.connectionId ? agentConnectionId(parsed.connectionId) : null)
+  const payload: AgentWorkspaceSave =
+    scope && !parsed.data.connectionId
+      ? { ...parsed, data: { ...parsed.data, connectionId: scope } }
+      : parsed
   const result = agentReply(
     AgentWorkspaceEntrySchema,
-    await agentNative('sales_agent_workspace_save', { input: parsed }),
+    await agentNative('sales_agent_workspace_save', {
+      input: payload,
+      ...(scope ? { connectionId: scope } : {}),
+    }),
   )
   if (
-    result.id !== parsed.id ||
-    result.kind !== parsed.kind ||
-    result.name !== parsed.name ||
-    result.revision !== parsed.expectedRevision + 1 ||
-    JSON.stringify(result.data) !== JSON.stringify(parsed.data)
+    result.id !== payload.id ||
+    result.kind !== payload.kind ||
+    result.name !== payload.name ||
+    result.revision !== payload.expectedRevision + 1 ||
+    (scope && result.connectionId && result.connectionId !== scope) ||
+    !plansMatch(payload.data, result.data, scope)
   )
     throw new Error('草稿保存结果未确认，请先重新读取核对。')
   return result
 }
 
-export async function deleteAgentWorkspace(id: string, expectedRevision: number) {
+export async function deleteAgentWorkspace(
+  id: string,
+  expectedRevision: number,
+  connectionId: string | null | undefined = activeWorkspaceConnectionId(),
+) {
+  const scope = connectionId ? agentConnectionId(connectionId) : null
   const result = await agentNative('sales_agent_workspace_delete', {
     id: agentId(id),
     expectedRevision: AgentWorkspaceEntrySchema.shape.revision.parse(expectedRevision),
+    ...(scope ? { connectionId: scope } : {}),
   })
   if (
     !result ||
@@ -204,17 +264,33 @@ export async function listAgentModelRequests(
 export async function listAgentAttention(
   page = 1,
   pageSize = 20,
+  connectionId: string | null | undefined = activeWorkspaceConnectionId(),
 ): Promise<AgentAttentionPage> {
+  const scope = connectionId ? agentConnectionId(connectionId) : null
   const query = agentPagination(page, pageSize)
   const result = agentReply(
     AgentAttentionPageSchema,
-    await agentNative('sales_agent_attention', query),
+    await agentNative(
+      'sales_agent_attention',
+      scope ? { ...query, connectionId: scope } : query,
+    ),
   )
   checkAgentPage(result, query, result.items.length)
   if (new Set(result.items.map((item) => item.jobId)).size !== result.items.length)
     throw new Error('待处理作业重复，请刷新。')
   const last = Math.max(1, Math.ceil(result.total / pageSize))
-  return result.page > last ? listAgentAttention(last, pageSize) : result
+  if (result.page > last) return listAgentAttention(last, pageSize, connectionId)
+  if (!scope) return result
+  const items = result.items.filter(
+    (item) => !item.connectionId || item.connectionId === scope,
+  )
+  return items.length === result.items.length
+    ? result
+    : {
+        ...result,
+        items,
+        total: Math.max(items.length, result.total - (result.items.length - items.length)),
+      }
 }
 
 export async function listAgentRelated(

@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Checkbox, DialogModal, Tooltip } from '@proxyshard/shardx-ui-kit'
 import { MAX_PRODUCT_IMAGES } from '@nexus/plugin-contracts/products'
-import { listRecords } from '../../../raccoon/plugins/ai-image/api'
+import { listAllRecords } from '../../../raccoon/plugins/ai-image/api'
 import {
   importGenerationProduct,
   type AiProductImportProgress,
 } from '../../../raccoon/plugins/ai-image/product-import'
-import type { RecordPage } from '../../../raccoon/plugins/ai-image/types'
+import type { GenerationSummary } from '../../../raccoon/plugins/ai-image/types'
 import { productError } from '../../../raccoon/plugins/products/form'
 import { productTime } from '../../../raccoon/plugins/products/model'
-import { Pager } from './Pager'
 import { PluginFilterRow, PluginSearch } from '../PluginFilterRow'
 
 const MAX_BATCH = 20
@@ -22,13 +21,13 @@ export function AiImportDialog({
   onImported: () => void
 }) {
   const [request, setRequest] = useState<{
-    page: number
-    pageSize: 20 | 50
     query: string
-  }>({ page: 1, pageSize: 20, query: '' })
+    reload: number
+  }>({ query: '', reload: 0 })
   const [result, setResult] = useState<{
     request: typeof request
-    data?: RecordPage
+    items?: GenerationSummary[]
+    total?: number
     error?: string
   } | null>(null)
   const [selected, setSelected] = useState(() => new Map<string, string>())
@@ -46,14 +45,9 @@ export function AiImportDialog({
   useEffect(() => {
     let live = true
     const timer = window.setTimeout(() => {
-      void listRecords(request.page - 1, request.pageSize, undefined, undefined, {
-        query: request.query,
-      })
+      void listAllRecords(undefined, undefined, { query: request.query })
         .then((data) => {
-          if (!live) return
-          const lastPage = Math.max(1, Math.ceil(data.total / request.pageSize))
-          if (lastPage < request.page) setRequest({ ...request, page: lastPage })
-          else setResult({ request, data })
+          if (live) setResult({ request, items: data.items, total: data.total })
         })
         .catch((cause) => {
           if (live) setResult({ request, error: productError(cause) })
@@ -142,7 +136,7 @@ export function AiImportDialog({
             value={request.query}
             disabled={progress !== null}
             onChange={(event) =>
-              setRequest({ ...request, page: 1, query: event.target.value })
+              setRequest((prev) => ({ ...prev, query: event.target.value }))
             }
           />
           <Button
@@ -151,7 +145,9 @@ export function AiImportDialog({
             mode="stroke"
             variant="neutral"
             disabled={!current || progress !== null}
-            onClick={() => setRequest({ ...request })}
+            onClick={() =>
+              setRequest((prev) => ({ ...prev, reload: prev.reload + 1 }))
+            }
           >
             刷新记录
           </Button>
@@ -166,10 +162,10 @@ export function AiImportDialog({
             {current.error}
           </Alert>
         )}
-        {current?.data && (
+        {current?.items && (
           <>
-            <ul className="m-0 max-h-64 list-none divide-y divide-stroke-soft-200 overflow-auto p-0">
-              {current.data.items.map((record) => {
+            <ul className="m-0 max-h-[320px] list-none divide-y divide-stroke-soft-200 overflow-auto p-0">
+              {current.items.map((record) => {
                 const name = record.title?.trim() || productTime(record.createdAt)
                 const blocked =
                   record.status === 'running' ||
@@ -207,22 +203,15 @@ export function AiImportDialog({
                 )
               })}
             </ul>
-            {!current.data.items.length && (
+            {!current.items.length && (
               <p className="text-secondary text-text-sub-600">没有匹配的生图记录。</p>
             )}
           </>
         )}
-        <Pager
-          page={current?.data ? current.data.page + 1 : request.page}
-          pageSize={request.pageSize}
-          total={current?.data?.total}
-          busy={progress !== null || !current}
-          onChange={(page, pageSize) => setRequest({ ...request, page, pageSize })}
-        />
         {selected.size > 0 && (
           <div className="flex items-center gap-2 text-secondary text-text-sub-600">
             <span>
-              已选 {selected.size} / {MAX_BATCH} 条，可跨页选择
+              已选 {selected.size} / {MAX_BATCH} 条
             </span>
             <Button
               type="button"
@@ -241,7 +230,7 @@ export function AiImportDialog({
             <p role="status" className="m-0">
               正在导入第 {progress.record} / {progress.total} 条
               {progress.detail?.stage === 'copying'
-                ? ` · 已复制 ${progress.detail.completed} / ${progress.detail.total} 张`
+                ? ` / 已复制 ${progress.detail.completed} / ${progress.detail.total} 张`
                 : ''}
             </p>
             <Button
@@ -259,7 +248,7 @@ export function AiImportDialog({
           <ul
             aria-label="导入结果"
             aria-live="polite"
-            className="m-0 max-h-32 overflow-auto ps-5 text-secondary"
+            className="m-0 max-h-[128px] overflow-auto ps-5 text-secondary"
           >
             {results.map((entry) => (
               <li

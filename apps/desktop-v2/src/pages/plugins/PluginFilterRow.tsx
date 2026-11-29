@@ -117,7 +117,7 @@ export function MorePluginFilters({
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        更多筛选{count > 0 ? ` · ${count}` : ''}
+        更多筛选{count > 0 ? ` / ${count}` : ''}
       </Button>
       <Popover
         aria-label={label}

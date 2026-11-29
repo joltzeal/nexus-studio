@@ -15,14 +15,13 @@ import {
   type AgentEventPage,
   type AgentSettings,
 } from '@nexus/plugin-sdk/agent'
-import { listBindings } from './dependencies'
+import { listBindings, getProduct, listBrowserWindows } from './dependencies'
 import type { BindingView } from './dependencies'
-import { getProduct } from './dependencies'
 import type { Product } from '@nexus/plugin-contracts/products'
 import type { PluginView } from '../../../raccoon/plugins/types'
 import { callPlugin } from '../../../raccoon/plugins/call'
-import { listBrowserWindows } from './dependencies'
 import {
+  activeWorkspaceConnectionId,
   agentNative as native,
   agentReply as valid,
   agentId as inputId,
@@ -46,6 +45,7 @@ export interface AgentTarget {
   name: string
   provider: string
   state: string
+  direct: boolean
   account: BindingView['account']
   unavailable: string | null
 }
@@ -87,18 +87,36 @@ export async function createAgentBatch(
   return batch
 }
 
-export async function listAgentBatches(page = 1, pageSize = 20): Promise<AgentBatchPage> {
+export async function listAgentBatches(
+  page = 1,
+  pageSize = 20,
+  connectionId: string | null | undefined = activeWorkspaceConnectionId(),
+): Promise<AgentBatchPage> {
+  const scope = connectionId ? agentConnectionId(connectionId) : null
   const query = pagination(page, pageSize)
   const result = valid(
     AgentBatchPageSchema,
-    await native('sales_agent_batch_list', query),
+    await native(
+      'sales_agent_batch_list',
+      scope ? { ...query, connectionId: scope } : query,
+    ),
   )
   checkPage(result, query, result.items.length)
   if (new Set(result.items.map((batch) => batch.id)).size !== result.items.length)
     throw new Error('Ecom Agent 批次重复，请刷新。')
   const lastPage = Math.max(1, Math.ceil(result.total / query.pageSize))
-  if (result.page > lastPage) return listAgentBatches(lastPage, pageSize)
-  return result
+  if (result.page > lastPage) return listAgentBatches(lastPage, pageSize, connectionId)
+  if (!scope) return result
+  const items = result.items.filter(
+    (batch) => !batch.connectionId || batch.connectionId === scope,
+  )
+  return items.length === result.items.length
+    ? result
+    : {
+        ...result,
+        items,
+        total: Math.max(items.length, result.total - (result.items.length - items.length)),
+      }
 }
 
 export async function getAgentBatch(
@@ -277,6 +295,7 @@ export async function listAgentTargets(connectionId: string): Promise<AgentTarge
       name: window.name,
       provider: window.providerId,
       state: window.state,
+      direct: window.proxyMode === 'direct',
       account,
       unavailable,
     }

@@ -173,6 +173,7 @@ impl AgentService {
                     provider_id: window.provider_id,
                     connection_id: window.connection_id,
                     profile_id: window.profile_id,
+                    confirm_direct: input.confirm_direct,
                     platform_origin: origin,
                     account,
                     products,

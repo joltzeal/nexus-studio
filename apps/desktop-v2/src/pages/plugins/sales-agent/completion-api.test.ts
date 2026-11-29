@@ -10,9 +10,11 @@ import {
   controlAgentJob,
   deleteAgentWorkspace,
   getAgentUsage,
+  getAgentWorkspace,
   listAgentAttention,
   listAgentItems,
   listAgentModelRequests,
+  listAgentWorkspaces,
   previewAgentArtifact,
   saveAgentWorkspace,
 } from './api'
@@ -27,6 +29,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }))
 const input = {
   operationId: ids.operation,
   preset: 'inspect_accounts' as const,
+  confirmDirect: false,
   instruction: '',
   concurrency: 3,
   assignments: [{ windowId: ids.window, productIds: [], overrides: [], messages: [] }],
@@ -148,6 +151,112 @@ describe('completion native boundaries', () => {
     expect(invokeBrowser).toHaveBeenLastCalledWith('sales_agent_workspace_delete', {
       id: ids.operation,
       expectedRevision: 5,
+    })
+  })
+
+  it('scopes workspace CRUD and attention queries by active connectionId', async () => {
+    const data = {
+      connectionId: 'conn-a',
+      preset: 'post_listing' as const,
+      instruction: '',
+      concurrency: 3,
+      productIds: [],
+      windowIds: [],
+      assignments: [],
+      unassignedOverrides: [],
+    }
+    const save = {
+      id: ids.operation,
+      kind: 'draft' as const,
+      name: 'Scoped draft',
+      expectedRevision: 0,
+      data: { ...data, connectionId: undefined },
+    }
+    const entry = {
+      id: ids.operation,
+      connectionId: 'conn-a',
+      kind: 'draft' as const,
+      name: 'Scoped draft',
+      revision: 1,
+      data,
+      createdAt: now,
+      updatedAt: now,
+    }
+    vi.mocked(invokeBrowser).mockResolvedValueOnce(entry)
+    await expect(saveAgentWorkspace(save, 'conn-a')).resolves.toEqual(entry)
+    expect(invokeBrowser).toHaveBeenLastCalledWith('sales_agent_workspace_save', {
+      input: { ...save, data },
+      connectionId: 'conn-a',
+    })
+
+    vi.mocked(invokeBrowser).mockResolvedValueOnce({
+      items: [
+        { id: ids.operation, connectionId: 'conn-a', kind: 'draft', name: 'A', revision: 1, createdAt: now, updatedAt: now },
+        { id: ids.otherWindow, connectionId: 'conn-b', kind: 'draft', name: 'B', revision: 1, createdAt: now, updatedAt: now },
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 20,
+    })
+    const listed = await listAgentWorkspaces('draft', 1, 20, 'conn-a')
+    expect(listed.items.map((row) => row.id)).toEqual([ids.operation])
+    expect(invokeBrowser).toHaveBeenLastCalledWith('sales_agent_workspace_list', {
+      kind: 'draft',
+      page: 1,
+      pageSize: 20,
+      connectionId: 'conn-a',
+    })
+
+    vi.mocked(invokeBrowser).mockResolvedValueOnce({ ...entry, connectionId: 'conn-b' })
+    await expect(getAgentWorkspace(ids.operation, 'conn-a')).rejects.toThrow('其他 Workspace')
+
+    vi.mocked(invokeBrowser).mockResolvedValueOnce({ deleted: true, id: ids.operation })
+    await expect(deleteAgentWorkspace(ids.operation, 1, 'conn-a')).resolves.toBeUndefined()
+    expect(invokeBrowser).toHaveBeenLastCalledWith('sales_agent_workspace_delete', {
+      id: ids.operation,
+      expectedRevision: 1,
+      connectionId: 'conn-a',
+    })
+
+    vi.mocked(invokeBrowser).mockResolvedValueOnce({
+      items: [
+        {
+          batchId: ids.batch,
+          jobId: ids.job,
+          connectionId: 'conn-a',
+          windowId: ids.window,
+          windowName: 'Shard A',
+          accountId: ids.account,
+          account: 'fixture@example.invalid',
+          state: 'review_required',
+          phase: 'review',
+          message: 'Needs review',
+          updatedAt: now,
+        },
+        {
+          batchId: ids.batch,
+          jobId: ids.otherWindow,
+          connectionId: 'conn-b',
+          windowId: ids.otherWindow,
+          windowName: 'Bit B',
+          accountId: ids.account,
+          account: 'fixture@example.invalid',
+          state: 'review_required',
+          phase: 'review',
+          message: 'Other workspace',
+          updatedAt: now,
+        },
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 20,
+    })
+    const attention = await listAgentAttention(1, 20, 'conn-a')
+    expect(attention.items.map((row) => row.jobId)).toEqual([ids.job])
+    expect(invokeBrowser).toHaveBeenLastCalledWith('sales_agent_attention', {
+      page: 1,
+      pageSize: 20,
+      connectionId: 'conn-a',
     })
   })
 

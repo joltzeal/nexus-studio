@@ -33,6 +33,10 @@ export function forgetForm(id: string) {
   forms.delete(id);
 }
 
+export function clearFormCache() {
+  forms.clear();
+}
+
 /** The fields a row and a form share differ: the form is older than the row. */
 const differs = (row: ProfileMeta, form: ProfileForm) =>
   row.name !== form.name || row.notes !== form.notes || row.proxy_id !== form.proxy_id

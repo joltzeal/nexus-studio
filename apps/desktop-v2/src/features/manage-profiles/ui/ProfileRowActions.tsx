@@ -61,7 +61,7 @@ export function ProfileRowActions({ profile, onMore, tabIndex, editing, tone, le
   // A team's: no Start, or another device has it open; a synced one open on another computer,
   // as the menu says (it offers Open here instead). Said on the button, which does nothing.
   const held = p.sync?.on ? p.sync.open_on : undefined;
-  const blocked = nativeBusy ? "Profile 操作正在进行" : !isRunning && !isStarting ? startRefusal(p) ?? (held ? t("errors.openElsewhere", { device: held }) : null) : null;
+  const blocked = nativeBusy ? t("raccoon.rowActions.busy") : !isRunning && !isStarting ? startRefusal(p) ?? (held ? t("errors.openElsewhere", { device: held }) : null) : null;
   const cancelLabel = labelOf("profile.cancelStart");
   // The registry's hover commands, Pin first, where the row has always had
   // it (Task 5e; the Tab order of columns Task 8).
@@ -83,10 +83,10 @@ export function ProfileRowActions({ profile, onMore, tabIndex, editing, tone, le
               no spinner: the word alone fills the button's 76 px). Stop
               comes once the launch returns (UI-30, A11Y-04). */}
           {canCleanUp ? (
-            <Button size="3xsmall" variant="neutral" mode="stroke" static tabIndex={tabIndex} aria-label="结束残留会话"
+            <Button size="3xsmall" variant="neutral" mode="stroke" static tabIndex={tabIndex} aria-label={t("raccoon.rowActions.cleanupSessionLabel")}
               onClick={() => void workspace.cleanupCloakSession(p.id).catch((error) =>
-                toast.fail({ title: "无法结束 CloakBrowser 会话", detail: error }))}>
-              结束残留
+                toast.fail({ title: t("raccoon.rowActions.cleanupFailed"), detail: error }))}>
+              {t("raccoon.rowActions.cleanupSession")}
             </Button>
           ) : <Tooltip
             content={isStarting ? (isCancelling ? t("profileRowActions.cancellingTitle") : t("profileRowActions.cancelTitle")) : blocked ?? runLabel}

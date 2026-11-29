@@ -35,12 +35,11 @@ export function ProxyFormDialog({
     host: editing?.host ?? '',
     port: String(editing?.port ?? 8080),
     username: editing?.username ?? '',
-    password: '',
+    password: editing?.password ?? '',
     group: editing?.groupId ?? 'none',
     schemes: editing?.schemes ?? (['http'] as Scheme[]),
     enabled: editing?.enabled ?? true,
     udp: editing?.udp ?? true,
-    passwordMode: 'keep',
   })
   const [initial] = useState(() => JSON.stringify(draft))
   const [localGroups, setLocalGroups] = useState(groups)
@@ -48,6 +47,9 @@ export function ProxyFormDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [recognized, setRecognized] = useState(false)
+  // An older plugin only reported whether a password existed. Do not turn
+  // that empty field into a destructive "clear password" on save.
+  const passwordReadable = !editing || editing.password !== null || !editing.hasPassword
   const patch = (value: Partial<typeof draft>) =>
     setDraft((current) => ({ ...current, ...value }))
 
@@ -61,7 +63,6 @@ export function ProxyFormDialog({
       password: parsed.password,
       schemes: [parsed.scheme],
       name: draft.name || parsed.host,
-      passwordMode: parsed.password ? 'replace' : 'keep',
     })
     setRecognized(true)
     return true
@@ -81,10 +82,6 @@ export function ProxyFormDialog({
       setError('请填写名称、主机、有效端口和至少一种协议')
       return
     }
-    if (editing && draft.passwordMode === 'replace' && !draft.password) {
-      setError('请输入新密码，或选择保留现有密码')
-      return
-    }
     const input: ProxyInput = {
       name: draft.name.trim(),
       host: draft.host.trim(),
@@ -94,10 +91,7 @@ export function ProxyFormDialog({
       groupId: draft.group === 'none' ? null : Number(draft.group),
       enabled: draft.enabled,
       udp: draft.udp,
-      ...(!editing || draft.passwordMode === 'replace'
-        ? { password: draft.password }
-        : {}),
-      ...(editing && draft.passwordMode === 'clear' ? { password: '' } : {}),
+      ...(passwordReadable || draft.password !== '' ? { password: draft.password } : {}),
     }
     setBusy(true)
     setError(null)
@@ -149,7 +143,13 @@ export function ProxyFormDialog({
       onConfirm={() => void save()}
       isLoading={busy}
     >
-      <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4 py-4">
+      <fieldset
+        disabled={busy}
+        className="flex min-w-0 flex-col gap-4 py-4"
+        onPaste={(event) => {
+          if (applyLink(event.clipboardData.getData('text'))) event.preventDefault()
+        }}
+      >
         {error && (
           <Alert status="error" variant="lighter">
             {error}
@@ -250,9 +250,6 @@ export function ProxyFormDialog({
                 setRecognized(false)
               }
             }}
-            onPaste={(event) => {
-              if (applyLink(event.clipboardData.getData('text'))) event.preventDefault()
-            }}
           />
           <Input
             label="端口"
@@ -276,32 +273,17 @@ export function ProxyFormDialog({
           value={draft.username}
           onChange={(event) => patch({ username: event.target.value })}
         />
-        {editing && (
-          <Select
-            label="密码处理"
-            size="xsmall"
-            value={draft.passwordMode}
-            onChange={(passwordMode) => patch({ passwordMode, password: '' })}
-            hint={editing.hasPassword ? '当前已保存密码' : '当前未保存密码'}
-            options={[
-              { value: 'keep', label: '保留现有密码' },
-              { value: 'replace', label: '替换密码' },
-              { value: 'clear', label: '清除密码' },
-            ]}
-          />
-        )}
-        {(!editing || draft.passwordMode === 'replace') && (
-          <Input
-            label="密码"
-            inputSize="xsmall"
-            secret
-            type="password"
-            autoComplete="new-password"
-            maxLength={512}
-            value={draft.password}
-            onChange={(event) => patch({ password: event.target.value })}
-          />
-        )}
+        <Input
+          label="密码"
+          inputSize="xsmall"
+          autoComplete="off"
+          maxLength={512}
+          value={draft.password}
+          hint={passwordReadable
+            ? '明文保存在插件私有目录；可直接选取复制，保存后也会显示在代理表格和详情中'
+            : '当前无法读取已保存密码；留空保存会保留原密码，输入新密码即可替换'}
+          onChange={(event) => patch({ password: event.target.value })}
+        />
         <div className="flex flex-wrap gap-6">
           <Switch
             label="启用代理"
@@ -315,7 +297,7 @@ export function ProxyFormDialog({
           />
         </div>
         <p className="text-help text-text-soft-400">
-          UDP 用于 Clash 订阅。检测验证 TCP 连接，密码明文保存在插件私有目录
+          UDP 用于 Clash 订阅。检测验证 TCP 连接；密码按你的要求以明文保存并可用于复制。
         </p>
       </fieldset>
     </DialogModal>

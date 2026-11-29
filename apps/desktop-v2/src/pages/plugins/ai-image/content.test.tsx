@@ -1,11 +1,12 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GenerateDialog } from './GenerateDialog'
 import { HistoryFilters } from './HistoryFilters'
-import { PhotoMetadataEditor } from './PhotoMetadataEditor'
+import { PhotoMetadataDialog } from './PhotoMetadataEditor'
 import { FullText } from './fields'
 import { defaultPhotoMetadata } from '../../../raccoon/plugins/ai-image/photo-metadata'
+import { rememberModel } from '../../../raccoon/plugins/ai-image/model-memory'
 import {
   EMPTY_SELECTIONS,
   NO_MODEL,
@@ -14,6 +15,7 @@ import { makeProvider } from '../../../raccoon/plugins/ai-image/scene-plan.test-
 import type { ProviderCatalog } from '../../../raccoon/plugins/ai-image/types'
 
 vi.mock('@proxyshard/shardx-ui-kit', () => ({
+  ICON_STROKE: 1.5,
   Alert: ({ children }: { children: React.ReactNode }) => (
     <div role="alert">{children}</div>
   ),
@@ -21,21 +23,27 @@ vi.mock('@proxyshard/shardx-ui-kit', () => ({
   Modal: ({
     children,
     footer,
+    open = true,
   }: {
     children: React.ReactNode
     footer: React.ReactNode
-  }) => (
-    <div>
-      {children}
-      {footer}
-    </div>
+    open?: boolean
+  }) =>
+    open ? (
+      <div>
+        {children}
+        {footer}
+      </div>
+    ) : null,
+  IconButton: ({ label, onClick }: { label: string; onClick?: () => void }) => (
+    <span role="button" aria-label={label} onClick={onClick} />
   ),
   Input: ({
     label,
     value,
     wrapperClassName,
   }: {
-    label: string
+    label?: string
     value?: string
     wrapperClassName?: string
   }) => (
@@ -75,9 +83,18 @@ vi.mock('@proxyshard/shardx-ui-kit', () => ({
       {hint}
     </div>
   ),
-  Switch: ({ label }: { label: string }) => <div>{label}</div>,
+  Switch: ({
+    label,
+    'aria-label': ariaLabel,
+  }: {
+    label?: string
+    'aria-label'?: string
+  }) => <div>{label ?? ariaLabel}</div>,
+  cn: (...values: string[]) => values.filter(Boolean).join(' '),
 }))
 vi.mock('./import-runtime', () => ({ trackGeneratedProduct: vi.fn() }))
+
+afterEach(() => vi.unstubAllGlobals())
 
 function form(overrides: Partial<React.ComponentProps<typeof GenerateDialog>> = {}) {
   const catalog: ProviderCatalog = {
@@ -94,7 +111,6 @@ function form(overrides: Partial<React.ComponentProps<typeof GenerateDialog>> = 
       presets={[]}
       methods={[]}
       onClose={() => undefined}
-      onConfigure={() => undefined}
       onModelsChanged={async () => undefined}
       onSubmitted={() => undefined}
       {...overrides}
@@ -157,13 +173,40 @@ describe('AI editor content preservation without browser or image rendering', ()
     expect(markup).toContain('请选择生图服务商 / 模型')
   })
 
+  it('defaults to the last used provider when the plugin returns no saved pair', () => {
+    const values = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+      clear: () => values.clear(),
+    })
+    rememberModel('image', {
+      providerId: 'vision-provider',
+      model: 'image-model',
+    })
+    const markup = form().replaceAll('&quot;', '"')
+    expect(markup).toContain('data-choice="["vision-provider","image-model"]"')
+  })
+
+  it('groups the create form and removes the redundant model-config action', () => {
+    const markup = form()
+    expect(markup).toContain('data-dialog-layout="two-column"')
+    for (const title of ['模型与输出', '参考图片', '提示词与场景', '图片增强'])
+      expect(markup).toContain(title)
+    expect(markup).toContain('拖入图片，或从本机选择')
+    expect(markup).toContain('配置模板')
+    expect(markup).not.toContain('data-field="制造商"')
+    expect(markup).not.toContain('模型配置')
+  })
+
   it('exposes every editable EXIF field without reducing the template', () => {
     const markup = renderToStaticMarkup(
-      <PhotoMetadataEditor
-        enabled
+      <PhotoMetadataDialog
+        open
         form={defaultPhotoMetadata()}
         disabled={false}
-        onEnabled={() => undefined}
+        onClose={() => undefined}
         onChange={() => undefined}
       />,
     )

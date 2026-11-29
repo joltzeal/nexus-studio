@@ -20,10 +20,10 @@ export function ArtifactCover({
     <Tooltip content={result.error ?? title}>
       <span
         tabIndex={0}
-        className="inline-flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-control bg-bg-weak-50 text-text-sub-600 [&_img]:size-full [&_img]:object-cover [&>svg]:size-4"
+        className="inline-flex size-[40px] shrink-0 items-center justify-center overflow-hidden rounded-control bg-bg-weak-50 text-text-sub-600 [&_img]:size-full [&_img]:object-cover [&>svg]:size-[16px]"
       >
         {result.loading ? (
-          <Skeleton className="size-10" />
+          <Skeleton className="size-[40px]" />
         ) : result.data ? (
           <img src={result.data} alt={title} />
         ) : (

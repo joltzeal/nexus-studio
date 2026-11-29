@@ -17,6 +17,10 @@ import { useProfileTags } from "../../../entities/tag";
 import { useSync } from "../../../entities/sync";
 import { useScreenChoice } from "../../../features/manage-profiles/ui/fields";
 import { openProfileForm, type ProfileFormTab } from "../../../features/profile-form";
+import { command } from "../../../features/commands";
+import { isNativeRaccoon } from "../../../raccoon/runtime";
+import { nativeCommandReason } from "../../../raccoon/command-policy";
+import { useWorkspace } from "../../../raccoon/store";
 
 /// Peek's Profile and Fingerprint sections as rows of label and value: what
 /// the profile has, read. Nothing here changes it; a section's Edit, and the
@@ -24,6 +28,10 @@ import { openProfileForm, type ProfileFormTab } from "../../../features/profile-
 
 /** A value that opens the form on `tab`, named "<label> <value>" ("Proxy DC Tokyo"). */
 function Link({ labelId, id, tab, empty, children }: { labelId: string; id: string; tab: ProfileFormTab; empty?: boolean; children: ReactNode }) {
+  useWorkspace();
+  const editCmd = command("profile.edit");
+  const blocked = isNativeRaccoon() && editCmd ? nativeCommandReason(editCmd, { ids: [id] }) : null;
+  if (blocked) return <Value empty={empty}>{children}</Value>;
   return (
     <PropertyButton labelledBy={labelId} empty={empty} onClick={() => openProfileForm({ mode: "edit", id, tab })}>
       {children}

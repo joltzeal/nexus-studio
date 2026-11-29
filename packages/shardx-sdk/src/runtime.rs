@@ -18,6 +18,11 @@ use tokio::io::AsyncWriteExt;
 pub const PUB_BASE: &str = "https://pub-e57a7c60f6934eb09a6600bf2fc59cdc.r2.dev";
 pub const CHROMIUM_VERSION: &str = "157.0.8103.50";
 const LOAD_EXTENSION_MARKER: &[u8] = b"shardx-engine:load-extension-past-gates";
+/// A capability file shipped at the top of an engine release. It moves with the
+/// engine directory, so a stale declaration cannot authorise a newer build.
+const CAPABILITIES_FILE: &str = "raccoon-capabilities.json";
+const MAX_CAPABILITIES_BYTES: u64 = 16 * 1024;
+const CAPABILITIES_SCHEMA: u32 = 1;
 /// This SDK's own version, compared against the manifest's `min_sdk_version`.
 pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Version manifest (GitHub raw) — one tiny GET yields every archive's current
@@ -107,6 +112,30 @@ fn engine_code_files(binary: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+fn valid_webui_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 63
+        && host
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !host.starts_with('-')
+        && !host.ends_with('-')
+}
+
+fn declares_webui_host(bytes: &[u8], host: &str) -> bool {
+    if !valid_webui_host(host) {
+        return false;
+    }
+    let Ok(capabilities) = serde_json::from_slice::<EngineCapabilities>(bytes) else {
+        return false;
+    };
+    capabilities.schema == CAPABILITIES_SCHEMA
+        && capabilities
+            .webui_hosts
+            .iter()
+            .any(|declared| declared == host)
+}
+
 fn read_subdirectories(path: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(path) else {
         return Vec::new();
@@ -125,12 +154,29 @@ fn read_subdirectories(path: &Path) -> Vec<PathBuf> {
 
 const FINGERPRINTS_KEY: &str = "ShardX-Fingerprints.zip";
 const FINGERPRINTS_TOP_DIR: &str = "shardx-fingerprints";
+const FINGERPRINTS_STAGE_DIR: &str = ".fingerprints.work";
+const FINGERPRINTS_NEXT_DIR: &str = ".fingerprints.next";
+const FINGERPRINTS_PREVIOUS_DIR: &str = ".fingerprints.previous";
+const MAX_FINGERPRINT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Download-progress callback: `(label, received_bytes, total_bytes)`.
 /// A zero total means the transfer length is unknown. Installation phase
 /// notifications use `extracting:<label>` or `verifying:<label>` with both
 /// byte counts zero, so consumers can show indeterminate installation progress.
 pub type ProgressCb = Arc<dyn Fn(&str, u64, u64) + Send + Sync>;
+const DOWNLOAD_CANCELLED: &str = "download cancelled";
+
+/// Result of syncing runtime support assets without replacing the engine.
+#[derive(Clone, Debug, Default)]
+pub struct AssetSync {
+    pub fingerprints_changed: bool,
+    pub widevine_changed: bool,
+    pub fingerprints_etag: Option<String>,
+    pub widevine_etag: Option<String>,
+    pub fingerprint_count: usize,
+    pub chromium_version: Option<String>,
+    pub widevine_ready: bool,
+}
 
 /// One downloadable archive on the CDN.
 #[derive(Clone, Debug)]
@@ -258,7 +304,22 @@ struct Manifest {
     #[serde(default)]
     installed_android_chromium_version: Option<String>,
     #[serde(default)]
+    installed_desktop_chromium_versions: Option<DesktopVersions>,
+    #[serde(default)]
     installed_tls: Option<serde_json::Value>,
+}
+
+/// The Chrome build each desktop OS is shipped, keyed as `navigator.platform` names it ("macOS",
+/// "Windows", "Linux"), when it is not the engine's own: 158 went out as 158.0.8127.37 for macOS
+/// and Windows and 158.0.8127.36 for Linux.
+pub type DesktopVersions = std::collections::BTreeMap<String, String>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineCapabilities {
+    schema: u32,
+    #[serde(default)]
+    webui_hosts: Vec<String>,
 }
 
 pub struct Runtime {
@@ -266,6 +327,7 @@ pub struct Runtime {
     pub spec: HostSpec,
     profiles_override: Option<PathBuf>,
     progress: Option<ProgressCb>,
+    cancel: std::sync::Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     checked: AtomicBool,
     /// Engine chromium version (manifest-driven; set on install()).
     engine_version: std::sync::Mutex<String>,
@@ -278,6 +340,8 @@ pub struct Runtime {
     tls: std::sync::Mutex<Option<serde_json::Value>>,
     /// Chrome for Android build of the engine's major, for phone profiles.
     android_version: std::sync::Mutex<Option<String>>,
+    /// The build each desktop OS reports (see `DesktopVersions`).
+    desktop_versions: std::sync::Mutex<Option<DesktopVersions>>,
     /// Where the manifest and the archives come from (tests serve their own).
     manifest_url: String,
     cdn: String,
@@ -314,16 +378,41 @@ impl Runtime {
             spec: host_spec()?,
             profiles_override: profiles_dir,
             progress,
+            cancel: std::sync::Mutex::new(None),
             checked: AtomicBool::new(false),
             engine_version: std::sync::Mutex::new(CHROMIUM_VERSION.to_string()),
             grease: std::sync::Mutex::new((None, None)),
             tls: std::sync::Mutex::new(None),
             android_version: std::sync::Mutex::new(None),
+            desktop_versions: std::sync::Mutex::new(None),
             manifest_url: MANIFEST_URL.to_string(),
             cdn: PUB_BASE.to_string(),
             download_proxy: std::sync::Mutex::new(None),
             hooks: Hooks::default(),
         })
+    }
+
+    /// The next `install()` checks this before every network read, unpack and
+    /// commit step. Callers use it to stop a download without killing the app.
+    pub fn set_cancel_check(&self, cancelled: Arc<dyn Fn() -> bool + Send + Sync>) {
+        if let Ok(mut cancel) = self.cancel.lock() {
+            *cancel = Some(cancelled);
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel
+            .lock()
+            .ok()
+            .and_then(|cancel| cancel.as_ref().map(|cancelled| cancelled()))
+            .unwrap_or(false)
+    }
+
+    fn ensure_not_cancelled(&self) -> Result<()> {
+        if self.cancelled() {
+            anyhow::bail!("{DOWNLOAD_CANCELLED}");
+        }
+        Ok(())
     }
 
     /// Route manifest and archive downloads through the host application's proxy.
@@ -338,7 +427,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn download_client(&self) -> Result<reqwest::Client> {
+    fn client_builder(&self) -> Result<reqwest::ClientBuilder> {
         let proxy = self
             .download_proxy
             .lock()
@@ -347,7 +436,135 @@ impl Runtime {
         if let Some(proxy) = proxy.as_deref() {
             client = client.proxy(reqwest::Proxy::all(proxy)?);
         }
-        Ok(client.build()?)
+        Ok(client)
+    }
+
+    fn download_client(&self) -> Result<reqwest::Client> {
+        Ok(self.client_builder()?.build()?)
+    }
+
+    /// Read the current engine version from the official manifest without
+    /// downloading, unpacking, or touching the installed engine.
+    pub async fn latest_chromium_version(&self) -> Result<String> {
+        let client = self
+            .client_builder()?
+            .timeout(Duration::from_secs(20))
+            .build()?;
+        let remote = fetch_manifest_result(&self.manifest_url, client).await?;
+        remote
+            .chromium_version
+            .filter(|version| !version.is_empty())
+            .ok_or_else(|| anyhow!("the ShardX manifest has no chromium version"))
+    }
+
+    /// Refresh only the official fingerprint library. The engine, its
+    /// Widevine CDM and every installed profile stay untouched. The manifest
+    /// ETag makes a second call a local no-op when the library is current.
+    pub async fn sync_fingerprints(&self) -> Result<AssetSync> {
+        self.ensure_not_cancelled()?;
+        let lock = InstallLock::acquire(&self.root, LOCK_POLL).await?;
+        self.ensure_not_cancelled()?;
+        let remote = fetch_manifest_result(&self.manifest_url, self.download_client()?).await?;
+        let Some(remote_etag) = remote.archives.get(FINGERPRINTS_KEY).cloned() else {
+            anyhow::bail!("the ShardX manifest does not offer a fingerprint library");
+        };
+        let mut local = self.load_manifest();
+        let dir = self.root.join("fingerprints");
+        let has_library = fingerprint_files(&dir) > 0;
+        let changed = !has_library || local.fingerprints_etag.as_deref() != Some(&remote_etag);
+        if changed {
+            self.install_fingerprints().await?;
+            local.fingerprints_etag = Some(remote_etag.clone());
+            self.save_manifest(&local)?;
+        }
+        let count = fingerprint_files(&dir);
+        let widevine_ready = self
+            .widevine_target()
+            .as_deref()
+            .and_then(|dir| read_cdm_version(dir).ok().flatten())
+            .is_some();
+        drop(lock);
+        Ok(AssetSync {
+            fingerprints_changed: changed,
+            widevine_changed: false,
+            fingerprints_etag: local.fingerprints_etag,
+            widevine_etag: local.widevine_etag,
+            fingerprint_count: count,
+            chromium_version: remote.chromium_version,
+            widevine_ready,
+        })
+    }
+
+    /// Refresh the non-engine runtime pieces of an already installed release:
+    /// the official fingerprint library and a missing or outdated Widevine
+    /// CDM. The engine folder itself is never swapped here, so pinned
+    /// profiles keep the Chromium build they were created with.
+    pub async fn sync_assets(&self) -> Result<AssetSync> {
+        self.ensure_not_cancelled()?;
+        let lock = InstallLock::acquire(&self.root, LOCK_POLL).await?;
+        self.ensure_not_cancelled()?;
+        let remote = fetch_manifest_result(&self.manifest_url, self.download_client()?).await?;
+        let mut local = self.load_manifest();
+        let dir = self.root.join("fingerprints");
+        let remote_fp = remote.archives.get(FINGERPRINTS_KEY);
+        let has_library = fingerprint_files(&dir) > 0;
+        let fingerprints_changed = !has_library
+            || remote_fp
+                .map(|etag| local.fingerprints_etag.as_deref() != Some(etag.as_str()))
+                .unwrap_or(false);
+        if fingerprints_changed {
+            self.install_fingerprints().await?;
+            if let Some(etag) = remote_fp {
+                local.fingerprints_etag = Some(etag.clone());
+            }
+        }
+        let mut widevine_changed = false;
+        if let Some(widevine) = self.spec.widevine.clone() {
+            let target = self.widevine_target();
+            let expected = remote.archives.get(&widevine.key);
+            let present = target
+                .as_deref()
+                .and_then(|dir| read_cdm_version(dir).ok().flatten())
+                .is_some();
+            let outdated = expected
+                .map(|etag| local.widevine_etag.as_deref() != Some(etag.as_str()))
+                .unwrap_or(false);
+            // Replacing a CDM under a running engine cannot succeed on every
+            // host; leave it for the next silent check instead.
+            let busy = (self.hooks.processes_under)(&self.root) > 0;
+            if !busy && (outdated || !present) {
+                match self.download_and_extract(&widevine, &self.root).await {
+                    Ok(etag) => {
+                        self.place_widevine();
+                        local.widevine_etag = Some(etag.clone());
+                        widevine_changed = true;
+                    }
+                    Err(error) if self.cancelled() => return Err(error),
+                    Err(error) => eprintln!(
+                        "[shardx] Widevine CDM refresh skipped: {error:#}; tried again on the next run."
+                    ),
+                }
+            }
+        }
+        if fingerprints_changed || widevine_changed {
+            self.save_manifest(&local)?;
+        }
+        let count = fingerprint_files(&dir);
+        let widevine_ready = self
+            .widevine_target()
+            .as_deref()
+            .and_then(|dir| read_cdm_version(dir).ok().flatten())
+            .is_some();
+        drop(lock);
+        Ok(AssetSync {
+            fingerprints_changed,
+            widevine_changed,
+            fingerprints_etag: local.fingerprints_etag,
+            widevine_etag: local.widevine_etag,
+            fingerprint_count: count,
+            chromium_version: remote.chromium_version,
+            widevine_ready,
+        })
     }
 
     /// GREASE `(brand, version)` from the manifest (set on install()).
@@ -358,6 +575,25 @@ impl Runtime {
     /// Chrome for Android build phone profiles report (set on install()).
     pub fn android_chromium_version(&self) -> Option<String> {
         self.android_version.lock().unwrap().clone()
+    }
+
+    /// The build each desktop OS reports, keyed as `navigator.platform` names it (set on install()).
+    pub fn desktop_chromium_versions(&self) -> Option<DesktopVersions> {
+        self.desktop_versions.lock().unwrap().clone()
+    }
+
+    /// The build a profile of this platform reports instead of `chromium_version()`, if any.
+    pub fn claimed_chromium_version(&self, platform: &str, mobile: bool) -> Option<String> {
+        if mobile {
+            return self.android_chromium_version();
+        }
+        self.desktop_versions
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|m| m.get(platform))
+            .filter(|v| !v.is_empty())
+            .cloned()
     }
 
     /// TLS overrides from the manifest (set on install()).
@@ -400,6 +636,29 @@ impl Runtime {
 
     pub fn installed(&self) -> bool {
         self.binary_path().exists()
+    }
+
+    /// Whether this pinned engine release declares support for a privileged
+    /// WebUI host. Only the engine package can grant this: CLI switches,
+    /// Preferences and host-app version numbers are deliberately not accepted.
+    pub fn supports_webui_host(&self, host: &str) -> bool {
+        if !valid_webui_host(host) {
+            return false;
+        }
+        let Some(top) = self.spec.binary_subpath.first() else {
+            return false;
+        };
+        let path = self.root.join(top).join(CAPABILITIES_FILE);
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            return false;
+        };
+        if !metadata.file_type().is_file() || metadata.len() > MAX_CAPABILITIES_BYTES {
+            return false;
+        }
+        let Ok(bytes) = fs::read(path) else {
+            return false;
+        };
+        declares_webui_host(&bytes, host)
     }
 
     /// Adopt an already installed version without contacting the update service.
@@ -544,12 +803,14 @@ impl Runtime {
     /// Ensure the engine + Widevine + fingerprints are present and current.
     /// Cheap no-op after the first successful call in-process unless `force`.
     pub async fn install(&self, force: bool) -> Result<()> {
+        self.ensure_not_cancelled()?;
         if self.checked.load(Ordering::Relaxed) && !force {
             self.adopt_installed();
             return Ok(());
         }
         // One install at a time over this cache, across processes and the SDKs.
         let lock = InstallLock::acquire(&self.root, LOCK_POLL).await?;
+        self.ensure_not_cancelled()?;
         // Another call of this process did it while this one waited.
         if self.checked.load(Ordering::Relaxed) && !force {
             self.adopt_installed();
@@ -572,6 +833,7 @@ impl Runtime {
         *self.grease.lock().unwrap() =
             (local.installed_grease_brand, local.installed_grease_version);
         *self.android_version.lock().unwrap() = local.installed_android_chromium_version;
+        *self.desktop_versions.lock().unwrap() = local.installed_desktop_chromium_versions;
         *self.tls.lock().unwrap() = local.installed_tls;
     }
 
@@ -584,10 +846,12 @@ impl Runtime {
             local.installed_grease_version.clone(),
         );
         *self.android_version.lock().unwrap() = local.installed_android_chromium_version.clone();
+        *self.desktop_versions.lock().unwrap() = local.installed_desktop_chromium_versions.clone();
         *self.tls.lock().unwrap() = local.installed_tls.clone();
     }
 
     async fn install_locked(&self, force: bool, lock: &InstallLock) -> Result<()> {
+        self.ensure_not_cancelled()?;
         let top = self.top()?;
         // A run that died between the two renames of an update left the engine
         // as `.previous`: put back before anything asks whether it is installed.
@@ -605,7 +869,9 @@ impl Runtime {
             &self.spec.binary_subpath,
         );
         let mut local = self.load_manifest();
+        self.ensure_not_cancelled()?;
         let remote = fetch_manifest(&self.manifest_url, self.download_client()?).await;
+        self.ensure_not_cancelled()?;
         if !self.installed() && remote.chromium_version.is_none() {
             anyhow::bail!("cannot determine the current ShardX engine version");
         }
@@ -651,6 +917,9 @@ impl Runtime {
         *self.android_version.lock().unwrap() = offered
             .and_then(|r| r.android_chromium_version.clone())
             .or_else(|| local.installed_android_chromium_version.clone());
+        *self.desktop_versions.lock().unwrap() = offered
+            .and_then(|r| r.desktop_chromium_versions.clone())
+            .or_else(|| local.installed_desktop_chromium_versions.clone());
         if too_old {
             eprintln!(
                 "[shardx] engine {} needs shardx {} or newer (this is {SDK_VERSION}); staying on \
@@ -688,6 +957,7 @@ impl Runtime {
                     local.browser_etag = Some(etag);
                     swapped = true;
                 }
+                Err(e) if self.cancelled() => return Err(e),
                 // With nothing installed, or a reinstall asked for, there is nothing to stay on.
                 Err(e) if force || !self.installed() => return Err(e),
                 Err(e) => {
@@ -714,6 +984,7 @@ impl Runtime {
         }
 
         if let Some(wv) = self.spec.widevine.clone() {
+            self.ensure_not_cancelled()?;
             if swapped || local.widevine_etag.is_none() {
                 // The CDM is no reason to fail a run whose engine is in: tried again next time.
                 match self.download_and_extract(&wv, &self.root).await {
@@ -721,6 +992,7 @@ impl Runtime {
                         self.place_widevine();
                         local.widevine_etag = Some(etag);
                     }
+                    Err(e) if self.cancelled() => return Err(e),
                     Err(e) => eprintln!(
                         "[shardx] Widevine CDM not installed ({e:#}); tried again on the next run."
                     ),
@@ -729,7 +1001,8 @@ impl Runtime {
         }
 
         let remote_fp = remote.archives.get(FINGERPRINTS_KEY);
-        let fp_has_json = fs::read_dir(self.fingerprints_dir())
+        self.ensure_not_cancelled()?;
+        let fp_has_json = fs::read_dir(self.root.join("fingerprints"))
             .map(|it| {
                 it.flatten()
                     .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
@@ -773,6 +1046,7 @@ impl Runtime {
         force: bool,
         lock: Option<&InstallLock>,
     ) -> Result<String> {
+        self.ensure_not_cancelled()?;
         let top = self.top()?;
         let staging = self.root.join(format!(".{top}.staging"));
         let kept = read_staged(&staging, &top, &self.spec.binary_subpath)
@@ -787,6 +1061,7 @@ impl Runtime {
                 etag
             }
         };
+        self.ensure_not_cancelled()?;
         self.swap_staged(lock)?;
         Ok(etag)
     }
@@ -802,6 +1077,7 @@ impl Runtime {
     }
 
     async fn stage_engine_in(&self, archive: &Path, etag: &str) -> Result<()> {
+        self.ensure_not_cancelled()?;
         let key = &self.spec.browser.key;
         let top = self.top()?;
         let staging = self.root.join(format!(".{top}.staging"));
@@ -825,10 +1101,12 @@ impl Runtime {
             listing.unpacked.saturating_add(SPACE_MARGIN),
         )?;
         let unpacked: Result<()> = async {
+            self.ensure_not_cancelled()?;
             if let Some(cb) = &self.progress {
                 cb(&format!("extracting:{}", self.spec.browser.label), 0, 0);
             }
             Self::extract_archive(archive, &staging).await?;
+            self.ensure_not_cancelled()?;
             if let Some(cb) = &self.progress {
                 cb(&format!("verifying:{}", self.spec.browser.label), 0, 0);
             }
@@ -877,6 +1155,7 @@ impl Runtime {
     /// Swaps the staged tree in. Refused while processes run from the engine;
     /// every refusal keeps the staged tree for the next run.
     fn swap_staged(&self, lock: Option<&InstallLock>) -> Result<()> {
+        self.ensure_not_cancelled()?;
         let top = self.top()?;
         let staging = self.root.join(format!(".{top}.staging"));
         let target = self.root.join(&top);
@@ -912,7 +1191,9 @@ impl Runtime {
     }
 
     async fn download_and_extract(&self, archive: &Archive, dest: &Path) -> Result<String> {
+        self.ensure_not_cancelled()?;
         let (tmp, etag) = self.download(archive, dest, false).await?;
+        self.ensure_not_cancelled()?;
         if let Some(cb) = &self.progress {
             cb(&format!("extracting:{}", archive.label), 0, 0);
         }
@@ -932,6 +1213,7 @@ impl Runtime {
         dest: &Path,
         unpacks: bool,
     ) -> Result<(PathBuf, String)> {
+        self.ensure_not_cancelled()?;
         let url = format!("{}/{}", self.cdn, archive.key);
         fs::create_dir_all(dest)?;
         let tmp = dest.join(format!(".{}.tmp", archive.key));
@@ -947,6 +1229,7 @@ impl Runtime {
             .await?
             .error_for_status()
             .with_context(|| format!("download {}", archive.key))?;
+        self.ensure_not_cancelled()?;
         let total = resp.content_length().unwrap_or(0);
         if let Some(cb) = &self.progress {
             cb(&archive.label, 0, total);
@@ -970,7 +1253,11 @@ impl Runtime {
         let mut received: u64 = 0;
         let streamed: Result<()> = async {
             let mut out = tokio::fs::File::create(&tmp).await?;
-            while let Some(chunk) = resp.chunk().await? {
+            loop {
+                self.ensure_not_cancelled()?;
+                let Some(chunk) = resp.chunk().await? else {
+                    break;
+                };
                 out.write_all(&chunk).await?;
                 received += chunk.len() as u64;
                 if let Some(cb) = &self.progress {
@@ -978,6 +1265,7 @@ impl Runtime {
                 }
             }
             out.flush().await?;
+            self.ensure_not_cancelled()?;
             Ok(())
         }
         .await;
@@ -1003,31 +1291,58 @@ impl Runtime {
     }
 
     async fn install_fingerprints(&self) -> Result<()> {
-        let dir = self.fingerprints_dir();
-        let staging = dir.join(".staging");
-        let _ = fs::remove_dir_all(&staging);
-        fs::create_dir_all(&staging)?;
+        self.ensure_not_cancelled()?;
+        let target = self.root.join("fingerprints");
+        let work = self.root.join(FINGERPRINTS_STAGE_DIR);
+        let next = self.root.join(FINGERPRINTS_NEXT_DIR);
+        let previous = self.root.join(FINGERPRINTS_PREVIOUS_DIR);
+        // A crash between the two renames leaves the old library aside. Put it
+        // back before creating anything, or the next publish would hide it.
+        if !target.exists() && previous.is_dir() {
+            fs::rename(&previous, &target)?;
+        } else if previous.exists() {
+            let _ = fs::remove_dir_all(&previous);
+        }
+        let _ = fs::remove_dir_all(&work);
+        let _ = fs::remove_dir_all(&next);
+        fs::create_dir_all(&work)?;
         let archive = Archive {
             key: FINGERPRINTS_KEY.into(),
             label: "Fingerprint library".into(),
         };
-        self.download_and_extract(&archive, &staging).await?;
-
-        let src = staging.join(FINGERPRINTS_TOP_DIR);
-        let walk = if src.exists() { src } else { staging.clone() };
-        for ent in fs::read_dir(&walk)? {
-            let ent = ent?;
-            let p = ent.path();
-            if p.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
+        let result = async {
+            self.download_and_extract(&archive, &work).await?;
+            self.ensure_not_cancelled()?;
+            let src = work.join(FINGERPRINTS_TOP_DIR);
+            let source = if src.is_dir() { src } else { work.clone() };
+            prepare_fingerprints(&source, &next)?;
+            self.ensure_not_cancelled()?;
+            if target.exists() {
+                fs::rename(&target, &previous).with_context(|| {
+                    format!("move old fingerprint library {}", target.display())
+                })?;
             }
-            // Always overwrite bundled templates so engine-version bumps reach
-            // existing libraries; user-added files (other names) are untouched.
-            let dst = dir.join(p.file_name().unwrap());
-            fs::copy(&p, &dst)?;
+            if let Err(error) = fs::rename(&next, &target) {
+                if previous.is_dir() && !target.exists() {
+                    let _ = fs::rename(&previous, &target);
+                }
+                return Err(error)
+                    .with_context(|| format!("publish fingerprint library {}", target.display()));
+            }
+            let _ = fs::remove_dir_all(&previous);
+            Ok(())
         }
-        let _ = fs::remove_dir_all(&staging);
-        Ok(())
+        .await;
+        let _ = fs::remove_dir_all(&work);
+        let _ = fs::remove_dir_all(&next);
+        if result.is_err() && previous.is_dir() {
+            if !target.exists() {
+                let _ = fs::rename(&previous, &target);
+            } else {
+                let _ = fs::remove_dir_all(&previous);
+            }
+        }
+        result
     }
 
     fn place_widevine(&self) {
@@ -1039,21 +1354,9 @@ impl Runtime {
         if !src.exists() {
             return;
         }
-        // On macOS the CDM sits inside the framework's versioned folder. That
-        // is the version of the engine on disk, not the one this SDK was
-        // published with: the constant put it in a folder the engine never
-        // reads.
-        let on_disk = self
-            .installed_engine_version()
-            .unwrap_or_else(|| CHROMIUM_VERSION.to_string());
-        let mut dst = self.root.clone();
-        for seg in &self.spec.widevine_subpath {
-            dst.push(if seg == CHROMIUM_VERSION {
-                on_disk.as_str()
-            } else {
-                seg.as_str()
-            });
-        }
+        let Some(dst) = self.widevine_target() else {
+            return;
+        };
         if dst.exists() {
             let _ = fs::remove_dir_all(&dst);
         }
@@ -1063,6 +1366,192 @@ impl Runtime {
         let _ = fs::rename(&src, &dst);
         let _ = fs::remove_dir_all(self.root.join(wrapper));
     }
+
+    /// On macOS the CDM sits inside the framework's versioned folder. That is
+    /// the version of the engine on disk, not the one this SDK was published
+    /// with: the constant would name a folder the engine never reads.
+    fn widevine_target(&self) -> Option<PathBuf> {
+        self.spec.widevine.as_ref()?;
+        let on_disk = self
+            .installed_engine_version()
+            .unwrap_or_else(|| self.chromium_version());
+        let mut dst = self.root.clone();
+        for seg in &self.spec.widevine_subpath {
+            dst.push(if seg == CHROMIUM_VERSION {
+                on_disk.as_str()
+            } else {
+                seg.as_str()
+            });
+        }
+        Some(dst)
+    }
+
+    /// Seed the profile with the engine's Widevine CDM before every headed
+    /// launch. Chromium's component installer reads the versioned layout under
+    /// `<udd>/WidevineCdm/<version>/`; keeping the hint current also covers
+    /// Linux, whose component loader otherwise only sees the CDM next start.
+    /// A profile the engine has already updated keeps its newer CDM: seeding
+    /// must never move the hint backwards to the older copy in the bundle.
+    pub(crate) fn prewarm_widevine(&self, udd: &Path) -> Result<()> {
+        let on_disk = self
+            .installed_engine_version()
+            .unwrap_or_else(|| self.chromium_version());
+        let mut src = self.root.clone();
+        for seg in &self.spec.widevine_subpath {
+            src.push(if seg == CHROMIUM_VERSION {
+                on_disk.as_str()
+            } else {
+                seg.as_str()
+            });
+        }
+        let root = udd.join("WidevineCdm");
+        let engine_version = if src.is_dir() {
+            read_cdm_version(&src)?
+        } else {
+            None
+        };
+        let Some(engine_version) = engine_version else {
+            eprintln!("[shardx] Widevine CDM is not installed in this engine");
+            if let Some((_, installed)) = newest_installed_cdm(&root) {
+                write_cdm_hint(&root, &installed)?;
+            }
+            return Ok(());
+        };
+
+        if let Some((installed_version, installed)) = newest_installed_cdm(&root) {
+            if !version_lt(&installed_version, &engine_version) {
+                write_cdm_hint(&root, &installed)?;
+                return Ok(());
+            }
+        }
+
+        let versioned = root.join(&engine_version);
+        if installed_cdm_version(&versioned).is_none() {
+            if versioned.exists() {
+                fs::remove_dir_all(&versioned).with_context(|| {
+                    format!("remove incomplete Widevine CDM {}", versioned.display())
+                })?;
+            }
+            fs::create_dir_all(&root)?;
+            let staging = root.join(format!(
+                ".{engine_version}.incoming-{:032x}",
+                rand::random::<u128>()
+            ));
+            if let Err(error) = copy_cdm_dir(&src, &staging) {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(error);
+            }
+            if let Err(error) = fs::rename(&staging, &versioned) {
+                let _ = fs::remove_dir_all(&staging);
+                if installed_cdm_version(&versioned).is_none() {
+                    return Err(anyhow!(
+                        "store Widevine CDM {}: {error}",
+                        versioned.display()
+                    ));
+                }
+            }
+            eprintln!("[shardx] Widevine pre-warmed: {}", versioned.display());
+        }
+        write_cdm_hint(&root, &versioned)
+    }
+}
+
+fn valid_cdm_version(version: &str) -> bool {
+    !version.is_empty()
+        && version
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+        && version.split('.').all(|part| !part.is_empty())
+}
+
+/// The version in a CDM directory's own manifest. The engine bundle keeps its
+/// manifest directly in `WidevineCdm/`, so this does not require a versioned
+/// folder name.
+fn read_cdm_version(dir: &Path) -> Result<Option<String>> {
+    let manifest_path = dir.join("manifest.json");
+    if !manifest_path.is_file() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&manifest_path)
+        .with_context(|| format!("read {}", manifest_path.display()))?;
+    let manifest: serde_json::Value = serde_json::from_str(&text)
+        .with_context(|| format!("parse {}", manifest_path.display()))?;
+    let version = manifest
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| anyhow!("Widevine manifest is missing its version"))?;
+    if !valid_cdm_version(version) {
+        anyhow::bail!("Widevine manifest version is invalid");
+    }
+    Ok(Some(version.to_string()))
+}
+
+/// A profile CDM is usable only when its folder name is the manifest version:
+/// Chromium's component installer walks `<udd>/WidevineCdm/<version>/`.
+fn installed_cdm_version(dir: &Path) -> Option<String> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let name = dir.file_name()?.to_str()?;
+    read_cdm_version(dir)
+        .ok()
+        .flatten()
+        .filter(|version| version == name && valid_cdm_version(version))
+}
+
+fn newest_installed_cdm(root: &Path) -> Option<(String, PathBuf)> {
+    let mut newest: Option<(String, PathBuf)> = None;
+    for entry in fs::read_dir(root).ok()?.flatten() {
+        let path = entry.path();
+        let Some(version) = installed_cdm_version(&path) else {
+            continue;
+        };
+        if newest
+            .as_ref()
+            .map_or(true, |(current, _)| version_lt(current, &version))
+        {
+            newest = Some((version, path));
+        }
+    }
+    newest
+}
+
+fn write_cdm_hint(root: &Path, versioned: &Path) -> Result<()> {
+    let hint = root.join("latest-component-updated-widevine-cdm");
+    let body = serde_json::json!({ "Path": versioned.to_string_lossy() }).to_string();
+    if fs::read_to_string(&hint).ok().as_deref() != Some(body.as_str()) {
+        fs::create_dir_all(root)?;
+        fs::write(&hint, body)?;
+    }
+    Ok(())
+}
+
+fn copy_cdm_dir(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            copy_cdm_dir(&from, &to)?;
+        } else if ty.is_symlink() {
+            let target = fs::read_link(&from)?;
+            let resolved = if target.is_absolute() {
+                target
+            } else {
+                from.parent().unwrap_or(src).join(target)
+            };
+            if resolved.is_dir() {
+                copy_cdm_dir(&resolved, &to)?;
+            } else {
+                fs::copy(&resolved, &to)?;
+            }
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -1077,6 +1566,8 @@ struct RemoteManifest {
     tls: Option<serde_json::Value>,
     /// The Chrome for Android build of the same major, for phone profiles.
     android_chromium_version: Option<String>,
+    /// The build each desktop OS reports, when it is not `chromium_version`.
+    desktop_chromium_versions: Option<DesktopVersions>,
     /// Which build of the engine archive this is, apart from its Chromium
     /// version. Not the manifest-wide `revision`, which also moves for a TLS
     /// or GREASE edit.
@@ -1107,41 +1598,56 @@ fn version_lt(a: &str, b: &str) -> bool {
 
 /// Fetch the version manifest (GitHub raw) — one request that yields every
 /// archive's current etag + the chromium version, replacing per-archive HEADs
-/// against R2/S3. Empty/None when unreachable.
-async fn fetch_manifest(url: &str, client: reqwest::Client) -> RemoteManifest {
-    async fn inner(url: &str, client: reqwest::Client) -> Option<RemoteManifest> {
-        let resp = client.get(url).send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let v: serde_json::Value = resp.json().await.ok()?;
-        let archives = v
-            .get("archives")
-            .and_then(|a| a.as_object())
+/// against R2/S3. The update path below maps failures to an empty manifest;
+/// explicit version checks keep the error.
+async fn fetch_manifest_result(url: &str, client: reqwest::Client) -> Result<RemoteManifest> {
+    let resp = client.get(url).send().await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("the ShardX manifest returned {}", resp.status());
+    }
+    let body = resp.bytes().await?;
+    if body.len() > 256 * 1024 {
+        anyhow::bail!("the ShardX manifest is larger than expected");
+    }
+    let v: serde_json::Value = serde_json::from_slice(&body)?;
+    let archives = v
+        .get("archives")
+        .and_then(|a| a.as_object())
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, val)| val.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let str_field = |k: &str| v.get(k).and_then(|s| s.as_str()).map(String::from);
+    Ok(RemoteManifest {
+        archives,
+        chromium_version: str_field("chromium_version"),
+        grease_brand: str_field("grease_brand"),
+        grease_version: str_field("grease_version"),
+        android_chromium_version: str_field("android_chromium_version"),
+        desktop_chromium_versions: v
+            .get("desktop_chromium_versions")
+            .and_then(|m| m.as_object())
             .map(|o| {
                 o.iter()
                     .filter_map(|(k, val)| val.as_str().map(|s| (k.clone(), s.to_string())))
-                    .collect()
+                    .collect::<DesktopVersions>()
             })
-            .unwrap_or_default();
-        let str_field = |k: &str| v.get(k).and_then(|s| s.as_str()).map(String::from);
-        Some(RemoteManifest {
-            archives,
-            chromium_version: str_field("chromium_version"),
-            grease_brand: str_field("grease_brand"),
-            grease_version: str_field("grease_version"),
-            android_chromium_version: str_field("android_chromium_version"),
-            tls: v.get("tls").filter(|t| t.is_object()).cloned(),
-            // Written as a number or a string; both mean the same thing.
-            engine_build: v.get("engine_build").and_then(|b| match b {
-                serde_json::Value::String(s) => Some(s.clone()),
-                serde_json::Value::Number(n) => Some(n.to_string()),
-                _ => None,
-            }),
-            min_sdk_version: str_field("min_sdk_version"),
-        })
-    }
-    inner(url, client).await.unwrap_or_default()
+            .filter(|m| !m.is_empty()),
+        tls: v.get("tls").filter(|t| t.is_object()).cloned(),
+        // Written as a number or a string; both mean the same thing.
+        engine_build: v.get("engine_build").and_then(|b| match b {
+            serde_json::Value::String(s) => Some(s.clone()),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        }),
+        min_sdk_version: str_field("min_sdk_version"),
+    })
+}
+
+async fn fetch_manifest(url: &str, client: reqwest::Client) -> RemoteManifest {
+    fetch_manifest_result(url, client).await.unwrap_or_default()
 }
 
 // ---- engine swap (#122) ----
@@ -1172,6 +1678,9 @@ fn record_descriptor(local: &mut Manifest, remote: &RemoteManifest) {
     }
     if remote.android_chromium_version.is_some() {
         local.installed_android_chromium_version = remote.android_chromium_version.clone();
+    }
+    if remote.desktop_chromium_versions.is_some() {
+        local.installed_desktop_chromium_versions = remote.desktop_chromium_versions.clone();
     }
 }
 
@@ -1251,6 +1760,67 @@ fn count_files(dir: &Path) -> u64 {
             Err(_) => 0,
         })
         .sum()
+}
+
+fn fingerprint_files(dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .count()
+}
+
+/// Build the complete next official library beside the live one. Only parsed,
+/// regular JSON files are published, so a partial download or an archive that
+/// dropped templates can never replace a working library. The count is reported
+/// by the manifest, not pinned here: ShardBrowser may ship more or fewer than
+/// the current 220 templates.
+fn prepare_fingerprints(source: &Path, next: &Path) -> Result<usize> {
+    fs::create_dir_all(next)?;
+    let mut count = 0;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        if path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| crate::profile::retired_template_successor(stem).is_some())
+        {
+            continue;
+        }
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.file_type().is_file() || meta.len() > MAX_FINGERPRINT_BYTES {
+            anyhow::bail!(
+                "fingerprint template {} is not a valid regular file",
+                path.display()
+            );
+        }
+        let body = fs::read(&path)?;
+        let value: serde_json::Value = serde_json::from_slice(&body)
+            .with_context(|| format!("parse fingerprint template {}", path.display()))?;
+        if !value.is_object() {
+            anyhow::bail!(
+                "fingerprint template {} is not a JSON object",
+                path.display()
+            );
+        }
+        crate::profile::validate_fingerprint_config(&value)
+            .with_context(|| format!("validate fingerprint template {}", path.display()))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| anyhow!("fingerprint template has no file name"))?;
+        fs::write(next.join(name), body)?;
+        count += 1;
+    }
+    if count == 0 {
+        anyhow::bail!("the fingerprint archive contains no usable JSON templates");
+    }
+    Ok(count)
 }
 
 fn engine_paths(root: &Path, top: &str) -> (PathBuf, PathBuf, PathBuf) {
@@ -2403,6 +2973,76 @@ mod swap_tests {
         assert!(!staging(&rt).exists() && !r.0.join(".install.lock").exists());
     }
 
+    #[tokio::test]
+    async fn a_fingerprint_sync_publishes_the_whole_new_library_and_drops_stale_templates() {
+        let r = root();
+        let cdn = cdn(false).await;
+        let Some(rt) = runtime(&r.0, &cdn) else {
+            return;
+        };
+        installed(&r.0, &rt.spec, "157.0.0.1");
+        cdn.manifest(
+            &rt.spec.browser.key,
+            "157.0.0.1",
+            serde_json::json!({"archives": {FINGERPRINTS_KEY: "f2"}}),
+        );
+        cdn.serve(
+            FINGERPRINTS_KEY,
+            "f2",
+            zip_of(&[(
+                format!("{FINGERPRINTS_TOP_DIR}/b.json"),
+                r#"{"name":"new","navigator":{"platform":"Win32"}}"#.into(),
+            )]),
+        );
+
+        let synced = rt.sync_fingerprints().await.unwrap();
+
+        assert!(synced.fingerprints_changed);
+        assert_eq!(synced.fingerprint_count, 1);
+        assert_eq!(synced.fingerprints_etag.as_deref(), Some("f2"));
+        assert!(!r.0.join("fingerprints/a.json").exists());
+        assert!(r.0.join("fingerprints/b.json").is_file());
+        assert!(!r.0.join(FINGERPRINTS_STAGE_DIR).exists());
+        assert!(!r.0.join(FINGERPRINTS_NEXT_DIR).exists());
+        assert!(!r.0.join(FINGERPRINTS_PREVIOUS_DIR).exists());
+
+        let again = rt.sync_fingerprints().await.unwrap();
+        assert!(!again.fingerprints_changed);
+        assert_eq!(again.fingerprint_count, 1);
+    }
+
+    #[tokio::test]
+    async fn a_fingerprint_sync_with_an_invalid_template_keeps_the_old_library() {
+        let r = root();
+        let cdn = cdn(false).await;
+        let Some(rt) = runtime(&r.0, &cdn) else {
+            return;
+        };
+        installed(&r.0, &rt.spec, "157.0.0.1");
+        cdn.manifest(
+            &rt.spec.browser.key,
+            "157.0.0.1",
+            serde_json::json!({"archives": {FINGERPRINTS_KEY: "f2"}}),
+        );
+        cdn.serve(
+            FINGERPRINTS_KEY,
+            "f2",
+            zip_of(&[(
+                format!("{FINGERPRINTS_TOP_DIR}/b.json"),
+                r#"{"name":"missing navigator"}"#.into(),
+            )]),
+        );
+
+        assert!(rt.sync_fingerprints().await.is_err());
+
+        assert!(r.0.join("fingerprints/a.json").is_file());
+        assert!(!r.0.join("fingerprints/b.json").exists());
+        assert_eq!(record(&rt)["fingerprints_etag"], "f1");
+        assert!(!r.0.join(FINGERPRINTS_STAGE_DIR).exists());
+        assert!(!r.0.join(FINGERPRINTS_NEXT_DIR).exists());
+        assert!(!r.0.join(FINGERPRINTS_PREVIOUS_DIR).exists());
+    }
+
     async fn check_stays(body: impl FnOnce(&HostSpec) -> Vec<u8>) {
         let r = root();
         let cdn = cdn(false).await;
@@ -2604,5 +3244,194 @@ mod swap_tests {
             files.len()
         );
         assert!(!r.0.join(".install.lock").exists() && !staging(&a).exists());
+    }
+
+    fn cdm(dir: &Path, version: &str) {
+        fs::create_dir_all(dir.join("_platform_specific/test")).unwrap();
+        fs::write(
+            dir.join("_platform_specific/test/libwidevinecdm.payload"),
+            "cdm",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::json!({ "version": version }).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn engine_cdm(rt: &Runtime, version: &str) -> PathBuf {
+        let on_disk = rt
+            .installed_engine_version()
+            .unwrap_or_else(|| rt.chromium_version());
+        let mut src = rt.root.clone();
+        for seg in &rt.spec.widevine_subpath {
+            src.push(if seg == CHROMIUM_VERSION {
+                on_disk.as_str()
+            } else {
+                seg.as_str()
+            });
+        }
+        cdm(&src, version);
+        src
+    }
+
+    fn hint(udd: &Path) -> String {
+        fs::read_to_string(udd.join("WidevineCdm/latest-component-updated-widevine-cdm")).unwrap()
+    }
+
+    #[test]
+    fn a_newer_profile_cdm_is_never_replaced_by_the_engine_bundle() {
+        let r = root();
+        let rt = Runtime::new(Some(r.0.clone()), None, None).unwrap();
+        engine_cdm(&rt, "4.10.3050.0");
+        let udd = r.0.join("profile");
+        cdm(&udd.join("WidevineCdm/4.10.3112.0"), "4.10.3112.0");
+
+        rt.prewarm_widevine(&udd).unwrap();
+
+        assert!(hint(&udd).contains("4.10.3112.0"));
+        assert!(!udd.join("WidevineCdm/4.10.3050.0").exists());
+    }
+
+    #[test]
+    fn a_newer_engine_cdm_is_copied_and_becomes_the_hint() {
+        let r = root();
+        let rt = Runtime::new(Some(r.0.clone()), None, None).unwrap();
+        engine_cdm(&rt, "4.10.3200.0");
+        let udd = r.0.join("profile");
+        cdm(&udd.join("WidevineCdm/4.10.3112.0"), "4.10.3112.0");
+
+        rt.prewarm_widevine(&udd).unwrap();
+
+        assert!(hint(&udd).contains("4.10.3200.0"));
+        assert!(udd
+            .join("WidevineCdm/4.10.3200.0/_platform_specific/test/libwidevinecdm.payload")
+            .is_file());
+    }
+
+    #[test]
+    fn a_partial_versioned_copy_is_replaced_whole() {
+        let r = root();
+        let rt = Runtime::new(Some(r.0.clone()), None, None).unwrap();
+        engine_cdm(&rt, "4.10.3050.0");
+        let udd = r.0.join("profile");
+        fs::create_dir_all(udd.join("WidevineCdm/4.10.3050.0")).unwrap();
+        fs::write(udd.join("WidevineCdm/4.10.3050.0/partial"), "x").unwrap();
+
+        rt.prewarm_widevine(&udd).unwrap();
+
+        assert!(hint(&udd).contains("4.10.3050.0"));
+        assert!(!udd.join("WidevineCdm/4.10.3050.0/partial").exists());
+        assert!(udd.join("WidevineCdm/4.10.3050.0/manifest.json").is_file());
+    }
+
+    #[test]
+    fn an_empty_engine_bundle_still_hints_the_newest_profile_cdm() {
+        let r = root();
+        let rt = Runtime::new(Some(r.0.clone()), None, None).unwrap();
+        let udd = r.0.join("profile");
+        cdm(&udd.join("WidevineCdm/4.10.3112.0"), "4.10.3112.0");
+
+        rt.prewarm_widevine(&udd).unwrap();
+
+        assert!(hint(&udd).contains("4.10.3112.0"));
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_versioned_engine_declaration_grants_a_webui_host() {
+        let current = br#"{"schema":1,"webuiHosts":["raccoon"]}"#;
+        assert!(declares_webui_host(current, "raccoon"));
+        assert!(!declares_webui_host(current, "shardx"));
+
+        let old_schema = br#"{"schema":0,"webuiHosts":["raccoon"]}"#;
+        assert!(!declares_webui_host(old_schema, "raccoon"));
+        assert!(!declares_webui_host(b"not json", "raccoon"));
+        assert!(!declares_webui_host(current, "Raccoon"));
+    }
+
+    #[test]
+    fn capability_host_names_are_simple_dns_labels() {
+        assert!(valid_webui_host("raccoon"));
+        assert!(valid_webui_host("raccoon-start"));
+        assert!(!valid_webui_host(""));
+        assert!(!valid_webui_host("chrome://raccoon"));
+        assert!(!valid_webui_host("-raccoon"));
+        assert!(!valid_webui_host("raccoon-"));
+        assert!(!valid_webui_host("Raccoon"));
+    }
+
+    #[test]
+    fn capability_file_belongs_to_the_engine_release_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "shardx-capabilities-{:032x}",
+            rand::random::<u128>()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let Ok(rt) = Runtime::new(Some(root.clone()), None, None) else {
+            let _ = fs::remove_dir_all(root);
+            return;
+        };
+        let engine = root.join(&rt.spec.binary_subpath[0]);
+        fs::create_dir_all(&engine).unwrap();
+
+        assert!(!rt.supports_webui_host("raccoon"));
+        fs::write(
+            engine.join(CAPABILITIES_FILE),
+            br#"{"schema":1,"webuiHosts":["raccoon"]}"#,
+        )
+        .unwrap();
+        assert!(rt.supports_webui_host("raccoon"));
+
+        fs::write(
+            engine.join(CAPABILITIES_FILE),
+            br#"{"schema":2,"webuiHosts":["raccoon"]}"#,
+        )
+        .unwrap();
+        assert!(!rt.supports_webui_host("raccoon"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn each_desktop_os_takes_the_build_it_is_shipped_and_a_phone_its_android_one() {
+        let dir = std::env::temp_dir().join(format!("shardx-dv-{:032x}", rand::random::<u128>()));
+        let Ok(rt) = Runtime::new(Some(dir.clone()), None, None) else {
+            let _ = fs::remove_dir_all(dir);
+            return;
+        };
+        *rt.android_version.lock().unwrap() = Some("158.0.8127.42".into());
+        *rt.desktop_versions.lock().unwrap() = Some(
+            [
+                ("macOS", "158.0.8127.37"),
+                ("Windows", "158.0.8127.37"),
+                ("Linux", "158.0.8127.36"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        );
+        assert_eq!(
+            rt.claimed_chromium_version("macOS", false).as_deref(),
+            Some("158.0.8127.37")
+        );
+        assert_eq!(
+            rt.claimed_chromium_version("Windows", false).as_deref(),
+            Some("158.0.8127.37")
+        );
+        assert_eq!(
+            rt.claimed_chromium_version("Linux", false).as_deref(),
+            Some("158.0.8127.36")
+        );
+        assert_eq!(
+            rt.claimed_chromium_version("Android", true).as_deref(),
+            Some("158.0.8127.42")
+        );
+        assert_eq!(rt.claimed_chromium_version("ChromeOS", false), None);
+        let _ = fs::remove_dir_all(dir);
     }
 }

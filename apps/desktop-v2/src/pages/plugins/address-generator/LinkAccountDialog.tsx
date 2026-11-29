@@ -12,6 +12,7 @@ import {
 import { usePluginTask } from '../usePluginTask'
 
 const link = createAddressRelations(addressApi, accountsApi)
+
 export function LinkAccountDialog({
   profile,
   onSaved,
@@ -22,7 +23,6 @@ export function LinkAccountDialog({
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
-  const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
   const [items, setItems] = useState<AccountAddressTarget[]>([])
   const [pending, setPending] = useState<AccountAddressTarget | null>(null)
@@ -37,7 +37,7 @@ export function LinkAccountDialog({
     setLoading(true)
     setError(null)
     void accountsApi
-      .addressTargets(query, page, 20)
+      .addressTargetsAll(query)
       .then(
         (result) => {
           if (!alive) return
@@ -55,7 +55,7 @@ export function LinkAccountDialog({
     return () => {
       alive = false
     }
-  }, [query, page])
+  }, [query])
   async function confirm() {
     if (!pending || !task.acquire()) return
     const token = task.begin()
@@ -65,9 +65,9 @@ export function LinkAccountDialog({
       const result = await link(
         profile,
         pending,
-        (item, durable) => {
+        (item, nextDurable) => {
           setSaved(true)
-          onSaved(item, durable)
+          onSaved(item, nextDurable)
         },
         () => task.current(token),
       )
@@ -143,13 +143,10 @@ export function LinkAccountDialog({
         ) : (
           <>
             <Input
-              inputSize="small"
+              inputSize="xsmall"
               label="搜索账号"
               value={query}
-              onChange={(event) => {
-                setQuery(event.target.value)
-                setPage(1)
-              }}
+              onChange={(event) => setQuery(event.target.value)}
             />
             <div className="max-h-[320px] overflow-y-auto">
               {loading ? (
@@ -160,7 +157,7 @@ export function LinkAccountDialog({
                 items.map((item) => (
                   <div
                     key={item.id}
-                    className="flex items-center justify-between gap-3 row-line py-3"
+                    className="row-line flex items-center justify-between gap-3 py-3"
                   >
                     <div className="min-w-0">
                       <p className="m-0 truncate text-body text-text-strong-950">
@@ -168,7 +165,7 @@ export function LinkAccountDialog({
                       </p>
                       <p className="m-0 truncate text-help text-text-soft-400">
                         {item.address
-                          ? `${item.address.houseNumber} ${item.address.street} · ${item.address.city}`
+                          ? `${item.address.houseNumber} ${item.address.street} / ${item.address.city}`
                           : '未关联地址'}
                       </p>
                     </div>
@@ -184,31 +181,13 @@ export function LinkAccountDialog({
                 ))
               )}
             </div>
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-secondary tabular-nums text-text-soft-400">
-                {total} 个账号
-              </span>
-              <div className="flex gap-2">
-                <Button
-                  size="xsmall"
-                  mode="ghost"
-                  variant="neutral"
-                  disabled={loading || page <= 1}
-                  onClick={() => setPage(page - 1)}
-                >
-                  上一页
-                </Button>
-                <Button
-                  size="xsmall"
-                  mode="ghost"
-                  variant="neutral"
-                  disabled={loading || page * 20 >= total}
-                  onClick={() => setPage(page + 1)}
-                >
-                  下一页
-                </Button>
+            {!loading && total > 0 && (
+              <div className="flex items-center justify-end">
+                <span className="text-secondary tabular-nums text-text-soft-400">
+                  共 {total} 个账号
+                </span>
               </div>
-            </div>
+            )}
           </>
         )}
       </div>

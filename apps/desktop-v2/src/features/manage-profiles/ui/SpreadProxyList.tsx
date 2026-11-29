@@ -6,7 +6,7 @@ import { duplicateLabels, proxyStatus, useProxy } from "../../../entities/proxy"
 import { useProxyOptions } from "./ProxySelect";
 import { isNativeRaccoon } from "../../../raccoon/runtime";
 import { ProxyChoiceList, useWorkspaceProxyPool } from "./ProxyChoiceList";
-import { poolProxyEndpoint } from "../../../raccoon/profile-proxy";
+import { isPoolProxyChoice } from "../../../raccoon/profile-proxy";
 
 const NONE: ReadonlySet<string> = new Set();
 
@@ -39,7 +39,7 @@ export function SpreadProxyList({ value, onChange, targets = NONE }: {
   const usedOutside = useMemo(() => {
     const n = new Map<string, number>();
     for (const p of isNativeRaccoon() ? globalProfiles : profiles) if (p.proxy_id && !targets.has(p.id)) n.set(p.proxy_id, (n.get(p.proxy_id) ?? 0) + 1);
-    if (isNativeRaccoon()) for (const p of profiles) if (p.proxy_id && !targets.has(p.id) && poolProxyEndpoint(p.proxy_id) !== null) n.set(p.proxy_id, (n.get(p.proxy_id) ?? 0) + 1);
+    if (isNativeRaccoon()) for (const p of profiles) if (p.proxy_id && !targets.has(p.id) && isPoolProxyChoice(p.proxy_id)) n.set(p.proxy_id, (n.get(p.proxy_id) ?? 0) + 1);
     return n;
   }, [profiles, globalProfiles, targets]);
   const options = useMemo(() => {
@@ -81,7 +81,11 @@ export function SpreadProxyList({ value, onChange, targets = NONE }: {
           }}
         />
       </div>
-      {value.size > 0 && <p className="m-0 text-secondary text-text-sub-600" aria-live="polite">已选 {value.size} 个代理</p>}
+      {value.size > 0 && (
+        <p className="m-0 text-secondary text-text-sub-600" aria-live="polite">
+          {value.size === 1 ? t("raccoon.proxyPool.pickedOne") : t("raccoon.proxyPool.pickedMany", { n: value.size })}
+        </p>
+      )}
     </div>
   );
 }

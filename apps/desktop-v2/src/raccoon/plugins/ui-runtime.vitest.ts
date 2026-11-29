@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PluginUiViewSchema } from '@nexus/plugin-sdk/ui'
 import type { PluginView } from './types'
 import { runtimePlugin } from './ui-runtime.test-support'
+import { loadLang, useLang } from '../../shared/i18n'
 import { frontOf, useToastStore } from '../../shared/model/toast'
 import { pluginUiRuntime, startPluginUiRuntime } from './ui-runtime'
 import { pluginProfileStatus } from './ui-profile-store'
@@ -72,7 +73,9 @@ const clearToasts = () => {
 }
 let stop: (() => void) | undefined
 
-beforeEach(() => {
+beforeEach(async () => {
+  await loadLang('zh')
+  useLang.getState().setLang('zh')
   vi.useFakeTimers()
   vi.clearAllMocks()
   clearToasts()

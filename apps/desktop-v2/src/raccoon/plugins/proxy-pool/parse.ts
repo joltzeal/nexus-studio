@@ -1,6 +1,9 @@
-import { ProxyEndpointOriginSchema } from '@nexus/plugin-contracts/proxy-pool'
+import { ProxyEndpointOriginSchema, ProxyIpHistorySchema } from '@nexus/plugin-contracts/proxy-pool'
 import {
+  REPUTATION_SOURCES,
   SCHEMES,
+  type ProxyFacet,
+  type ProxyFacets,
   type ProxyRow,
   type ProxyConfig,
   type Subscription,
@@ -76,12 +79,17 @@ export function parseProxy(value: unknown): ProxyRow {
     enabled: boolean(row.enabled),
     udp: boolean(row.udp),
     hasPassword: boolean(row.hasPassword),
+    // Older plugins omitted this field; keep the page readable while the user
+    // updates the plugin instead of rejecting every inventory row.
+    password: row.password === undefined ? null : nullable(row.password, text),
     checkStatus: choice(row.checkStatus, ['unknown', 'ok', 'failed']),
     checkedScheme: nullable(row.checkedScheme, scheme),
     checkedAt: nullable(row.checkedAt, text),
     exitIp: nullable(row.exitIp, text),
+    exitIpCheckedAt: row.exitIpCheckedAt === undefined ? null : nullable(row.exitIpCheckedAt, text),
     previousExitIp: nullable(row.previousExitIp, text),
     previousExitIpCheckedAt: nullable(row.previousExitIpCheckedAt, text),
+    ...(row.ipHistory === undefined ? {} : { ipHistory: ProxyIpHistorySchema.parse(row.ipHistory) }),
     exitIpChanged: boolean(row.exitIpChanged),
     latencyMs: nullable(row.latencyMs, (input) => integer(input)),
     checkError: nullable(row.checkError, text),
@@ -91,6 +99,8 @@ export function parseProxy(value: unknown): ProxyRow {
       countryCode: nullable(geo.countryCode, text),
       region: nullable(geo.region, text),
       city: nullable(geo.city, text),
+      postalCode: geo.postalCode === undefined ? null : nullable(geo.postalCode, text),
+      timezone: geo.timezone === undefined ? null : nullable(geo.timezone, text),
       isp: nullable(geo.isp, text),
       error: nullable(geo.error, text),
     },
@@ -102,6 +112,17 @@ export function parseProxy(value: unknown): ProxyRow {
         'disabled',
         'non_public',
       ]),
+      source: reputation.source === undefined ? null : nullable(reputation.source, text),
+      confidence: reputation.confidence === undefined
+        ? null
+        : nullable(reputation.confidence, (input) => integer(input, 0, 100)),
+      tor: reputation.tor === undefined ? null : nullable(reputation.tor, boolean),
+      compromised: reputation.compromised === undefined ? null : nullable(reputation.compromised, boolean),
+      scraper: reputation.scraper === undefined ? null : nullable(reputation.scraper, boolean),
+      residential: reputation.residential === undefined ? null : nullable(reputation.residential, boolean),
+      broadcast: reputation.broadcast === undefined ? null : nullable(reputation.broadcast, boolean),
+      checkedAt: reputation.checkedAt === undefined ? null : nullable(reputation.checkedAt, text),
+      cached: reputation.cached === undefined ? false : boolean(reputation.cached),
       risk: nullable(reputation.risk, (input) => integer(input, 0, 100)),
       proxy: nullable(reputation.proxy, boolean),
       vpn: nullable(reputation.vpn, boolean),
@@ -132,6 +153,28 @@ export function parseList(value: unknown) {
   return result
 }
 
+function facet(value: unknown): ProxyFacet {
+  const row = object(value)
+  return {
+    value: text(row.value),
+    label: text(row.label),
+    count: integer(row.count),
+    hint: row.hint === undefined ? null : nullable(row.hint, text),
+  }
+}
+
+export function parseFacets(value: unknown): ProxyFacets {
+  const row = object(value)
+  return {
+    countries: array(row.countries, facet),
+    cities: array(row.cities, facet),
+    postalCodes: array(row.postalCodes, facet),
+    isps: array(row.isps, facet),
+    asns: array(row.asns, facet),
+    networkTypes: array(row.networkTypes, facet),
+  }
+}
+
 export function parseConfig(value: unknown): ProxyConfig {
   const row = object(value)
   const risk = object(row.risk)
@@ -139,6 +182,9 @@ export function parseConfig(value: unknown): ProxyConfig {
     defaultEndpointId: nullable(row.defaultEndpointId, id),
     risk: {
       enabled: boolean(risk.enabled),
+      source: risk.source === undefined
+        ? 'proxycheck.io'
+        : choice(risk.source, REPUTATION_SOURCES),
       cacheSeconds: integer(risk.cacheSeconds, 0, 86400),
       hasApiKey: boolean(risk.hasApiKey),
     },

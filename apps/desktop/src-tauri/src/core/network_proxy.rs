@@ -251,19 +251,30 @@ fn system_proxy() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub fn network_proxy_get(state: State<'_, NetworkProxyStore>) -> Result<NetworkProxy, String> {
-    state.get()
+pub async fn network_proxy_get(
+    state: State<'_, NetworkProxyStore>,
+) -> Result<NetworkProxy, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.get())
+        .await
+        .map_err(|_| "网络代理任务中断".to_string())?
 }
 
 #[tauri::command]
-pub fn network_proxy_set(
+pub async fn network_proxy_set(
     state: State<'_, NetworkProxyStore>,
     host: State<'_, std::sync::Arc<super::plugin_host::PluginHost>>,
     value: NetworkProxy,
 ) -> Result<NetworkProxy, String> {
-    let saved = state.set(value)?;
-    host.restart_for_network_change();
-    Ok(saved)
+    let store = state.inner().clone();
+    let host = std::sync::Arc::clone(&host);
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = store.set(value)?;
+        host.restart_for_network_change();
+        Ok(saved)
+    })
+    .await
+    .map_err(|_| "网络代理任务中断".to_string())?
 }
 
 #[cfg(test)]

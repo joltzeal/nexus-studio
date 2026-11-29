@@ -31,7 +31,7 @@ export function AddressDialog({
   return (
     <Modal
       open
-      title={`账号地址 · ${name}`}
+      title={`账号地址 / ${name}`}
       onOpenChange={(open) => {
         if (!open) onClose()
       }}
@@ -61,7 +61,7 @@ export function AddressDialog({
       </p>
       <p className="text-micro text-text-soft-400">
         关联于 {new Date(address.linkedAt).toLocaleString()}
-        {address.approximate ? ' · 近似地址' : ''}
+        {address.approximate ? ' / 近似地址' : ''}
       </p>
     </Modal>
   )

@@ -141,7 +141,7 @@ export function ProvidersDialog({
     const result = await testProvider(provider.id)
     if (task.current(token))
       setNotice(
-        `${result.ok ? '连通性检查完成' : '连通性检查未通过'}：${result.message} · ${result.durationMs} 毫秒。该检查仅访问 /models，不证明生图可用`,
+        `${result.ok ? '连通性检查完成' : '连通性检查未通过'}：${result.message} / ${result.durationMs} 毫秒。该检查仅访问 /models，不证明生图可用`,
       )
   }
   async function remove() {
@@ -206,12 +206,12 @@ export function ProvidersDialog({
                     {provider.name}
                   </p>
                   <p className="my-1 break-words text-secondary text-text-sub-600">
-                    生图：{provider.imageModel || '未配置'} · 识图：
+                    生图：{provider.imageModel || '未配置'} / 识图：
                     {provider.visionModel || '未配置'}
                   </p>
                   <p className="m-0 text-help text-text-sub-600">
                     {provider.hasApiKey
-                      ? `密钥已保存 · ${provider.apiKeyHint}`
+                      ? `密钥已保存 / ${provider.apiKeyHint}`
                       : '未保存密钥'}
                   </p>
                 </div>
@@ -278,7 +278,7 @@ export function ProvidersDialog({
               新增服务商
             </Button>
           </Section>
-          <Section title={form.id ? `编辑 · ${form.name}` : '新增服务商'}>
+          <Section title={form.id ? `编辑 / ${form.name}` : '新增服务商'}>
             <div className="grid gap-3 sm:grid-cols-2">
               <AiInput
                 label="名称"

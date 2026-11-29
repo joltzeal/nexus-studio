@@ -2,9 +2,9 @@
 
 ## desktop-v2 源码迁移（2026-11-21）
 
-新入口为 `apps/desktop-v2/src/pages/plugins/sales-agent/index.tsx`，由插件页按
-`studio.sales-agent` 懒加载。页面使用 ShardX UI Kit、PageHeader 和统一 PluginWorkspace Card；
-不引用旧桌面前端、shadcn 组件或 `legacy-pages.css`。完整功能清单与逐文件对应见
+当前 `0.2` 唯一入口为 `apps/desktop-v2/src/pages/plugins/sales-agent/index.tsx`（跨页面深链、Profile 详情定位与生命周期辅助位于 `apps/desktop-v2/src/raccoon/plugins/`），由 `PluginPage.tsx` 按
+`studio.sales-agent` 懒加载。页面使用 ShardX UI Kit、`PageHeader` / `PageBody` 与 `PluginUnavailableView`（`PluginLayout.tsx`）；
+旧版 `0.1` 桌面前端（`apps/desktop/src/features/sales-agent`、shadcn 组件与 `legacy-pages.css`）已退役。完整功能清单与逐文件对应见
 [迁移记录](superpowers/plans/2026-11-21-plugin-icons-ecom-agent-v2.md)。
 
 业务仍调用 Rust `sales_agent_*` 命令及插件 `salesAgent.*` 方法，并使用公共 Agent schema 校验；
@@ -84,10 +84,10 @@ LangGraph 的检查点也不能代替平台写入结果的确认。
 - 账号池、生图和其他插件各自拥有的业务资料。
 - 真实Ecom Agent 页面：商品库选择、批量编辑、固定高度分配、任务与事件分页。
 
-新增实现分别位于 `packages/plugin-sdk/src/agent.ts`、
+实现分别位于 `packages/plugin-sdk/src/agent.ts`、
 `plugins/sales-agent`、`apps/desktop/src-tauri/src/core/agent`、
-`packages/browser-runtime/src/automation.ts` 与
-`apps/desktop/src/features/sales-agent`。
+`packages/browser-runtime/src/automation.ts` 以及当前 `0.2` 前端
+`apps/desktop-v2/src/pages/plugins/sales-agent` 与 `apps/desktop-v2/src/raccoon/plugins`（旧版 `0.1` 的 `apps/desktop/src/features/sales-agent` 已退役）。
 普通 `plugin_call` 不能自行申请浏览器控制权；只有协调器派发的当前作业 scope
 可使用反向宿主网关。提供方在独立自动化扩展中附着现有环境，
 不改变原有 `start_profile` 的生命周期职责，也不向 UI 或模型暴露 CDP。

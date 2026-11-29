@@ -6,14 +6,23 @@ import {
   Button,
   DataList,
   EmptyState,
-  Modal,
-  Textarea,
+  Tooltip,
+  type MenuItem,
 } from '@proxyshard/shardx-ui-kit'
 import { PageHeader } from '../../../widgets/PageHeader/PageHeader'
-import { PluginWorkspace } from '../PluginWorkspace'
-import { ListColumn } from '../../../shared/ui/ListColumn'
-import { AddIcon, RefreshIcon } from '../../../shared/icons'
+import {
+  AddIcon,
+  CopyIcon,
+  DeleteIcon,
+  EditIcon,
+  EyeIcon,
+  NavBrowsersIcon,
+  RefreshIcon,
+} from '../../../shared/icons'
+import { useT } from '../../../shared/i18n'
 import { clip, copySecret } from '../../../shared/lib/clipboard'
+import { useListEndRoom } from '../../../shared/ui/ListColumn'
+import { LoadingRows } from '../../../shared/ui/ListStates'
 import { toast } from '../../../shared/model/toast'
 import { isNativeRaccoon } from '../../../raccoon/runtime'
 import { usePluginCatalog } from '../../../raccoon/plugins/catalog'
@@ -27,10 +36,8 @@ import {
   EMPTY_ACCOUNT_FILTERS,
   filterAccounts,
   indexAccountProfiles,
-  paginateAccounts,
   retainAccountSelection,
   type AccountFilters,
-  type AccountPageSize,
 } from '../../../raccoon/plugins/vinted-accounts/table'
 import {
   accountsApi,
@@ -45,7 +52,7 @@ import { OrderWatch } from './OrderWatch'
 import { MailboxRelationDialog } from './MailboxRelationDialog'
 import { ProfileBindings } from './ProfileBindings'
 import { MailReader } from '../email/MailReader'
-import { emailApi } from '../../../raccoon/plugins/email/api'
+import { emailApi, supportsEmailReader } from '../../../raccoon/plugins/email/api'
 import type { MailboxView } from '../../../raccoon/plugins/email/model'
 import {
   createMailboxRelations,
@@ -54,12 +61,10 @@ import {
 import { usePluginTask } from '../usePluginTask'
 import { useWorkspace, workspace } from '../../../raccoon/store'
 import { nativeApi } from '../../../raccoon/api'
-import { supportsEmailReader } from '../../../raccoon/plugins/email/api'
-import { ObservationDialog } from './ObservationDialog'
 import { accountColumns } from './AccountCells'
 import { AccountFilters as AccountFilterBar } from './AccountFilters'
-import { AddressDialog } from './AddressDialog'
-import type { AccountOtpCache, AccountOtpResult } from './AccountOtpCell'
+import { AccountPeek } from './AccountPeek'
+import type { AccountOtpCache } from './AccountOtpCell'
 import { AccountAddressPicker } from './AccountAddressPicker'
 import { Sim8NumberPicker } from './Sim8NumberPicker'
 import { sim8Api } from '../../../raccoon/plugins/sim8/api'
@@ -75,8 +80,14 @@ import {
 } from '../../../raccoon/profile-batch'
 import { bindCreatedProfile } from '../../../raccoon/plugins/vinted-accounts/profile-batch-binding'
 import type { ScopeToken } from '../../../raccoon/plugins/vinted-accounts/workspace-scope'
-import { AccountPager } from './AccountPager'
 import { useDetailNavigation } from '../../../raccoon/plugins/detail-navigation'
+import {
+  PluginBulkAction,
+  PluginBulkBar,
+  PluginPageLayout,
+  PluginUnavailableView,
+  focusPluginRow,
+} from '../PluginLayout'
 
 export function VintedAccountsPage({
   connectionId,
@@ -85,6 +96,7 @@ export function VintedAccountsPage({
   connectionId: string | null
   onManage: () => void
 }) {
+  const t = useT()
   const plugin = usePluginCatalog((state) =>
     state.plugins.find((item) => item.id === ACCOUNT_PLUGIN_ID),
   )
@@ -147,7 +159,7 @@ export function VintedAccountsPage({
   >([])
   const [filters, setFilters] = useState<AccountFilters>({ ...EMPTY_ACCOUNT_FILTERS })
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [pageSize, setPageSize] = useState<AccountPageSize>(20)
+  const [openedId, setOpenedId] = useState<string | null>(null)
   const [batch, setBatch] = useState<{
     targets: ProfileBatchTarget[]
     token: ScopeToken
@@ -161,9 +173,11 @@ export function VintedAccountsPage({
   } | null>(null)
   const batchApproval = useRef<((approved: boolean) => void) | null>(null)
   const [busy, setBusy] = useState(false)
+  const [loadedOnce, setLoadedOnce] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [durable, setDurable] = useState(true)
   const [editing, setEditing] = useState<Account | null | undefined>(undefined)
+
   useDetailNavigation('account', (request) => {
     const token = scope.begin()
     void accountsApi
@@ -172,31 +186,25 @@ export function VintedAccountsPage({
         if (!scope.current(token)) return
         const account = result.items.find((item) => item.id === request.id)
         if (!account) throw new Error('关联账号不可见，请重新核对。')
-        setEditing(account)
+        setOpenedId(account.id)
       })
       .catch((cause) => {
         if (scope.current(token))
           setError(cause instanceof Error ? cause.message : '关联账号读取失败')
       })
   })
+
   const [importing, setImporting] = useState(false)
-  const [removing, setRemoving] = useState<Account | null>(null)
-  const [otp, setOtp] = useState<(AccountOtpResult & { email: string }) | null>(null)
+  const [removing, setRemoving] = useState<Account[]>([])
   const [codes, setCodes] = useState<AccountOtpCache>({})
   const [mailboxAccount, setMailboxAccount] = useState<Account | null>(null)
   const [mailboxes, setMailboxes] = useState<
     { id: string; email: string; enabled: boolean }[]
   >([])
   const [profileAccount, setProfileAccount] = useState<Account | null>(null)
-  const [addressAccount, setAddressAccount] = useState<Account | null>(null)
   const [choosingAddress, setChoosingAddress] = useState<Account | null>(null)
   const [choosingPhone, setChoosingPhone] = useState<Account | null>(null)
   const [reader, setReader] = useState<MailboxView | null>(null)
-  const [observing, setObserving] = useState<Pick<
-    Account,
-    'id' | 'account' | 'observation'
-  > | null>(null)
-  const [page, setPage] = useState(1)
   const [orderWatch, setOrderWatch] = useState(false)
   const [confirmation, setConfirmation] = useState<{
     title: string
@@ -221,6 +229,7 @@ export function VintedAccountsPage({
         setBindings(result.bindings)
         setSelected((current) => retainAccountSelection(current, result.items))
         setDurable(result.storageDurable)
+        setLoadedOnce(true)
       } catch (cause) {
         if (scope.current(token) && seq === generation.current)
           setError(cause instanceof Error ? cause.message : '账号列表读取失败')
@@ -229,30 +238,31 @@ export function VintedAccountsPage({
         if (scope.current(token) && seq === generation.current) setBusy(false)
       }
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [compatible, connectionId, pluginIdentity],
   )
+
   useEffect(() => {
     scope.switchTo(connectionId)
     generation.current++
     setAccounts([])
     setBindings([])
     setOtherProfiles([])
+    setLoadedOnce(false)
     setEditing(undefined)
+    setOpenedId(null)
     setMailboxAccount(null)
-    setOtp(null)
     setCodes({})
     setOrderWatch(false)
     setSelected(new Set())
     setFilters({ ...EMPTY_ACCOUNT_FILTERS })
     setProfileAccount(null)
-    setAddressAccount(null)
     setChoosingAddress(null)
     setChoosingPhone(null)
-    setObserving(null)
     setReader(null)
     setConfirmation(null)
     setImporting(false)
-    setRemoving(null)
+    setRemoving([])
     setBatch(null)
     setBatchConfirmation(null)
     batchApproval.current?.(false)
@@ -264,10 +274,9 @@ export function VintedAccountsPage({
       batchApproval.current?.(false)
       batchApproval.current = null
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectionId, refresh])
-  useEffect(() => {
-    setPage(1)
-  }, [filters, pageSize])
+
   useEffect(() => {
     if (!canEmailTargets) {
       setMailboxes([])
@@ -275,8 +284,8 @@ export function VintedAccountsPage({
     }
     let alive = true
     void accountsApi.emailTargetsAll().then(
-      (rows) => {
-        if (alive) setMailboxes(rows)
+      (items) => {
+        if (alive) setMailboxes(items)
       },
       () => {
         if (alive) setMailboxes([])
@@ -286,15 +295,16 @@ export function VintedAccountsPage({
       alive = false
     }
   }, [canEmailTargets])
+
   const rows = useMemo(
     () => filterAccounts(accounts, bindings, filters),
     [accounts, bindings, filters],
   )
-  const pagination = paginateAccounts(rows, page, pageSize)
   const hasOtherProfiles = useMemo(() => {
     const localIds = new Set(workspaceState.profiles.map((profile) => profile.id))
     return bindings.some((binding) => !localIds.has(binding.windowId))
   }, [bindings, workspaceState.profiles])
+
   useEffect(() => {
     if (!compatible || !hasOtherProfiles) return
     let active = true
@@ -316,14 +326,20 @@ export function VintedAccountsPage({
       active = false
     }
   }, [compatible, connectionId, bindings, hasOtherProfiles])
+
   const linkedProfiles = useMemo(
     () => indexAccountProfiles(bindings, [...otherProfiles, ...workspaceState.profiles]),
     [bindings, otherProfiles, workspaceState.profiles],
   )
-  const visibleAccountIds = new Set(rows.map((account) => account.id))
-  const hiddenSelectedCount = [...selected].filter(
-    (id) => !visibleAccountIds.has(id),
-  ).length
+  const selectedAccounts = useMemo(
+    () => accounts.filter((account) => selected.has(account.id)),
+    [accounts, selected],
+  )
+  const bottomInset = useListEndRoom(selectedAccounts.length > 0)
+  const activeAccount = useMemo(
+    () => accounts.find((account) => account.id === openedId) ?? null,
+    [accounts, openedId],
+  )
   const bindingCounts = useMemo(() => {
     const counts = new Map<string, number>()
     for (const binding of bindings) {
@@ -331,12 +347,14 @@ export function VintedAccountsPage({
     }
     return counts
   }, [bindings])
+
   function copy(value: string, label: string, secret = false) {
     void (secret ? copySecret(value) : clip.write(value)).then(
       () => toast.ok(`${label}已复制`),
       (cause) => toast.fail({ title: `${label}复制失败`, detail: cause }),
     )
   }
+
   function currentBatch() {
     const current = usePluginCatalog
       .getState()
@@ -354,6 +372,7 @@ export function VintedAccountsPage({
       ]) === batch.identity
     )
   }
+
   async function bindBatchAccount(accountId: string, profileId: string) {
     await bindCreatedProfile(
       accountsApi,
@@ -379,6 +398,7 @@ export function VintedAccountsPage({
       currentBatch,
     )
   }
+
   function finishBatchApproval(approved: boolean) {
     const resolve = batchApproval.current
     batchApproval.current = null
@@ -397,10 +417,13 @@ export function VintedAccountsPage({
     setBatchConfirmation(null)
     resolve?.(approved)
   }
+
   function beginBatch() {
-    const targets = accounts
-      .filter((account) => selected.has(account.id))
-      .map((account) => ({ id: account.id, name: account.account }))
+    const targets = selectedAccounts.map((account) => ({
+      id: account.id,
+      name: account.account,
+    }))
+    if (targets.length === 0 || targets.length > MAX_BATCH_PROFILES) return
     const approved = Object.fromEntries(
       targets.map((target) => [
         target.id,
@@ -424,7 +447,7 @@ export function VintedAccountsPage({
         '继续选择创建配置',
         launch,
         duplicates.map(
-          (target) => `${target.name} · 已关联 ${approved[target.id]!.length} 个`,
+          (target) => `${target.name} / 已关联 ${approved[target.id]!.length} 个`,
         ),
       )
     else void launch()
@@ -439,6 +462,7 @@ export function VintedAccountsPage({
   ) {
     setConfirmation({ title, detail, label, action, items })
   }
+
   async function saveAccount(input: AccountDraft) {
     if (!task.acquire()) return
     const token = scope.begin()
@@ -458,46 +482,66 @@ export function VintedAccountsPage({
       if (scope.current(token)) setBusy(false)
     }
   }
-  async function deleteAccount(account: Account) {
-    if (!task.acquire()) return
+
+  async function deleteAccounts(targets: Account[]) {
+    if (targets.length === 0 || !task.acquire()) return
     const token = scope.begin()
     setBusy(true)
     setError(null)
     try {
       const latest = await accountsApi.listAccounts()
       if (!scope.current(token)) return
-      const current = latest.items.find((item) => item.id === account.id)
-      const linkedIds = (items: readonly { accountId: string; windowId: string }[]) =>
+      const linkedIds = (
+        accountId: string,
+        items: readonly { accountId: string; windowId: string }[],
+      ) =>
         items
-          .filter((binding) => binding.accountId === account.id)
+          .filter((binding) => binding.accountId === accountId)
           .map((binding) => binding.windowId)
           .sort()
           .join('|')
-      if (
-        !current ||
-        current.updatedAt !== account.updatedAt ||
-        linkedIds(latest.bindings) !== linkedIds(bindings)
-      )
-        throw new Error('账号资料或 Profile 关联已变化，请取消并刷新后重新确认')
-      await accountsApi.removeAccount(account.id)
-      if (!scope.current(token)) return
-      setRemoving(null)
+      for (const account of targets) {
+        const current = latest.items.find((item) => item.id === account.id)
+        if (
+          !current ||
+          current.updatedAt !== account.updatedAt ||
+          linkedIds(account.id, latest.bindings) !== linkedIds(account.id, bindings)
+        ) {
+          throw new Error(
+            `账号「${account.account}」资料或 Profile 关联已变化，请取消并刷新后重新确认`,
+          )
+        }
+      }
+      const deleted = new Set<string>()
+      for (const account of targets) {
+        await accountsApi.removeAccount(account.id)
+        if (!scope.current(token)) return
+        deleted.add(account.id)
+      }
+      setRemoving([])
+      if (openedId && deleted.has(openedId)) setOpenedId(null)
       generation.current++
-      setAccounts((current) => current.filter((item) => item.id !== account.id))
+      setAccounts((current) => current.filter((item) => !deleted.has(item.id)))
       setBindings((current) =>
-        current.filter((binding) => binding.accountId !== account.id),
+        current.filter((binding) => !deleted.has(binding.accountId)),
       )
       setSelected((current) => {
         const next = new Set(current)
-        next.delete(account.id)
+        for (const id of deleted) next.delete(id)
         return next
       })
       setCodes((current) =>
         Object.fromEntries(
-          Object.entries(current).filter(([key]) => !key.startsWith(`${account.id}:`)),
+          Object.entries(current).filter(
+            ([key]) => ![...deleted].some((id) => key.startsWith(`${id}:`)),
+          ),
         ),
       )
-      toast.ok('账号已删除，Profile 关联已解除')
+      toast.ok(
+        targets.length === 1
+          ? '账号已删除，Profile 关联已解除'
+          : `已删除 ${targets.length} 个账号并解除关联`,
+      )
       await refresh()
     } catch (cause) {
       if (scope.current(token))
@@ -507,6 +551,7 @@ export function VintedAccountsPage({
       if (scope.current(token)) setBusy(false)
     }
   }
+
   async function changePhone(
     account: Account,
     number: { tel: string; api: string } | null,
@@ -561,6 +606,7 @@ export function VintedAccountsPage({
       if (scope.current(token)) setBusy(false)
     }
   }
+
   async function loadOtp(account: Account, channel: 'email' | 'sms') {
     if (!task.acquire()) return
     const token = scope.begin()
@@ -573,10 +619,13 @@ export function VintedAccountsPage({
         ...current,
         [`${account.id}:${channel}`]: { revision: account.updatedAt, result },
       }))
-      setOtp({
-        email: account.account,
-        ...result,
-      })
+      setOpenedId(account.id)
+      if (result.code) {
+        void clip.write(result.code).then(
+          () => toast.ok(`验证码 ${result.code} 已复制`),
+          () => {},
+        )
+      }
     } catch (cause) {
       if (scope.current(token))
         setError(cause instanceof Error ? cause.message : '验证码读取失败')
@@ -585,6 +634,7 @@ export function VintedAccountsPage({
       if (scope.current(token)) setBusy(false)
     }
   }
+
   async function readMailbox(account: Account) {
     if (!account.mailbox || !task.acquire()) return
     const token = scope.begin()
@@ -606,6 +656,7 @@ export function VintedAccountsPage({
       if (scope.current(token)) setBusy(false)
     }
   }
+
   async function importMailboxRows(
     input: Parameters<typeof accountsApi.mailboxImport>[0],
   ) {
@@ -651,7 +702,7 @@ export function VintedAccountsPage({
         },
         snapshot.items
           .filter((account) => expectedDuplicateIds.includes(account.id))
-          .map((account) => `${account.account} · ${LOGIN_LABELS[account.loginMethod]}`),
+          .map((account) => `${account.account} / ${LOGIN_LABELS[account.loginMethod]}`),
       )
     } catch (cause) {
       if (scope.current(token))
@@ -661,6 +712,7 @@ export function VintedAccountsPage({
       if (scope.current(token)) setBusy(false)
     }
   }
+
   async function importText(
     filename: string,
     content: { text: string } | { base64: string },
@@ -689,6 +741,39 @@ export function VintedAccountsPage({
     }
   }
 
+  const requestUnlinkPhone = (row: Account) =>
+    confirm(
+      '解除手机号',
+      `清空账号「${row.account}」的手机号和短信接码链接，将影响其全部 ${bindingCounts.get(row.id) ?? 0} 个关联 Profile。`,
+      '确认解除',
+      () => changePhone(row, null),
+    )
+
+  const requestUnlinkAddress = (row: Account) =>
+    confirm(
+      '解除地址关系',
+      `解除 ${row.account} 的地址关系？地址资料将保留。`,
+      '确认解除',
+      async () => {
+        if (!task.acquire()) return
+        const token = scope.begin()
+        setBusy(true)
+        try {
+          await accountsApi.saveAddress(row.id, null, row.address?.id ?? null)
+          if (scope.current(token)) {
+            setConfirmation(null)
+            await refresh()
+          }
+        } catch (cause) {
+          if (scope.current(token))
+            setError(cause instanceof Error ? cause.message : '地址解除失败')
+        } finally {
+          task.release()
+          if (scope.current(token)) setBusy(false)
+        }
+      },
+    )
+
   const columns = accountColumns({
     busy,
     canMailbox,
@@ -700,81 +785,89 @@ export function VintedAccountsPage({
     now,
     profiles: linkedProfiles,
     copy,
-    observe: setObserving,
+    observe: (row) => setOpenedId(row.id),
     readMailbox: (row) => void readMailbox(row),
     mailbox: setMailboxAccount,
     selectPhone: setChoosingPhone,
-    unlinkPhone: (row) =>
-      confirm(
-        '解除手机号',
-        `清空账号「${row.account}」的手机号和短信接码链接，将影响其全部 ${bindingCounts.get(row.id) ?? 0} 个关联 Profile。`,
-        '确认解除',
-        () => changePhone(row, null),
-      ),
+    unlinkPhone: requestUnlinkPhone,
     readOtp: (row, channel) => void loadOtp(row, channel),
-    viewOtp: (row, result) => setOtp({ email: row.account, ...result }),
-    address: setAddressAccount,
+    viewOtp: (row) => setOpenedId(row.id),
+    address: (row) => setOpenedId(row.id),
     selectAddress: setChoosingAddress,
-    unlinkAddress: (row) =>
-      confirm(
-        '解除地址关系',
-        `解除 ${row.account} 的地址关系？地址资料将保留。`,
-        '确认解除',
-        async () => {
-          if (!task.acquire()) return
-          const token = scope.begin()
-          setBusy(true)
-          try {
-            await accountsApi.saveAddress(row.id, null, row.address?.id ?? null)
-            if (scope.current(token)) {
-              setConfirmation(null)
-              await refresh()
-            }
-          } catch (cause) {
-            if (scope.current(token))
-              setError(cause instanceof Error ? cause.message : '地址解除失败')
-          } finally {
-            task.release()
-            if (scope.current(token)) setBusy(false)
-          }
-        },
-      ),
+    unlinkAddress: requestUnlinkAddress,
     manageProfiles: setProfileAccount,
     edit: setEditing,
-    remove: setRemoving,
+    remove: (row) => setRemoving([row]),
   })
+
+  function rowMenu(row: Account): MenuItem[] {
+    return [
+      {
+        label: '查看详情与观察',
+        icon: <EyeIcon className="size-3.5" />,
+        onSelect: () => setOpenedId(row.id),
+      },
+      {
+        label: '编辑账号',
+        icon: <EditIcon className="size-3.5" />,
+        disabled: busy,
+        onSelect: () => setEditing(row),
+      },
+      {
+        label: '关联配置',
+        icon: <NavBrowsersIcon className="size-3.5" />,
+        disabled: busy,
+        onSelect: () => setProfileAccount(row),
+      },
+      {
+        label: '复制密码',
+        icon: <CopyIcon className="size-3.5" />,
+        disabled: !row.password,
+        onSelect: () => copy(row.password, '密码', true),
+      },
+      { type: 'separator' },
+      {
+        label: '删除账号',
+        icon: <DeleteIcon className="size-3.5" />,
+        danger: true,
+        disabled: busy,
+        onSelect: () => setRemoving([row]),
+      },
+    ]
+  }
 
   if (!compatible)
     return (
-      <>
-        <PageHeader
-          title="Vinted 账号池"
-          actions={
-            <Button size="xsmall" mode="stroke" variant="neutral" onClick={onManage}>
-              管理插件
-            </Button>
-          }
-        />
-        <PluginWorkspace>
-          <EmptyState
-            title={
-              !isNativeRaccoon()
-                ? '桌面应用中使用账号池'
-                : plugin?.state === 'unlicensed'
-                  ? '账号池插件需要激活'
-                  : '账号池插件尚未就绪'
-            }
-            hint="检查安装、授权、运行状态和 account.pool 方法版本"
-            action={{ label: '前往插件中心', onClick: onManage }}
-          />
-        </PluginWorkspace>
-      </>
+      <PluginUnavailableView
+        title="Vinted 账号池"
+        heading={
+          !isNativeRaccoon()
+            ? '请在桌面应用中使用账号池'
+            : plugin?.state === 'unlicensed'
+              ? '账号池插件需要激活'
+              : '账号池插件尚未就绪'
+        }
+        hint="请在插件中心检查安装、授权、运行状态和 account.pool 方法版本。"
+        onManage={onManage}
+      />
     )
+
+  const totalLinkedOnRemoving = removing.reduce(
+    (sum, item) => sum + (bindingCounts.get(item.id) ?? 0),
+    0,
+  )
+
   return (
     <>
       <PageHeader
         title="Vinted 账号池"
-        count={{ shown: rows.length, total: accounts.length }}
+        count={
+          !loadedOnce && busy
+            ? undefined
+            : rows.length === accounts.length
+              ? accounts.length
+              : { shown: rows.length, total: accounts.length }
+        }
         actions={
           <>
             <Button
@@ -815,78 +908,132 @@ export function VintedAccountsPage({
           </>
         }
       />
-      <PluginWorkspace>
-        <div className="flex min-h-0 flex-1 flex-col gap-3">
-          <AccountFilterBar value={filters} onChange={setFilters} />
-          {selected.size > 0 && (
-            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-stroke-soft-200 pb-3">
-              <span className="mr-auto text-secondary text-text-sub-600">
-                已选 {selected.size} 个账号
-                {hiddenSelectedCount ? '（包含筛选外账号）' : ''}
-              </span>
-              <Button
-                size="xsmall"
-                mode="ghost"
-                variant="neutral"
-                disabled={busy}
-                onClick={() => setSelected(new Set())}
+      <PluginPageLayout
+        filters={
+          <div className="mb-2.5">
+            <AccountFilterBar value={filters} onChange={setFilters} />
+          </div>
+        }
+        notice={
+          <>
+            {error && (
+              <Alert
+                status="error"
+                variant="lighter"
+                className="mb-2"
+                onClose={() => setError(null)}
               >
-                取消选择
-              </Button>
-              <Button
-                size="xsmall"
-                disabled={busy || selected.size > MAX_BATCH_PROFILES}
-                onClick={beginBatch}
-              >
-                批量创建 Profile
-              </Button>
-              {selected.size > MAX_BATCH_PROFILES && (
-                <span className="text-micro text-text-soft-400">
-                  每批最多 {MAX_BATCH_PROFILES} 个账号
-                </span>
+                {error}
+                <Button
+                  size="xsmall"
+                  mode="ghost"
+                  variant="neutral"
+                  onClick={() => void refresh()}
+                >
+                  重试
+                </Button>
+              </Alert>
+            )}
+            {!durable && (
+              <Alert status="warning" variant="lighter" className="mb-2">
+                账号池插件存储当前未持久化。
+              </Alert>
+            )}
+            {!canMailbox && (
+              <p className="m-0 mb-2 text-secondary text-text-soft-400">
+                账号池邮箱关系接口未就绪；账号本身可独立使用。
+              </p>
+            )}
+          </>
+        }
+        list={
+          <>
+            <PluginBulkBar
+              count={selectedAccounts.length}
+              onClear={() => setSelected(new Set())}
+              onClosedWithFocus={() => focusPluginRow()}
+            >
+              {(narrow) => (
+                <>
+                  {selectedAccounts.length > MAX_BATCH_PROFILES ? (
+                    <Tooltip content={`每批最多创建 ${MAX_BATCH_PROFILES} 个 Profile`}>
+                      <span className="inline-flex">
+                        <PluginBulkAction
+                          label="批量创建 Profile"
+                          icon={<NavBrowsersIcon className="size-3.5" />}
+                          narrow={narrow}
+                          keepLabel
+                          disabled
+                          onClick={() => {}}
+                        />
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    <PluginBulkAction
+                      label="批量创建 Profile"
+                      icon={<NavBrowsersIcon className="size-3.5" />}
+                      narrow={narrow}
+                      keepLabel
+                      disabled={busy || selectedAccounts.length === 0}
+                      onClick={beginBatch}
+                    />
+                  )}
+                  <PluginBulkAction
+                    label="复制账号"
+                    icon={<CopyIcon className="size-3.5" />}
+                    narrow={narrow}
+                    disabled={selectedAccounts.length === 0}
+                    onClick={() =>
+                      copy(
+                        selectedAccounts.map((item) => item.account).join('\n'),
+                        `${selectedAccounts.length} 个账号`,
+                      )
+                    }
+                  />
+                  <PluginBulkAction
+                    label="删除"
+                    icon={<DeleteIcon className="size-3.5" />}
+                    narrow={narrow}
+                    danger
+                    keepLabel
+                    disabled={busy || selectedAccounts.length === 0}
+                    onClick={() => setRemoving(selectedAccounts)}
+                  />
+                </>
               )}
-            </div>
-          )}
-          {error && (
-            <Alert status="error" variant="lighter" onClose={() => setError(null)}>
-              {error}
-              <Button
-                size="xsmall"
-                mode="ghost"
-                variant="neutral"
-                onClick={() => void refresh()}
-              >
-                重试
-              </Button>
-            </Alert>
-          )}
-          {!durable && (
-            <Alert status="warning" variant="lighter">
-              账号池插件存储当前未持久化。
-            </Alert>
-          )}
-          {!canMailbox && (
-            <p className="m-0 text-secondary text-text-soft-400">
-              账号池邮箱关系接口未就绪；账号本身可独立使用。
-            </p>
-          )}
-          <ListColumn className="[&_[role=treegrid]]:min-w-[78rem]">
+            </PluginBulkBar>
             <DataList<Account>
               aria-label="Vinted 账号列表"
-              items={pagination.items}
+              className="[&_[role=treegrid]]:min-w-[78rem]"
+              items={rows}
               columns={columns}
               rowHeight={64}
               getId={(row) => row.id}
               getName={(row) => row.account}
               selected={selected}
-              onSelectedChange={setSelected}
+              currentId={activeAccount?.id}
+              bottomInset={bottomInset}
+              openOnClick
+              onOpen={(row) => setOpenedId(row.id)}
+              onSelectedChange={(next) => {
+                if (!busy) setSelected(next)
+              }}
+              onDelete={(ids) => {
+                if (busy) return
+                const targets = accounts.filter((account) => ids.includes(account.id))
+                if (targets.length > 0) setRemoving(targets)
+              }}
+              menuItems={rowMenu}
               labels={{
                 selectAll: '选择全部账号',
                 select: (name) => `选择 ${name}`,
                 more: '更多账号操作',
                 actions: '操作',
+                selectedCount: (n) => t('bulkActionsBar.selectedCount', { n }),
+                selectionCleared: '已取消选择',
               }}
-              status={busy ? 'loading' : 'ready'}
+              status={!loadedOnce && busy ? 'loading' : 'ready'}
+              loading={<LoadingRows rowHeight={64} inGrid />}
               empty={
                 <EmptyState
                   title={accounts.length ? '没有匹配账号' : '账号池为空'}
@@ -898,20 +1045,42 @@ export function VintedAccountsPage({
                 />
               }
             />
-          </ListColumn>
-          <AccountPager
-            page={pagination.page}
-            pageSize={pageSize}
-            total={pagination.total}
+          </>
+        }
+        peek={
+          <AccountPeek
+            account={activeAccount}
+            bindings={bindings}
+            linkedProfiles={
+              activeAccount ? (linkedProfiles.get(activeAccount.id) ?? []) : []
+            }
+            codes={codes}
             busy={busy}
-            onPageChange={setPage}
-            onPageSizeChange={(size) => {
-              setPageSize(size)
-              setPage(1)
+            canMailbox={canMailbox}
+            canReadMailbox={canReadMailbox}
+            canSelectPhone={canSelectPhone}
+            canSelectAddress={canSelectAddress}
+            canUnlinkAddress={canChangeAddress}
+            onClose={() => {
+              const prev = activeAccount?.id
+              setOpenedId(null)
+              focusPluginRow(prev)
             }}
+            onCopy={copy}
+            onEdit={setEditing}
+            onRemove={(row) => setRemoving([row])}
+            onManageProfiles={setProfileAccount}
+            onReadMailbox={(row) => void readMailbox(row)}
+            onManageMailbox={setMailboxAccount}
+            onSelectPhone={setChoosingPhone}
+            onUnlinkPhone={requestUnlinkPhone}
+            onSelectAddress={setChoosingAddress}
+            onUnlinkAddress={requestUnlinkAddress}
+            onReadOtp={(row, channel) => void loadOtp(row, channel)}
           />
-        </div>
-      </PluginWorkspace>
+        }
+      />
+
       {editing !== undefined && (
         <AccountForm
           account={editing}
@@ -935,21 +1104,27 @@ export function VintedAccountsPage({
         />
       )}
       <AlertModal
-        open={removing !== null}
+        open={removing.length > 0}
         status="error"
-        title="删除 Vinted 账号"
+        title={
+          removing.length === 1
+            ? '删除 Vinted 账号'
+            : `删除 ${removing.length} 个 Vinted 账号`
+        }
         description={
-          removing
-            ? `删除账号「${removing.account}」及其资料，并解除全部 ${bindingCounts.get(removing.id) ?? 0} 个 Profile 关联和邮箱、地址关系。${error ? `\n${error}` : ''}`
-            : ''
+          removing.length === 1 && removing[0]
+            ? `删除账号「${removing[0].account}」及其资料，并解除全部 ${bindingCounts.get(removing[0].id) ?? 0} 个 Profile 关联和邮箱、地址关系。${error ? `\n${error}` : ''}`
+            : removing.length > 1
+              ? `删除选中的 ${removing.length} 个账号及其资料，并解除全部 ${totalLinkedOnRemoving} 个 Profile 关联和邮箱、地址关系。${error ? `\n${error}` : ''}`
+              : ''
         }
         confirmLabel="删除账号"
         isLoading={busy}
         onOpenChange={(open) => {
-          if (!open && !busy) setRemoving(null)
+          if (!open && !busy) setRemoving([])
         }}
         onConfirm={() => {
-          if (removing) void deleteAccount(removing)
+          if (removing.length > 0) void deleteAccounts(removing)
         }}
       />
       {mailboxAccount && canMailbox && (
@@ -1023,13 +1198,6 @@ export function VintedAccountsPage({
       {reader && canReadMailbox && (
         <MailReader mailbox={reader} onClose={() => setReader(null)} />
       )}
-      {addressAccount?.address && (
-        <AddressDialog
-          name={addressAccount.account}
-          address={addressAccount.address}
-          onClose={() => setAddressAccount(null)}
-        />
-      )}
       {choosingAddress && canSelectAddress && addressHelper && (
         <AccountAddressPicker
           key={pluginUiIdentity(addressHelper)}
@@ -1061,59 +1229,6 @@ export function VintedAccountsPage({
           }}
         />
       )}
-      {observing && (
-        <ObservationDialog
-          accountId={observing.id}
-          name={observing.account}
-          observation={observing.observation}
-          bindings={bindings}
-          onClose={() => setObserving(null)}
-        />
-      )}
-      {otp && (
-        <Modal
-          open
-          title={`${otp.email} · ${otp.channel === 'sms' ? 'SMS' : 'Email'} 验证码`}
-          onOpenChange={(open) => {
-            if (!open) setOtp(null)
-          }}
-          footer={
-            <div className="flex gap-2">
-              <Button
-                size="xsmall"
-                mode="ghost"
-                variant="neutral"
-                disabled={!otp.code}
-                onClick={() => {
-                  if (otp.code)
-                    void clip.write(otp.code).then(() => toast.ok('验证码已复制'))
-                }}
-              >
-                复制验证码
-              </Button>
-              <Button size="xsmall" onClick={() => setOtp(null)}>
-                关闭
-              </Button>
-            </div>
-          }
-        >
-          <div className="flex flex-col gap-3">
-            <p className="m-0 text-micro text-text-soft-400">
-              读取于 {new Date(otp.fetchedAt).toLocaleString()}
-            </p>
-            <strong className="text-page-title text-text-strong-950">
-              {otp.code ?? '尚未提取到验证码'}
-            </strong>
-            <Textarea
-              label="验证码原文"
-              rows={8}
-              readOnly
-              value={otp.body}
-              hint={otp.truncated ? '内容已截断' : undefined}
-            />
-          </div>
-        </Modal>
-      )}
       {orderWatch && canOrders && (
         <OrderWatch
           accounts={accounts.map(({ id, account }) => ({ id, account }))}
@@ -1129,7 +1244,7 @@ export function VintedAccountsPage({
             <span className="flex flex-col gap-3">
               <span>{confirmation.detail}</span>
               {confirmation.items?.length ? (
-                <span className="flex max-h-48 flex-col gap-1 overflow-y-auto text-left">
+                <span className="flex max-h-[192px] flex-col gap-1 overflow-y-auto text-left">
                   {confirmation.items.map((item, index) => (
                     <span key={index} className="break-all">
                       {item}

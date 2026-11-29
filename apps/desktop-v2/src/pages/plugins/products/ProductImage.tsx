@@ -66,7 +66,7 @@ export function ProductImage({
   return (
     <div
       ref={anchor}
-      className="flex aspect-square size-full items-center justify-center overflow-hidden rounded border border-stroke-soft-200 bg-bg-weak-50"
+      className="flex aspect-square size-full items-center justify-center overflow-hidden rounded-control border border-stroke-soft-200 bg-bg-weak-50"
     >
       {current?.url ? (
         <img

@@ -7,6 +7,7 @@ import {
   type ConfigurationArchive,
 } from '@nexus/contracts/configuration'
 import { pluginApi } from './api'
+import { t } from '../../shared/i18n'
 import { callPlugin } from './call'
 import type { PluginView } from './types'
 
@@ -35,10 +36,10 @@ export interface ConfigurationResult {
 }
 
 export function configurationError(cause: unknown): string {
-  const message = cause instanceof Error ? cause.message : cause
-  return typeof message === 'string' && message.length > 0 && message.length <= 4096
-    ? message
-    : '插件配置操作失败，请重试'
+  const value = cause instanceof Error ? cause.message : cause
+  return typeof value === 'string' && value.length > 0 && value.length <= 4096
+    ? value
+    : t('raccoon.pluginConfig.operationFailed')
 }
 
 export function pluginConfigurationTargets(plugins: PluginView[]): ConfigurationTarget[] {

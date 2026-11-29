@@ -169,13 +169,13 @@ function UpstreamSettingsPage() {
               // A backend without sync commands (a build before them) has no Sync tab.
               ...(syncMissing ? [] : [{ value: "sync", label: t("settings.tabSync") }]),
               { value: "other", label: t("settings.tabOther") },
-              { value: "laboratory", label: "实验室" },
+              { value: "laboratory", label: t("settings.tabLaboratory") },
               { value: "about", label: t("settings.tabAbout") },
             ]}
           />
           {/* The open section, named by its tab (A11Y-08; F8 keeps it). */}
           <TabPanel tabsId="settings" value={tab} className="flex flex-col gap-3.5">
-            <h2 className="m-0 text-panel-title text-text-strong-950">{tab === "laboratory" ? "实验室" : t(TAB_LABEL[tab])}</h2>
+            <h2 className="m-0 text-panel-title text-text-strong-950">{tab === "laboratory" ? t("settings.tabLaboratory") : t(TAB_LABEL[tab])}</h2>
             {draft.s && draft.saved
               // Keyed by the discards, so a field that holds text of its own starts over.
               ? <Section key={draft.epoch} s={draft.s} saved={draft.saved} setS={draft.set} p={draft.p} setP={draft.setP} api={api} setApi={setApi} apiError={apiError} retryApi={refreshApi} />

@@ -39,6 +39,7 @@ export default defineConfig(async () => {
     plugins: [tailwindcss(), react(), ...mockPlugins, ...(e2eModules ? [e2eModulesPlugin] : [])],
 
     resolve: {
+      conditions: ["development", "module", "browser", "default"],
       // ui-kit/node_modules holds a second @hugeicons copy; one is enough (PERF-25).
       dedupe: ["@hugeicons/react", "@hugeicons/core-free-icons"],
     },
@@ -52,6 +53,32 @@ export default defineConfig(async () => {
           // The e2e build also serves the kit test pages (e2e/kit/*.html), as the dev server does.
           ...(e2eModules ? Object.fromEntries(readdirSync(here("./e2e/kit")).filter((f) => f.endsWith(".html")).map((f) => [`e2e-kit-${f}`, here(`./e2e/kit/${f}`)])) : {}),
         },
+        ...(e2eModules
+          ? {}
+          : {
+              output: {
+                manualChunks(id: string) {
+                  const normalized = id.replace(/\\/g, "/");
+                  if (normalized.includes("/node_modules/@hugeicons/")) {
+                    return "vendor-icons";
+                  }
+                  if (
+                    normalized.includes("/node_modules/react/") ||
+                    normalized.includes("/node_modules/react-dom/") ||
+                    normalized.includes("/node_modules/scheduler/") ||
+                    normalized.includes("/node_modules/zustand/")
+                  ) {
+                    return "vendor-react";
+                  }
+                  if (
+                    normalized.includes("/node_modules/@tauri-apps/") ||
+                    normalized.includes("/node_modules/zod/")
+                  ) {
+                    return "vendor-core";
+                  }
+                },
+              },
+            }),
       },
     },
 
@@ -59,15 +86,15 @@ export default defineConfig(async () => {
     //
     // 1. prevent Vite from obscuring rust errors
     clearScreen: false,
-    // 2. Tauri uses the fixed port from tauri.conf.json. The before-dev
-    // script reuses an existing desktop-v2 server or reports a port conflict.
+      // 2. tauri uses the fixed port from tauri.v2.conf.json. The before-dev
+      // script reuses an existing desktop-v2 server or reports a port conflict.
     server: {
       port: 1422,
       strictPort: true,
       // Bind the literal IPv4 loopback (not `false`, which lets Node resolve
       // `localhost` to `::1` on Windows and listen IPv6-only — then Tauri's
       // health-check hangs forever at "Waiting for your frontend dev server to
-      // start"). Must match devUrl in tauri.conf.json.
+      // start"). Must match devUrl in tauri.v2.conf.json.
       host: host || "127.0.0.1",
       hmr: host
         ? {

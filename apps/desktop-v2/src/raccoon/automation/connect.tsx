@@ -17,11 +17,20 @@ import { setNativePreferenceConnection } from "../runtime";
 import { releaseNativeAutomationPreviews } from "../../entities/automation/lib/nativePreview";
 import "./api";
 import { captureAutomationScope } from "../../entities/automation/lib/scope";
+import { useWorkspace } from "../store";
 
 /** The helper bus is polled by the main window, independently of its panel. */
 export function NativeHelperWatcher({ connectionId }: { connectionId: string | null }) {
+  const connections = useWorkspace().connections;
+  const shardEnabled = Boolean(
+    connectionId &&
+      connections.some(
+        (row) =>
+          row.id === connectionId && row.providerId === "shardbrowser" && row.enabled,
+      ),
+  );
   useEffect(() => {
-    if (!connectionId) return;
+    if (!connectionId || !shardEnabled) return;
     const scope = captureAutomationScope();
     let active = true;
     let shownFor: string | null = null;
@@ -53,7 +62,7 @@ export function NativeHelperWatcher({ connectionId }: { connectionId: string | n
       clearTimeout(timer);
       void close().catch(() => {});
     };
-  }, [connectionId]);
+  }, [connectionId, shardEnabled]);
   return null;
 }
 

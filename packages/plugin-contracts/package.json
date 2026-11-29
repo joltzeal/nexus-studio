@@ -4,6 +4,11 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./mail-style": {
+      "development": "./src/mail-style.ts",
+      "types": "./dist/mail-style.d.ts",
+      "import": "./dist/mail-style.js"
+    },
     "./proxy-pool": {
       "development": "./src/proxy-pool.ts",
       "types": "./dist/proxy-pool.d.ts",
@@ -15,10 +20,12 @@
       "import": "./dist/vinted-helper.js"
     },
     "./products": {
+      "development": "./src/products.ts",
       "types": "./dist/products.d.ts",
       "import": "./dist/products.js"
     },
     "./vinted-accounts": {
+      "development": "./src/vinted-accounts.ts",
       "types": "./dist/vinted-accounts.d.ts",
       "import": "./dist/vinted-accounts.js"
     }

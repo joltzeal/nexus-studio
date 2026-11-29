@@ -8,9 +8,9 @@ import type {
 import type { AgentControl } from './api'
 
 export const PRESET_LABELS = {
-  post_listing: 'Post Listing · 商品上架',
-  inspect_accounts: 'Account Check · 账号检查',
-  message: 'Message · 指定会话消息',
+  post_listing: 'Post Listing / 商品上架',
+  inspect_accounts: 'Account Check / 账号检查',
+  message: 'Message / 指定会话消息',
 }
 
 export const JOB_LABELS: Record<AgentJobView['state'], string> = {
@@ -18,11 +18,11 @@ export const JOB_LABELS: Record<AgentJobView['state'], string> = {
   running: '执行中',
   paused: '已暂停',
   completed: '已完成',
-  blocked: '账号封禁 · 已阻断',
-  login_required: 'Profile已掉登 · 等待登录',
+  blocked: '账号封禁 — 已阻断',
+  login_required: 'Profile已掉登 — 等待登录',
   review_required: '等待人工检查',
-  result_unknown: '结果不明 · 待核对',
-  sync_pending: '结果已确认 · 记录待同步',
+  result_unknown: '结果不明 — 待核对',
+  sync_pending: '结果已确认 — 记录待同步',
   failed: '失败',
   cancelled: '已取消',
   skipped: '已跳过',

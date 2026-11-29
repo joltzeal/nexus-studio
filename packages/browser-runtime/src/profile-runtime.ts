@@ -1,7 +1,14 @@
-import { ensureBinary, launchPersistentContext, validateLicense } from 'cloakbrowser'
+import {
+  CloakBrowserLicenseError,
+  ensureBinary,
+  launchPersistentContext,
+  licenseDenial,
+  validateLicense,
+} from 'cloakbrowser'
 import { execFile } from 'node:child_process'
+import { writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { resolve } from 'node:path'
 import type { BrowserContext, Page } from 'playwright-core'
 import {
   compareKernelVersions,
@@ -27,50 +34,201 @@ export { parseRuntimeWindow, type RuntimeWindow } from './runtime-window.js'
 
 const execFileAsync = promisify(execFile)
 
+const BLOCKED_OPERATOR_SWITCHES = new Set([
+  '--user-data-dir',
+  '--fingerprint',
+  '--fingerprint-profile',
+  '--proxy-server',
+  '--proxy-bypass-list',
+  '--no-proxy-server',
+  '--proxy-pac-url',
+  '--proxy-auto-detect',
+  '--remote-debugging-port',
+  '--remote-debugging-address',
+  '--remote-debugging-pipe',
+  '--load-extension',
+  '--disable-extensions-except',
+  '--headless',
+  '--restore-last-session',
+  '--ozone-platform',
+  '--use-mock-keychain',
+  '--password-store',
+  '--lang',
+  '--window-size',
+  '--start-maximized',
+  '--renderer-cmd-prefix',
+  '--gpu-launcher',
+  '--utility-cmd-prefix',
+  '--ppapi-plugin-launcher',
+  '--browser-subprocess-path',
+  '--nacl-loader-cmd-prefix',
+  '--no-sandbox',
+  '--disable-setuid-sandbox',
+  '--disable-gpu-sandbox',
+  '--no-zygote',
+  '--host-resolver-rules',
+  '--host-rules',
+  '--ignore-certificate-errors',
+  '--ignore-certificate-errors-spki-list',
+  '--allow-running-insecure-content',
+  '--disable-web-security',
+  '--disk-cache-dir',
+  '--media-cache-dir',
+  '--log-net-log',
+  '--net-log-capture-mode',
+  '--sslkeylogfile',
+  '--ssl-key-log-file',
+  '--license-route',
+  '--raccoon-session-id',
+])
+
+export function parseOperatorLaunchArgs(raw: string | undefined): string[] {
+  if (!raw || !raw.trim()) return []
+  if (Buffer.byteLength(raw, 'utf8') > 8192) throw new Error('PROFILE_RECORD_INVALID')
+  const tokens: string[] = []
+  let current = ''
+  let quote: "'" | '"' | null = null
+  for (const ch of raw) {
+    if (quote) {
+      if (ch === quote) quote = null
+      else current += ch
+    } else if (ch === "'" || ch === '"') {
+      quote = ch
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current)
+        current = ''
+      }
+    } else {
+      current += ch
+    }
+  }
+  if (quote || (current && tokens.length >= 64)) throw new Error('PROFILE_RECORD_INVALID')
+  if (current) tokens.push(current)
+  if (tokens.length > 64) throw new Error('PROFILE_RECORD_INVALID')
+
+  const hasAsciiControl = (s: string) => {
+    for (let i = 0; i < s.length; i += 1) {
+      const code = s.charCodeAt(i)
+      if (code <= 0x1f || code === 0x7f) return true
+    }
+    return false
+  }
+
+  for (const token of tokens) {
+    if (
+      !token.startsWith('--') ||
+      token.startsWith('---') ||
+      token.length > 2048 ||
+      hasAsciiControl(token)
+    ) {
+      throw new Error('PROFILE_RECORD_INVALID')
+    }
+    const name = token.slice(2).split('=')[0] ?? ''
+    if (!/^[A-Za-z0-9]/.test(name)) throw new Error('PROFILE_RECORD_INVALID')
+    const normalized = `--${name.toLowerCase()}`
+    if (
+      BLOCKED_OPERATOR_SWITCHES.has(normalized) ||
+      normalized.startsWith('--fingerprint-') ||
+      normalized.startsWith('--proxy-') ||
+      normalized.startsWith('--remote-debugging-') ||
+      normalized.startsWith('--shardx-')
+    ) {
+      throw new Error('PROFILE_RECORD_INVALID')
+    }
+  }
+  return tokens
+}
+
 export function browserOptionsForWindow(
   userDataDir: string,
   record: Pick<RuntimeWindow, 'proxy' | 'proxy_plugin' | 'settings'>,
   automationDebugging = false,
+  hostPlatform: NodeJS.Platform = process.platform,
 ): Parameters<typeof launchPersistentContext>[0] {
   if (record.proxy_plugin && !record.proxy?.trim()) {
     throw new Error('PROFILE_PROXY_MISSING')
   }
   const settings = record.settings
-  const viewport =
-    settings.viewport === '1440x900'
-      ? { width: 1440, height: 900 }
-      : settings.viewport === '1920x1080'
-        ? { width: 1920, height: 1080 }
-        : undefined
   const cloak = settings.cloakbrowser
+  const hasProxy = Boolean(record.proxy?.trim())
+  const operatorArgs = parseOperatorLaunchArgs(settings.extraLaunchArgs)
+  const debugArgs = automationDebugging
+    ? ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0']
+    : []
+
+  const rawTimezone = settings.timezone.trim()
+  const rawLocale = settings.locale.trim()
+  const localeParts = rawLocale
+    ? rawLocale
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean)
+    : []
+  const singleLocale = localeParts.length === 1 ? localeParts[0] : undefined
+  const multiLocaleArgs =
+    localeParts.length > 1
+      ? [`--lang=${localeParts[0]!}`, `--fingerprint-locale=${localeParts.join(',')}`]
+      : []
+
+  if (cloak?.nativeFingerprint) {
+    return {
+      userDataDir,
+      headless: false,
+      stealthArgs: false,
+      ...(record.proxy ? { proxy: record.proxy } : {}),
+      ...(rawTimezone ? { timezone: rawTimezone } : {}),
+      ...(singleLocale ? { locale: singleLocale } : {}),
+      args: [
+        '--no-sandbox',
+        '--fingerprint=off',
+        ...multiLocaleArgs,
+        ...debugArgs,
+        ...operatorArgs,
+      ],
+    }
+  }
+
+  // Headed launches must never pass Playwright `viewport` (which enables detectable
+  // CDP Emulation.setDeviceMetricsOverride and suppresses --start-maximized).
+  // Legacy non-default window presets map to a real OS --window-size instead.
+  const windowSizeArg =
+    settings.viewport === '1440x900'
+      ? ['--window-size=1440,900']
+      : settings.viewport === '1920x1080'
+        ? ['--window-size=1920,1080']
+        : []
+
   const args = [
-    `--fingerprint=${cloak?.nativeFingerprint ? 'off' : settings.fingerprintSeed}`,
-    ...fingerprintArgs(settings),
-    ...(automationDebugging
-      ? ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0']
-      : []),
+    `--fingerprint=${settings.fingerprintSeed}`,
+    ...multiLocaleArgs,
+    ...fingerprintArgs(settings, hasProxy, hostPlatform),
+    ...windowSizeArg,
+    ...debugArgs,
+    ...operatorArgs,
   ]
   return {
     userDataDir,
     headless: false,
     ...(record.proxy ? { proxy: record.proxy } : {}),
-    ...(record.proxy && settings.geoip ? { geoip: true } : {}),
-    ...(settings.timezone ? { timezone: settings.timezone } : {}),
-    ...(settings.locale ? { locale: settings.locale } : {}),
-    ...(viewport ? { viewport } : {}),
+    ...(hasProxy && settings.geoip ? { geoip: true } : {}),
+    ...(rawTimezone ? { timezone: rawTimezone } : {}),
+    ...(singleLocale ? { locale: singleLocale } : {}),
     args,
   }
 }
 
-function fingerprintArgs(settings: RuntimeWindow['settings']): string[] {
+function fingerprintArgs(
+  settings: RuntimeWindow['settings'],
+  hasProxy: boolean,
+  hostPlatform: NodeJS.Platform,
+): string[] {
   const cloak = settings.cloakbrowser
-  const locale = [
-    ...(settings.timezone ? [`--fingerprint-timezone=${settings.timezone}`] : []),
-    ...(settings.locale ? [`--fingerprint-locale=${settings.locale}`] : []),
-  ]
-  if (!cloak) return locale
+  if (!cloak) return []
+  const effectivePlatform =
+    cloak.platform ?? (hostPlatform === 'darwin' ? 'macos' : 'windows')
+  const pairedScreen = cloak.screenWidth !== undefined && cloak.screenHeight !== undefined
   return [
-    ...locale,
     ...(cloak.platform ? [`--fingerprint-platform=${cloak.platform}`] : []),
     ...(cloak.gpuVendor
       ? [`--fingerprint-gpu-vendor=${cloak.gpuVendor === 'nvidia' ? 'NVIDIA' : 'Intel'}`]
@@ -79,8 +237,12 @@ function fingerprintArgs(settings: RuntimeWindow['settings']): string[] {
       ? [`--fingerprint-hardware-concurrency=${cloak.hardwareConcurrency}`]
       : []),
     ...(cloak.deviceMemory ? [`--fingerprint-device-memory=${cloak.deviceMemory}`] : []),
-    ...(cloak.screenWidth ? [`--fingerprint-screen-width=${cloak.screenWidth}`] : []),
-    ...(cloak.screenHeight ? [`--fingerprint-screen-height=${cloak.screenHeight}`] : []),
+    ...(pairedScreen
+      ? [
+          `--fingerprint-screen-width=${cloak.screenWidth}`,
+          `--fingerprint-screen-height=${cloak.screenHeight}`,
+        ]
+      : []),
     ...(cloak.platformVersion
       ? [`--fingerprint-platform-version=${cloak.platformVersion}`]
       : []),
@@ -88,20 +250,47 @@ function fingerprintArgs(settings: RuntimeWindow['settings']): string[] {
     ...(cloak.taskbarHeight !== undefined
       ? [`--fingerprint-taskbar-height=${cloak.taskbarHeight}`]
       : []),
-    ...(cloak.webrtcIp ? [`--fingerprint-webrtc-ip=${cloak.webrtcIp}`] : []),
+    ...(cloak.webrtcIp && (cloak.webrtcIp !== 'auto' || hasProxy)
+      ? [`--fingerprint-webrtc-ip=${cloak.webrtcIp}`]
+      : []),
     ...(cloak.noise === false ? ['--fingerprint-noise=false'] : []),
     ...(cloak.allowThirdPartyCookies === true ? ['--fingerprint-allow-3p-cookies'] : []),
-    ...(cloak.sapiVoices === false ? ['--fingerprint-sapi-voices=false'] : []),
+    ...(cloak.sapiVoices === false && effectivePlatform !== 'macos'
+      ? ['--fingerprint-sapi-voices=false']
+      : []),
     ...(cloak.maxTouchPoints !== undefined
       ? [`--fingerprint-max-touch-points=${cloak.maxTouchPoints}`]
       : []),
     ...(cloak.searchEngine ? [`--fingerprint-search-engine=${cloak.searchEngine}`] : []),
-    ...(cloak.transparentProxy === true ? ['--fingerprint-transparent-proxy'] : []),
-    ...(cloak.transparentProxy === true && cloak.transparentProxyDns
+    ...(hasProxy && cloak.transparentProxy === true
+      ? ['--fingerprint-transparent-proxy']
+      : []),
+    ...(hasProxy &&
+    cloak.transparentProxy === true &&
+    cloak.transparentProxyDns &&
+    hostPlatform !== 'darwin'
       ? [`--fingerprint-transparent-proxy-dns=${cloak.transparentProxyDns}`]
       : []),
     ...(cloak.portableCookies === true ? ['--fingerprint-portable-cookies'] : []),
   ]
+}
+
+function normalizeLicenseFailure(error: unknown): Error | null {
+  if (!(error instanceof CloakBrowserLicenseError)) return null
+  const text = error.message.toLowerCase()
+  if (text.includes('session limit')) {
+    return new Error('PROFILE_LICENSE_SESSION_LIMIT', { cause: error })
+  }
+  if (text.includes('invalid, expired, or missing')) {
+    return new Error('PROFILE_LICENSE_INVALID', { cause: error })
+  }
+  if (text.includes('unreachable') || text.includes("couldn't verify")) {
+    return new Error('PROFILE_LICENSE_UNREACHABLE', { cause: error })
+  }
+  if (text.includes('local configuration problem')) {
+    return new Error('PROFILE_LICENSE_CONFIG_INVALID', { cause: error })
+  }
+  return error
 }
 
 export function parseBrowserVersion(output: string): string {
@@ -167,6 +356,7 @@ export async function prepareBinary(
   licenseKey: string | undefined,
   browserVersion?: string,
   report?: (progress: KernelProgress) => void,
+  releaseChannel: 'stable' | 'preview' = 'stable',
 ): Promise<{
   version: string
   binary_path: string
@@ -176,7 +366,7 @@ export async function prepareBinary(
   }
   const key = requireActivation(licenseKey)
   return retryKernelPreparation(async () => {
-    const binary_path = await ensureBinary(key, browserVersion, 'stable')
+    const binary_path = await ensureBinary(key, browserVersion, releaseChannel)
     const kernel = await installedKernel(binary_path)
     if (browserVersion && kernel.version !== browserVersion) {
       throw new Error('PROFILE_ENGINE_MISMATCH')
@@ -191,22 +381,24 @@ export async function downloadBinary(
   licenseKey: string | undefined,
   browserVersion?: string,
   report?: (progress: KernelProgress) => void,
+  releaseChannel: 'stable' | 'preview' = 'stable',
 ): ReturnType<typeof prepareBinary> {
   return browserVersion === undefined
-    ? downloadLatestBinary(licenseKey, report)
-    : prepareBinary(licenseKey, browserVersion, report)
+    ? downloadLatestBinary(licenseKey, report, releaseChannel)
+    : prepareBinary(licenseKey, browserVersion, report, releaseChannel)
 }
 
 export async function downloadLatestBinary(
   licenseKey: string | undefined,
   report?: (progress: KernelProgress) => void,
+  releaseChannel: 'stable' | 'preview' = 'stable',
 ): ReturnType<typeof prepareBinary> {
   const key = requireActivation(licenseKey)
   const cacheDir = process.env.CLOAKBROWSER_CACHE_DIR
   if (!cacheDir) throw new Error('KERNEL_CACHE_UNCONFIGURED')
-  const latest = await checkLatestKernel()
+  const latest = await checkLatestKernel(process.platform, process.arch, releaseChannel)
   await refreshKernelLookup(cacheDir)
-  const binary = await prepareBinary(key, undefined, report)
+  const binary = await prepareBinary(key, undefined, report, releaseChannel)
   const installed = await installedKernel(binary.binary_path)
   if (compareKernelVersions(installed.version, latest.version) < 0) {
     throw new Error('KERNEL_LATEST_UNAVAILABLE')
@@ -236,6 +428,13 @@ async function launchProfileContext(
   }
   assertBinaryVersion(record.kernel_version, await binaryVersion(record.binary_path))
   process.env.CLOAKBROWSER_BINARY_PATH = record.binary_path
+  if (!snapshot && !record.settings.cloakbrowser?.nativeFingerprint) {
+    await writeFile(
+      join(userDataDir, '.cloakbrowser-seed'),
+      `${record.settings.fingerprintSeed}\n`,
+      { flag: 'wx', mode: 0o600 },
+    ).catch(() => {})
+  }
   const controller = new AbortController()
   const originalFetch = globalThis.fetch
   // Each runner owns one launch. Keep SDK network requests inside its lifetime
@@ -276,10 +475,20 @@ async function launchProfileContext(
     }
     if (sessionId)
       options.args = [...(options.args ?? []), `--raccoon-session-id=${sessionId}`]
-    const launch = (async () =>
-      launchPersistentContext(
-        await prepareBrowserProxy(options, controller.signal),
-      ))().then(async (context) => {
+    const launch = (async () => {
+      try {
+        return await launchPersistentContext(
+          await prepareBrowserProxy(options, controller.signal),
+        )
+      } catch (error) {
+        throw normalizeLicenseFailure(error) ?? error
+      }
+    })().then(async (context) => {
+      const denial = licenseDenial(context)
+      if (denial) {
+        await context.close().catch(() => {})
+        throw normalizeLicenseFailure(denial) ?? denial
+      }
       if (expired) {
         await context.close()
         throw new Error('PROFILE_LAUNCH_TIMEOUT')
@@ -331,6 +540,8 @@ export async function snapshotProfile(
       'PORTABLE_STATE_CAPTURE_TIMEOUT',
     )
     return parsePortableState({ schemaVersion: 1, storageState })
+  } catch (error) {
+    throw normalizeLicenseFailure(error) ?? error
   } finally {
     await context.close()
   }
@@ -351,6 +562,8 @@ export async function openProfile(
   let removePageListeners: (() => void) | undefined
   try {
     await restorePortableState(context, userDataDir)
+    const denial = licenseDenial(context)
+    if (denial) throw normalizeLicenseFailure(denial) ?? denial
     await context.setOffline(false)
     const lastTabClosed = new Promise<void>((resolve) => {
       const watched = new Set<Page>()
@@ -393,6 +606,8 @@ export async function openProfile(
     }
     const actor = new AutomationActor(context, startup)
     await Promise.race([closed, lastTabClosed, automationCommandLoop(actor, commands)])
+  } catch (error) {
+    throw normalizeLicenseFailure(error) ?? error
   } finally {
     removePageListeners?.()
     context.off('close', onClose)

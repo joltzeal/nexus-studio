@@ -1225,8 +1225,13 @@ pub(crate) mod tests {
     pub(crate) fn record(connection: &BrowserConnection, id: &str) -> WindowRecord {
         WindowRecord {
             schema_version: 2,
+            protected: false,
+            temporary: false,
             id: "nexus-window".into(),
             name: "Window".into(),
+            color: None,
+            pinned: false,
+            tag_ids: None,
             binding: super::super::provider::BrowserBinding {
                 provider_id: connection.provider_id,
                 connection_id: connection.id.clone(),

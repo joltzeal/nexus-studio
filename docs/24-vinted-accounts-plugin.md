@@ -83,11 +83,11 @@ Profile 详情标题栏复用插件声明的图标入口，插件面板可返回
 发行构件与商店上传的实际状态分别记录在[质量记录](09-quality-and-testing.md)。
 
 插件包位于 `plugins/vinted-accounts`，实现 `account.pool` 能力的方法、
-私有 JSON 存储与逐行 JSON RPC 服务端。历史页面位于
-`apps/desktop/src/features/accounts`；desktop-v2 专用页位于
-`apps/desktop-v2/src/pages/plugins/vinted-accounts`，经受控 `plugin_call`
-adapter 与 ShardX UI Kit 调用账号池，不复用旧 IPC 或 UI。
-账号与浏览器窗口的关联由插件维护，窗口页可发起关联并直接编辑已关联账号。
+私有 JSON 存储与逐行 JSON RPC 服务端。当前 `0.2` 桌面专用页位于
+`apps/desktop-v2/src/pages/plugins/vinted-accounts/`，受控 RPC 解析与领域逻辑位于
+`apps/desktop-v2/src/raccoon/plugins/vinted-accounts/`，经 `plugin_call` 与 ShardX UI Kit 调用账号池；
+旧版 `0.1` 页面目录 `apps/desktop/src/features/accounts`（及下文历史小节提到的 `spaces-page.tsx` / shadcn 弹窗路径）已随 `apps/desktop/src` 退役。
+账号与浏览器 Profile 的关联由插件维护，Profile 表格也可经 `widgets/PluginPanel`（`@nexus/plugin-sdk/ui`）打开右侧面板直接管理已关联账号。
 真实Ecom Agent 可通过独立的只读快照和局部观察写入方法接入账号池；
 账号池本身不启动浏览器，不读取登录态，也不新增 SQLite 连接。
 
@@ -652,33 +652,16 @@ rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_con
 Unicode 与 JSON 转义内容仍低于 1 MiB。这些测试使用合成资料，不访问真实平台账号，
 不替代浏览器登录态、代理、Windows 或正式 Agent 端到端验收。
 
-前端联动回归入口：
+`0.2` 前端回归测试入口（旧版 `0.1` 的 `apps/desktop/src/features/*` 与 `apps/desktop/tsconfig.json` 已退役）：
 
 ```bash
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run apps/desktop/src/features/accounts/accounts-page.test.ts apps/desktop/src/features/sim8/accounts-bridge.test.ts apps/desktop/src/features/sim8/number-picker.test.ts apps/desktop/src/features/spaces/spaces-page.test.ts --maxWorkers=4
+rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run --config apps/desktop-v2/src/pages/plugins/vinted-accounts/vitest.config.ts --maxWorkers=4
+rtk proxy node --test apps/desktop-v2/src/raccoon/plugins/vinted-accounts/*.test.ts
+rtk proxy pnpm --filter @raccoon/desktop-v2 typecheck
 ```
 
-前端回归覆盖窗口内账号编辑的两种入口、完整字段提交、凭据保留、共享账号行与
-绑定摘要同步、保存失败后的草稿与重试、插件未就绪及重复提交拦截，
-以及手机号与短信链接一起解绑、解绑期间的共享忙碌状态、同账号写入顺序与失败恢复、
-号码规范化与占用提醒。账号池的 `accounts-page.test.ts` 与 `account-table.test.ts`
-覆盖分页、筛选交集、跨页及跨筛选选择、批量数量限制、刷新与删除后的页码收敛、
-手机号解绑成功和失败、旧短信响应隔离及邮箱验证码保留。
-`account-editor.test.ts`、`address-popover.test.ts` 与 `accounts-page.test.ts`
-还覆盖高风险修改、地址解绑、账号删除和覆盖导入的确认前无请求、取消保留资料、
-失败留在弹窗、请求期间禁止重复提交及关闭、插件不可用和关系变化时阻止提交，
-并检查确认文本与错误不泄露密码或接码链接。
-组件状态与事件处理在 Node 测试环境验证，
-不替代桌面 WebView 中的布局、键盘和焦点检查。
-账号观察的 `account-observation-api.test.ts`、`account-observation.test.ts` 与
-`account-observation-page.test.ts` 覆盖严格读取校验、无观察记录、旧金额证据、
-未知与零值、原始金额精度、摘要文本转义、实际账号表格和编辑提交不携带观察。
-可用以下直接入口执行这些检查：
-
-```bash
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run apps/desktop/src/features/accounts/account-observation-api.test.ts apps/desktop/src/features/accounts/account-observation.test.ts apps/desktop/src/features/accounts/account-observation-page.test.ts --maxWorkers=4
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec tsc -p apps/desktop/tsconfig.json --noEmit
-```
+`apps/desktop-v2/src/pages/plugins/vinted-accounts/`（`VintedAccountsPage.test.tsx`、`AccountCells.test.tsx`、`AccountAddressPicker.test.tsx`、`AccountForm.vitest.ts`、`ImportDialog.vitest.ts`、`OrderWatch.vitest.ts`、`Sim8NumberPicker.vitest.ts`）与 `apps/desktop-v2/src/raccoon/plugins/vinted-accounts/`（`api.test.ts`、`contact-confirmation.test.ts`、`financial.test.ts`、`mailbox-relations.test.ts`、`observation.test.ts`、`order-watch-session.test.ts`、`profile-batch-binding.test.ts`、`table.test.ts`、`workspace-scope.test.ts`）覆盖账号列表筛选、跨连接 Workspace 作用域隔离、联系方式变更确认、邮箱/地址/SIM8 号码联动、观察与余额精度校验及订单监控会话。
+组件状态与协议校验在 Node / JSDOM 环境验证，不替代原生桌面 WebView 中的实机布局、键盘焦点与真实账号验收。
 
 传输测试启动实际构建的 Node.js 入口，经握手和逐行 RPC 验证选中范围、完整凭据、
 共享账号的窗口重映射、调用方事务 UUID、重启后的回滚/提交、同 ID 替换恢复、

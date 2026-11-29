@@ -99,8 +99,9 @@ JSX 不写原始颜色，保留纸白与钴蓝，遵循现代、克制的后台�
 
 ## 页面与持久化
 
-0.2 页面使用 `apps/desktop-v2` 中的 ShardX UI Kit、Tailwind 语义类和主题变量。
-新增插件业务页沿用同一套组件、颜色和尺度。
+0.2 页面壳层、窗口管理和设置导航以 Tailwind 类维护，颜色与尺度由
+`apps/desktop/src/theme.css` 定义。其余插件业务页现仍有
+`apps/desktop/src/legacy-pages.css` 待逐页迁移；不得继续在其中新增全局壳层覆盖。
 AliasMode Chromium 实验室提供官方发行版查询、校验下载与受管窗口接入；
 Firefox 使用单独发行包和窗口生命周期，不接入 CDP 或 Agent 自动化。
 真实 macOS / Windows 安装和代理验收仍须单独完成。
@@ -177,8 +178,9 @@ Do Not Track 和最大化合入初始表单，由原有 `show` 同时建立 `dra
 内部自动化已接入 HTTP API/MCP 设置及 ShardBrowser 原生助手入口，具体范围与
 实际证据见[浏览器接入](05-browser-integration.md)和[质量记录](09-quality-and-testing.md)。
 云同步和团队服务继续显示各自未接入说明。
-开机自启动、扩展自动检查、Profile 密码、通用附加启动参数、数据目录迁移、
-删除全部数据、遥测和正式更新安装仍缺少对应 0.2 完整闭环，当前设置页不开放写入控件。
+ShardBrowser 专属的扩展库、Profile 模板、附加启动参数与允许清单、可选 Profile 密码密封
+（`profile_vault`）以及数据目录迁移（`data_root`）已在源码接入并按 Provider 边界收敛；
+开机自启动、删除全部数据和遥测仍未开放写入控件。
 
 此范围的轻量检查为定向 ESLint、无产物 TypeScript 和 Rustfmt。
 未执行应用构建、打包、Rust 编译/测试、浏览器启停或真实下载，平台窗口行为、

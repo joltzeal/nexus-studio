@@ -93,7 +93,7 @@ const textCell = <Row,>(text: (row: Row) => string, role: FontRole) => (row: Row
 /// result to the DataList:
 ///   const list = useListLayout({ storageKey: "shardx.trash.layout", defs, items, selectable: true, tail: 72, actionsLabel })
 ///   <DataList items={list.items} columns={list.columns} layout={list.layout} … />
-export function useListLayout<Id extends string, Row>({ storageKey, defs, items, sizingRows = items, selectable, tail, actionsLabel, headerHeight = LIST_HEADER_HEIGHT }: {
+export function useListLayout<Id extends string, Row>({ storageKey, defs, items, sizingRows = items, selectable, sortableHeaders = false, tail, actionsLabel, headerHeight = LIST_HEADER_HEIGHT }: {
   /** Where the choices are saved: `shardx.<list>.layout`. */
   storageKey: string;
   /** A module constant: a new array measures again. */
@@ -105,6 +105,8 @@ export function useListLayout<Id extends string, Row>({ storageKey, defs, items,
   sizingRows?: readonly Row[];
   /** Whether the list selects (it has a select box). */
   selectable: boolean;
+  /** Clicking a sortable column's title toggles ascending and descending. */
+  sortableHeaders?: boolean;
   /** The actions track's least width, px: the row's hover actions and its More button. */
   tail: number;
   /** Names the actions column's header cell. */
@@ -112,7 +114,7 @@ export function useListLayout<Id extends string, Row>({ storageKey, defs, items,
   /** The header row's height, px: `LIST_HEADER_HEIGHT` unless the list's
    *  own was shorter before Phase B (owner: nothing grows). */
   headerHeight?: number;
-}): { columns: DataListColumn<Row>[]; layout: DataListLayout; items: readonly Row[] } {
+}) {
   const t = useT();
   const [saved, setSaved] = useState(() => load(storageKey, defs));
   // The latest choices (every change goes through `save`), so two widths set
@@ -181,9 +183,13 @@ export function useListLayout<Id extends string, Row>({ storageKey, defs, items,
         type: "radio",
         label: dir === "ascending" ? t("tableColumns.sortAscending") : t("tableColumns.sortDescending"),
         checked: saved.sort?.id === id && saved.sort.dir === dir,
-        onSelect: () => save({ ...saved, sort: { id, dir } }),
+        onSelect: () => save({ ...latest.current, sort: { id, dir } }),
       }))
       : []),
+    set: (id, dir) => {
+      if (!byId.get(id)?.compare) return;
+      save({ ...latest.current, sort: { id, dir } });
+    },
   };
 
   const columns = useMemo(
@@ -208,7 +214,7 @@ export function useListLayout<Id extends string, Row>({ storageKey, defs, items,
     scrollRef,
     gridRef,
     header: (lead) => (
-      <ListHeader api={api} layout={table} listRef={scrollRef} wrapRef={gridRef} lead={lead} actionsLabel={actionsLabel} sort={sort} height={headerHeight} />
+      <ListHeader api={api} layout={table} listRef={scrollRef} wrapRef={gridRef} lead={lead} actionsLabel={actionsLabel} sort={sort} sortableHeaders={sortableHeaders} height={headerHeight} />
     ),
     scroll: {
       className: "list-pin-scroll",
@@ -222,5 +228,8 @@ export function useListLayout<Id extends string, Row>({ storageKey, defs, items,
     pin: { lead: "list-pin-check", first: pinsName ? "list-pin-name" : undefined, end: "list-pin-end" },
   };
 
-  return { columns, layout, items: sorted };
+  return {
+    columns, layout, items: sorted, api, table, sort: saved.sort,
+    setSort: (sort: ListSort<Id>) => save({ ...latest.current, sort }),
+  };
 }

@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { navigateDetail, parseAgentDeepLink } from './detail-navigation'
+import { t } from '../../shared/i18n'
 import { toast } from '../../shared/model/toast'
 
 export function startAgentDeepLinks() {
@@ -25,11 +26,11 @@ export function startAgentDeepLinks() {
       try {
         open(await invoke<unknown>('plugin:deep-link|get_current'))
       } catch {
-        if (active) toast.err('无法读取 Ecom Agent 启动链接，请从运行记录打开任务。')
+        if (active) toast.err(t('raccoon.shell.agentDeepLinkReadFailed'))
       }
     })
     .catch(() => {
-      if (active) toast.err('无法监听 Ecom Agent 任务链接，请从运行记录打开任务。')
+      if (active) toast.err(t('raccoon.shell.agentDeepLinkListenFailed'))
     })
   return () => {
     if (!active) return

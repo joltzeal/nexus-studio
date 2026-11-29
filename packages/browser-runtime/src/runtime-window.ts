@@ -28,6 +28,7 @@ export interface RuntimeWindow {
     operatingSystem: 'host'
     cpuCores: null
     startUrl: string
+    extraLaunchArgs?: string
     shardbrowser?: Record<string, unknown> | null
     cloakbrowser?: RuntimeCloakFingerprint | null
   }
@@ -89,7 +90,7 @@ const SETTING_FIELDS = [
   'operatingSystem',
   'cpuCores',
 ]
-const OPTIONAL_SETTING_FIELDS = ['shardbrowser', 'cloakbrowser']
+const OPTIONAL_SETTING_FIELDS = ['extraLaunchArgs', 'shardbrowser', 'cloakbrowser']
 const CLOAK_FIELDS = [
   'nativeFingerprint',
   'platform',
@@ -244,6 +245,16 @@ export function parseRuntimeWindow(value: unknown): RuntimeWindow {
     !Number.isInteger(settings.fingerprintSeed) ||
     settings.fingerprintSeed < 1 ||
     settings.fingerprintSeed > 2_147_483_647 ||
+    (settings.extraLaunchArgs !== undefined &&
+      (typeof settings.extraLaunchArgs !== 'string' ||
+        settings.extraLaunchArgs.length > 8192 ||
+        Array.from(settings.extraLaunchArgs).some((ch) => {
+          const code = ch.charCodeAt(0)
+          return (
+            (code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) ||
+            code === 0x7f
+          )
+        }))) ||
     (settings.shardbrowser !== undefined &&
       settings.shardbrowser !== null &&
       !object(settings.shardbrowser)) ||

@@ -10,6 +10,7 @@ import { intlLocale, translate, useLang, type Lang } from "../../shared/i18n";
 import { countryWord } from "../../shared/lib/geo";
 import { useNav } from "../../shared/model/navigation";
 import { toast } from "../../shared/model/toast";
+import { isNativeRaccoon } from "../../raccoon/runtime";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -156,6 +157,12 @@ function cardOf(s: Signal, input: SignalInput, t: T, lang: Lang, hide: () => voi
       const language = mismatch.some((m) => m.lang);
       const ip = countryWord(first.ip, lang);
       const languageName = first.lang ? LOCALES.find((l) => l.code === first.lang)?.label ?? first.lang : "";
+      const matchableIds = mismatch
+        .filter((m) => {
+          const p = input.profiles.find((x) => x.id === m.id);
+          return !isNativeRaccoon() || p?.providerId === "shardbrowser";
+        })
+        .map((m) => m.id);
       return {
         ...base,
         what: tz && language ? t("overview.leakBoth") : tz ? t("overview.leakTimezone") : t("overview.leakLanguage"),
@@ -163,7 +170,7 @@ function cardOf(s: Signal, input: SignalInput, t: T, lang: Lang, hide: () => voi
         detail: first.tz
           ? t("overview.leakTimeOn", { name: first.name, zone: countryWord(first.tz, lang), ip })
           : t("overview.leakLanguageOn", { name: first.name, language: languageName, ip }),
-        fix: { id: "match", label: t("overview.matchProxy"), run: () => matchProxy(mismatch.map((m) => m.id), names, t) },
+        fix: matchableIds.length > 0 ? { id: "match", label: t("overview.matchProxy"), run: () => matchProxy(matchableIds, names, t) } : null,
         more: more(mismatch.length - 1),
       };
     }

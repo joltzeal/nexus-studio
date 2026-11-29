@@ -4,7 +4,6 @@ import { addressApi } from '../../../raccoon/plugins/address-generator/client'
 import {
   ADDRESS_PLUGIN_ID,
   addressText,
-  type SavedPage,
   type SavedProfile,
 } from '../../../raccoon/plugins/address-generator/model'
 import { supportsAddressFeature } from '../../../raccoon/plugins/address-generator/page-contract'
@@ -14,6 +13,37 @@ import { pluginUiIdentity } from '../../../raccoon/plugins/ui-session'
 import { accountsApi } from '../../../raccoon/plugins/vinted-accounts/api'
 import type { Account } from '../../../raccoon/plugins/vinted-accounts/model'
 import { usePluginTask } from '../usePluginTask'
+
+async function loadAllSavedAddresses(query: string): Promise<{
+  items: SavedProfile[]
+  total: number
+  storageDurable: boolean
+}> {
+  const first = await addressApi.list(query, 1)
+  const items = [...first.items]
+  const seen = new Set(items.map((item) => item.id))
+  const pages = Math.max(1, Math.ceil(first.total / first.pageSize))
+  for (let page = 2; page <= pages; page += 1) {
+    const next = await addressApi.list(query, page)
+    if (
+      next.total !== first.total ||
+      next.storageDurable !== first.storageDurable
+    ) {
+      throw new Error('地址库已变化，请重新读取')
+    }
+    for (const item of next.items) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id)
+        items.push(item)
+      }
+    }
+  }
+  return {
+    items,
+    total: first.total,
+    storageDurable: first.storageDurable,
+  }
+}
 
 export function AccountAddressPicker({
   account,
@@ -28,11 +58,11 @@ export function AccountAddressPicker({
 }) {
   const task = usePluginTask()
   const [query, setQuery] = useState('')
-  const [page, setPage] = useState(1)
   const [result, setResult] = useState<{
     query: string
-    page: number
-    data: SavedPage
+    items: SavedProfile[]
+    total: number
+    storageDurable: boolean
   } | null>(null)
   const [selected, setSelected] = useState<SavedProfile | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -44,11 +74,10 @@ export function AccountAddressPicker({
     let active = true
     setLoading(true)
     setError(null)
-    void addressApi
-      .list(query, page)
+    void loadAllSavedAddresses(query)
       .then(
         (data) => {
-          if (active) setResult({ query, page, data })
+          if (active) setResult({ query, ...data })
         },
         (cause) => {
           if (active) {
@@ -63,9 +92,9 @@ export function AccountAddressPicker({
     return () => {
       active = false
     }
-  }, [query, page, reload])
+  }, [query, reload])
 
-  const shown = result?.query === query && result.page === page ? result.data : null
+  const shown = result?.query === query ? result : null
   function assertSource() {
     const source = usePluginCatalog
       .getState()
@@ -84,7 +113,7 @@ export function AccountAddressPicker({
     setError(null)
     try {
       assertSource()
-      const latest = await addressApi.list(query, shown.page)
+      const latest = await loadAllSavedAddresses(query)
       if (!task.current(token)) return
       assertSource()
       const profile = latest.items.find((item) => item.id === selected.id)
@@ -158,16 +187,13 @@ export function AccountAddressPicker({
               inputSize="xsmall"
               label="搜索已保存地址"
               value={query}
-              onChange={(event) => {
-                setQuery(event.target.value)
-                setPage(1)
-              }}
+              onChange={(event) => setQuery(event.target.value)}
             />
             {loading ? (
               <p role="status">正在读取地址库…</p>
             ) : shown ? (
               <>
-                <ul className="m-0 max-h-72 list-none overflow-y-auto p-0">
+                <ul className="m-0 max-h-[320px] list-none overflow-y-auto p-0">
                   {shown.items.map((item) => (
                     <li
                       key={item.id}
@@ -175,10 +201,10 @@ export function AccountAddressPicker({
                     >
                       <div className="min-w-0">
                         <div className="truncate text-body">
-                          {item.houseNumber} {item.street} · {item.city}
+                          {item.houseNumber} {item.street} / {item.city}
                         </div>
                         <div className="truncate text-help text-text-sub-600">
-                          {item.firstName} {item.lastName} · {item.postalCode} ·{' '}
+                          {item.firstName} {item.lastName} / {item.postalCode} /{' '}
                           {item.countryCode}
                         </div>
                       </div>
@@ -201,29 +227,9 @@ export function AccountAddressPicker({
                       : '地址库为空，请先在 VInted helper 中保存地址'}
                   </p>
                 )}
-                {shown.total > shown.pageSize && (
-                  <div className="flex items-center justify-end gap-2">
-                    <Button
-                      size="xsmall"
-                      mode="ghost"
-                      variant="neutral"
-                      disabled={shown.page <= 1}
-                      onClick={() => setPage(shown.page - 1)}
-                    >
-                      上一页
-                    </Button>
-                    <span className="text-secondary tabular-nums">
-                      {shown.page} / {Math.ceil(shown.total / shown.pageSize)}
-                    </span>
-                    <Button
-                      size="xsmall"
-                      mode="ghost"
-                      variant="neutral"
-                      disabled={shown.page * shown.pageSize >= shown.total}
-                      onClick={() => setPage(shown.page + 1)}
-                    >
-                      下一页
-                    </Button>
+                {shown.items.length > 0 && (
+                  <div className="flex items-center justify-end text-secondary text-text-soft-400 tabular-nums">
+                    共 {shown.items.length} 条地址
                   </div>
                 )}
               </>

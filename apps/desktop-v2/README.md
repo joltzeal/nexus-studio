@@ -8,7 +8,8 @@ and `ui-kit/`. The Inter font retains its own notice in
 `src/app/fonts/LICENSE-Inter.txt`. No ShardBrowser browser binaries, Rust
 backend, team server, or launcher installer are imported.
 
-This is the Raccoon desktop frontend. Use the root pnpm lockfile:
+The frontend source, UI kit, public assets, and Vite configuration remain
+separate from the current Raccoon desktop frontend. Use the root pnpm lockfile:
 
 ```bash
 rtk proxy pnpm install
@@ -16,12 +17,18 @@ rtk proxy pnpm --filter @raccoon/desktop-v2 build
 ```
 
 The native entry uses the Raccoon Rust host at `apps/desktop/src-tauri` with
-`tauri.conf.json` and the application identifier `com.raccoon.desktop`.
-The database is `v2/raccoon.sqlite` under that application data directory.
-The Preview configuration uses its own application identifier. The development
-server uses port `1422`. From the repository root, `rtk proxy pnpm run desktop:dev`
-starts Tauri and requires Rust compilation. Run it in an environment where
-desktop builds are permitted.
+`tauri.v2.conf.json` and the application identifier `com.raccoon.desktop`,
+separate from the default 0.1 desktop identifier. Its database lives in the
+corresponding application data directory and uses the `v2/raccoon.sqlite`
+workspace. This keeps normal v2 startup out of the 0.1 data directory without
+migrating or deleting existing files. The Preview configuration has its own
+application identifier. The v2 development server uses port `1422`, and both the root desktop scripts
+(`pnpm desktop:dev`, `pnpm desktop:build`) and `scripts/package-desktop.mjs`
+target `apps/desktop-v2` with `tauri.v2.conf.json` (the legacy `0.1`
+`apps/desktop/src` frontend has been retired). Start the v2 desktop development entry with
+`rtk proxy pnpm --filter @raccoon/desktop-v2 run desktop:dev`. This starts
+Tauri and requires Rust compilation, which remains assigned to CI under the
+repository's local development restriction.
 
 On 2026-11-18, `rtk proxy pnpm --filter @raccoon/desktop-v2 build` completed
 and wrote `dist/index.html` and `ui-kit/dist/index.js`. This is a frontend
@@ -41,8 +48,11 @@ Profile table and binds native lifecycle actions.
 The native ShardBrowser flow supports laboratory enable/save, kernel status,
 download and deletion, Profile create/edit/details/start/stop/delete, Folder
 create/rename/delete/move, and pending-operation reconciliation after restart.
-Profile details show saved data and observed runtime state. Unknown and missing
-observations keep business records and block unsafe lifecycle actions.
+Profile details show saved data and observed runtime state. Running
+ShardBrowser Profiles remain editable (saving changes to SQLite for subsequent
+launches while keeping the active browser session's launch snapshot immutable);
+unknown and missing observations keep business records and block unsafe
+lifecycle actions.
 Creation fixes the installed kernel version and per-Profile seed. Native ShardBrowser
 now reuses the upstream `ProfileFormDialog`, Basics, Proxy and full Fingerprint tabs,
 including OS/template selection, hardware, screen/window, locale, noise, WebRTC,
@@ -50,9 +60,11 @@ geolocation and media-device controls. The complete structured payload is saved 
 Rust-owned `settings.shardbrowser`. Launches apply the saved configuration over the
 frozen identity with stable noise seeds. Existing v2 Profiles can load their frozen
 configuration into the editor. Provider bindings and kernel versions stay fixed.
-Proxy selection uses the shared global library, including pasted proxy import.
-Cookie JSON import/export uses the official Chromium storage format through Rust.
-Extension library and password protection remain unavailable in the native form.
+Proxy selection uses the shared global library and `studio.proxy-pool` plugin choices,
+including pasted proxy import. Cookie JSON import/export uses the official Chromium
+storage format through Rust. Extension library, Profile templates, extra launch
+arguments with Workspace allowlist, and ShardBrowser Profile password protection
+(`profile_vault`) are wired through Rust commands.
 
 The upstream Fingerprints page, filters, cards, Peek and JSON import controls are
 mounted only for ShardBrowser Workspaces. Explicit `shardbrowser_fingerprint_*`
@@ -139,7 +151,10 @@ See `docs/09-quality-and-testing.md` for the checks actually performed.
 
 The original Proxies page now calls the Rust-owned global SQLite library.
 Saved proxies are available across connection Workspaces and support bulk
-import, edit, delete, HTTPS reachability/exit checks and stored history.
+import, edit, delete, HTTPS reachability/exit checks, SOCKS5 UDP checks,
+stored history, and per-proxy Change IP rotation links (`browser_proxy_change_ip`)
+directly from Proxy Peek. Custom geo-lookup URL (`geoCustomUrl`) and UDP STUN
+server (`stunServer`) overrides can be configured under Settings → Other.
 ShardBrowser Profile forms and inline/bulk assignment use a nullable proxyId.
 The Rust service resolves it into each operation's launch snapshot. Referenced
 proxies cannot be deleted. Other Provider adapters may consume the same library
@@ -167,9 +182,13 @@ bar, hidden title text, real traffic lights and the original 38 px top inset.
 Windows/Linux remove the v2 main window's system caption and use the imported
 window controls. The native root synchronizes selected/system appearance and
 lets CSS own `color-scheme` after startup. Window movement, caption controls and
-theme calls have explicit Tauri permissions. The main window uses the same
-`tauri.conf.json` in native development and release builds. Native startup
-changes require a new binary. Restart the entire
+theme calls have explicit Tauri permissions. These settings are shared by v2
+dev and builds that include `tauri.v2.conf.json`; the root's default desktop
+packaging entry still targets the legacy frontend. Before creating windows,
+Rust applies the embedded v2 main-window chrome to the generated Tauri context.
+This also covers a long-running dev CLI whose cached `TAURI_CONFIG` predates
+the overlay settings. Window size, visibility, other windows and non-v2 entries
+are preserved. Native startup changes require a new binary; restart the entire
 `tauri dev` CLI when changing configuration, since restarting its Rust child
 alone can retain cached extra configuration. Controlled browser checks do not
 verify AppKit/WebView2 or packaged window appearance.
@@ -185,8 +204,10 @@ native shell. The sidebar Search row is the upstream opener and `Mod+K` opens
 the same dialog. Native results omit What's new, the tour, the website, team and
 ProxyShard rows; Fingerprints, Bookmarks and Extensions appear only in a
 ShardBrowser Workspace. Settings lists General, Appearance and Other, and each
-opens its tab. Profile import is hidden when the Workspace cannot create
-Profiles. Navigation, theme, Stop all and Toggle sidebar run through the native
+opens its tab. Profile import is available in ShardBrowser Workspaces when
+creation is unblocked, while Workspaces with `capabilities.attach` (BitBrowser
+and AdsPower) expose attaching existing vendor profiles in both the page menu,
+command palette, and empty-list state. Navigation, theme, Stop all and Toggle sidebar run through the native
 shell.
 
 Folder creation/editing uses the upstream name, color and icon dialog with one
@@ -195,20 +216,32 @@ transactional Profile references. The original Profile Peek now displays Profile
 Fingerprint and Activity sections. All Profiles mounts the original Continue and
 Problems to fix foldouts with native Profile/proxy data.
 
-Native menus support clone, pin/unpin, Cookie import/export, copy CDP, show browser,
-configuration import/export, fingerprint regeneration, proxy/folder/tag assignment,
-and move to Trash. Clones have a new UUID, independent hardware/noise picks and an
-empty browsing session. Trash supports restore and explicit permanent deletion.
+Native menus support clone, save as preset (`profile.saveAsTemplate`), pin/unpin,
+Cookie import/export, copy CDP, show browser, configuration import/export,
+fingerprint regeneration, proxy/folder/tag assignment, and move to Trash. Clones
+have a new UUID, independent hardware/noise picks and an empty browsing session.
+Named Profile presets can be created from row menus, Peek, the command palette,
+the Profile form header, or Settings → Profiles (with library-fingerprint vs
+OS-pool source selection, inline rename, and default toggle). Trash supports
+restore and explicit permanent deletion.
 Native retention is manual. Traffic measurements remain unavailable. Activity
 counts start when this implementation first observes a running Profile.
-For CloakBrowser, pin, Cookie/configuration transfer, CDP, show browser and
-fingerprint regeneration are disabled by command policy; clone stays enabled
-with a new UUID and seed.
+For non-ShardBrowser Workspaces, ShardBrowser-only actions (Cookie/configuration
+transfer, CDP, show browser and fingerprint regeneration) are disabled by command
+policy, while pin/unpin, color, Folder (including single/multi-row drag-and-drop
+onto sidebar Folders or back onto All Profiles with `Mod+Z` Undo, and three-choice
+non-empty Folder deletion), tags, inline table rename (where Provider `update` is
+supported), per-Workspace sidebar fold/rail persistence, and localized Profile
+clone work natively across Workspaces.
 
 Settings support persisted language/window preferences, theme/scale/motion,
-Profile defaults, tags, views, application network proxy, storage information and
-laboratory kernel management. API server, helper, cloud sync, extension library and
-password protection require further native integration.
+Profile defaults, Profile templates, extra launch arguments and allowlist,
+optional ShardBrowser Profile password protection, tags, views, application network
+proxy, storage information with data-root migration (`DataRootCard`), laboratory
+kernel management, loopback HTTP/MCP API server and ShardBrowser helper controls.
+AdsPower and AliasMode Workspaces also mount provider-scoped Profile forms in the
+shared dialog according to each Provider's capabilities. Cloud sync and team
+services remain unavailable.
 
 ## Plugin center
 
@@ -284,15 +317,19 @@ The four plugin prompt sources are unchanged; no real paid model is invoked by
 the source checks. Image object URLs are released after their last visible owner
 leaves, preserving sharing between a history row and its detail view.
 
-The plugin center and all nine bundled business pages share `PluginWorkspace`:
-the standard `PageHeader` and gutter around one ShardX `Card`, with filters,
-results and pagination inside. Table tiles reuse the surrounding surface without
-another shadow. Search inputs grow, fixed-choice selectors stay labeled, and
-each filter row scrolls locally instead of wrapping when space runs out. Proxy
-risk and monitor archive ranges live under More Filters with an active count.
-AI history uses the same full-width filter row in the standalone and embedded
-views. The plugin-center installed/store switch remains a tab control. Plugin-owned
-navigation icons are a separate proposal in
+The plugin center and all bundled plugin business pages share `PluginPageLayout`
+(`src/pages/plugins/PluginLayout.tsx` and `src/pages/plugins/PluginControls.tsx`):
+the standard `PageHeader`, `PageBody scroll={false}`, `ListColumn`, floating
+multi-select `BulkBarFrame` (`PluginBulkBar`), and adjacent 420px / 360px
+`PeekPanel` (`kind="plugin"`), matching the main Profiles and Proxies pages
+without legacy `PluginWorkspace` Card wrappers or page-number pagers. Local
+SQLite inventories load full filtered lists via bounded RPC page loops, while
+remote or append-only streams (`email`, `sim8`, `shared-supply`, `vinted-monitor`)
+append progressively with `LoadMoreSentinel`. Search inputs grow, fixed-choice
+selectors stay compact, and each filter row scrolls locally instead of wrapping
+when space runs out. AI history uses the same filter row in the standalone and
+embedded views. The plugin-center installed/store switch remains a tab control.
+Plugin-owned navigation icons are a separate proposal in
 `docs/superpowers/specs/2026-11-19-plugin-navigation-icons-design.md`; the new icon
 contract has not been implemented.
 
@@ -304,9 +341,10 @@ actual downloads, real providers and Windows remain separate acceptance work.
 ## Product management page
 
 `src/pages/plugins/products` is the bundled v2 page for `studio.products`.
-It uses ShardX UI Kit, keeps search and labeled filters on one row, and provides
-paginated inventory with cross-page selection, revision-checked editing and deletion,
-cover ordering, CSV/JSON import, and read-only publication history. The editor and AI
+It uses ShardX UI Kit, keeps search and filters on one row, loads full filtered
+inventories without page-number controls, and provides `BulkBarFrame` multi-select
+actions, adjacent `ProductPeek` details with inline publication history,
+revision-checked editing and deletion, cover ordering, and CSV/JSON import. The editor and AI
 import share the bounded product image transport. AI import is gated separately and
 copies files through public RPCs, never through another plugin's private directory.
 The product RPC and storage formats are unchanged; this is a source migration, not a
@@ -314,21 +352,25 @@ new plugin package or native WebView acceptance result.
 
 ## Shared supply and Vinted monitor
 
-The bundled `shared-supply` and `vinted-monitor` pages use the shared ShardX Card
-and filter-row layout. Shared Supply provides catalog
-browsing, text/image search, product details and favorites with CSV copy. Vinted
-Monitor provides monitor and proxy configuration, run history, archive review,
-seller monitoring and explicit per-item AI image handoff. Both use controlled
-plugin image transfers without direct WebView CDN requests. This source migration
-leaves plugin storage, backend protocols and network behavior unchanged.
+The bundled `shared-supply` and `vinted-monitor` pages use `PluginPageLayout`,
+`ListColumn`, `BulkBarFrame` multi-select actions, `LoadMoreSentinel` progressive
+loading, and adjacent `PeekPanel` details. Shared Supply provides catalog
+browsing, text/image search, multi-select card actions, adjacent product details,
+and favorites with CSV copy. Vinted Monitor provides monitor and proxy
+configuration, run history, `DataList` archive review, multi-select batch actions,
+adjacent item Peek, seller monitoring and explicit per-item/batch AI image handoff.
+Both use controlled plugin image transfers without direct WebView CDN requests.
+This source migration leaves plugin storage, backend protocols and network behavior
+unchanged.
 
 ## Address generator page
 
 The address plugin has a dedicated lazy-loaded v2 page using the imported Kit.
 It uses map picking only; OpenStreetMap/Overpass generation has been removed.
 The plugin generates firstname, lastname and username from the selected address.
-Every displayed profile field has its own copy control. Saved addresses support
-search, pagination, CSV and confirmed Vinted account association.
+Every displayed profile field has its own copy control. Saved addresses load in a
+unified `DataList` without pagination, with `BulkBarFrame` multi-select CSV/remove
+actions, adjacent `AddressPeek` details, and confirmed Vinted account association.
 
 Set `VITE_GOOGLE_MAPS_API_KEY` in the main application's build environment (or
 the v2 Vite dev server environment). Vite embeds this browser key in the frontend;

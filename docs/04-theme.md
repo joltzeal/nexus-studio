@@ -1,127 +1,48 @@
 # 主题与交互规范
 
-## desktop-v2 原生窗口（2026-11-19）
+## 当前基线：desktop-v2 与 ShardX UI Kit（0.2）
 
-`apps/desktop-v2` 复用 ShardBrowser Launcher 的 ShardX UI Kit。下文旧主题章节为 0.1 历史说明。
+在 `0.2` 阶段，`apps/desktop-v2` 已成为唯一桌面前端，统一采用 **ShardX UI Kit**（`@proxyshard/shardx-ui-kit`）设计系统；旧版 `0.1` 前端的 `apps/desktop/src/theme.css`、`legacy-pages.css`、根 `.dark` 类名切换与 shadcn/Radix Nova 组件变体已随 `apps/desktop/src` 一并退役（仅在文末保留简短历史说明供旧文档对照）。
 
-`tauri.conf.json` 为开发和发行统一声明 `titleBarStyle: Overlay`、隐藏标题文字、
-原生红绿灯位置和窗口尺寸。macOS 保留系统窗口装饰与原生按钮，WebView 内容延伸到
-标题区，主壳层用上游 `shellPadClass()` 留出 38px 顶部空间；顶部与页面底板均使用
-`--bg-canvas`，不另外画一条固定白色或深色标题栏。空白处拖动和双击缩放沿用上游
-处理，控件、输入框及 portal 菜单不会触发拖动。
+核心样式与门禁文件边界如下：
 
-Tauri 配置在创建窗口时生效。修改后重启完整的 `tauri dev` 进程，以重新加载配置。
+| 文件 / 脚本                                        | 当前职责                                                                                                 |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `apps/desktop-v2/ui-kit/src/styles/tokens.css`     | 角色化设计 token（画布/面板/浮层/描边/文字层级/语义状态色、圆角与间距常量）及 `[data-theme="dark"]` 变体 |
+| `apps/desktop-v2/ui-kit/scripts/colors.source.mjs` | OKLCH 色彩唯一真源；通过 `gen-colors.mjs --check`（`pnpm run check:colors`）校验与 `tokens.css` 完全一致 |
+| `apps/desktop-v2/src/app/styles/index.css`         | 引入 Tailwind CSS 4 与 `@proxyshard/shardx-ui-kit/tokens.css`，定义工作台整数像素间距表与字体加载        |
+| `apps/desktop-v2/src/app/styles/app.css`           | Tailwind 行内工具类无法表达的复合选择器、弹簧过渡（`PeekPanel` / `Overview` 折叠）与阅读器局部排版       |
+| `apps/desktop-v2/scripts/check-classes.mjs`        | 静态类名门禁（`pnpm run check:classes`）：拦截未定义间距步进、裸色值与违规样式写法                       |
+| `apps/desktop-v2/scripts/check-contrast.mjs`       | 可访问性对比度门禁（`pnpm run check:contrast`）：校验明暗两套主题下各文字层级、状态色与底板的对比度      |
 
-Windows/Linux 的 v2 主窗口在 Rust setup 中移除系统标题条，并挂载上游
-`ShellWindowControls`，保留最小化、最大化/恢复和关闭语义。
-`capabilities/window-chrome.json` 仅向主窗口与现有自动化辅助窗口授予拖动、最小化、
-切换最大化和主题设置权限；关闭权限沿用现有 capability。
+业务组件与插件专用页面直接使用 ShardX UI Kit 组件与语义 token，禁止在业务 JSX 中硬编码原始十六进制色值或新建第二套全局样式体系。
 
-原生根节点挂载 `NativeThemeSync`，同步应用所选浅色/深色到窗口外观；跟随系统时
-调用 `setTheme(null)` 解除固定外观。启动 HTML 的临时内联 `color-scheme` 在样式加载后
-移除，后续由 `data-theme` 的 CSS 驱动，避免主题已经改变但原生表单/滚动控件仍用旧配色。
-主题命令桥、窗口文件拖放/选择保护、焦点滚动留白及滚动条活动监听也接入原生入口。
-缩放和减少动态效果仍由现有设置初始化模块恢复，本轮不重复安装其监听。
+## 原生窗口装饰与外观同步
 
-验证包括窗口配置/权限回归、拖动判定测试、JSON schema 校验，以及真实 v2 前端入口的
-受控 IPC 浏览器检查：macOS/Windows 前端分支、浅深色和系统切换、主题命令、窗口按钮、
-标题空白拖动/双击及按钮点击不拖窗。浏览器截图不包含系统红绿灯，也不能证明 AppKit、
-WebView2 或 Windows 实机窗口行为。按仓库约定未构建应用、未编译/测试 Rust。
-窗口初始化修改需要加载新原生二进制，不能只靠前端 HMR。修改 Tauri 配置时应完整
-退出并重启 `tauri dev` 父 CLI；仅重启 Rust 子进程不保证刷新 CLI 缓存的额外配置。
+`tauri.v2.conf.json` 为开发与构建统一声明 `com.raccoon.desktop` 主窗口样式：
 
-本轮定向 7 项配置/拖动回归、ESLint、Prettier 和改动 Rust 文件的 rustfmt 检查通过。
-全量前端 Node 检查为 185/199，14 项未通过：13 项仍引用缺失的旧后端/团队服务路径，
-另一个 `plugins/ui-session.test.ts` 缺少本地 `@nexus/plugin-sdk/dist/ui.js` 构件。
-无产物 TS 检查也仍有测试 Node 类型、既有预览 BlobPart 等诊断；本轮修改的业务文件无诊断。
-未为这些无关检查修改依赖、生成构件或调整旧测试。
+- **macOS**：采用 `titleBarStyle: Overlay`、隐藏系统标题文字并固定原生红绿灯坐标，WebView 画布延伸至窗口顶部，主壳层通过 `shellPadClass()` 预留 `38px` 顶部内边距；顶部与工作台底板统一使用 `--bg-canvas`，不额外绘制独立深浅色标题条。空白处拖动与双击缩放由 `dragWindow.ts` 控制，按钮、输入框与弹层菜单不误触拖窗。Rust 在创建窗口前还会将编译期内嵌的 `tauri.v2.conf.json` 主窗口装饰同步写入 Tauri context，防止长驻开发 CLI 缓存旧配置导致双标题栏叠加。
+- **Windows / Linux**：Rust `setup` 移除 `v2` 主窗口系统标题条，由前端挂载 `ShellWindowControls` 提供最小化、最大化/还原与关闭按钮；窗口关闭默认隐藏窗口并保留托盘/Dock 驻留，「设置 → 常规」提供带未保存更改守卫的主动退出动作。
+- **`capabilities/window-chrome.json`**：仅向主窗口与自动化辅助窗口授予拖动、最小化、最大化切换与窗口主题同步权限。
+- **明暗主题与系统同步**：根节点通过 `data-theme="light"` / `data-theme="dark"`（`@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *))`）驱动全套 token；原生入口挂载 `NativeThemeSync`，将浅色/深色选择同步至原生窗口外观，跟随系统时调用 `setTheme(null)`，并在样式就绪后移除启动 HTML 的临时内联 `color-scheme` 以保证原生滚动条与表单控件实时跟随主题。
 
-后续针对旧 CLI 缓存的修正已通过 8 项 Node 配置接线/拖动检查、定向 ESLint 与
-Rustfmt。另添加 3 项 Rust 行为回归，覆盖旧 v2 配置、其他窗口及旧版/Preview 入口隔离；
-按仓库约定未运行 Rust 测试，原生标题栏外观仍须使用新二进制验收。
+## 色彩、字体与尺度规范
 
-## 当前设计方向
+- **角色化色彩（Role Tokens）**：区分底板画布（`--bg-canvas`）、主面板表面（`bg-white-0` / surface）、抬升浮层（raised）、弱填充块（weak fill）、多级文本（strong / sub / soft / disabled）、描边（`stroke-soft-200` 等）以及语义状态色（success / warning / danger / info / neutral）。状态不单靠颜色区分，始终配合文案、图标或选中态标识。
+- **本地打包字体**：正文使用随前端打包的 `Inter Variable`（`src/app/fonts/InterVariable.woff2`），等宽代码与标识使用 `@fontsource-variable/jetbrains-mono`（`JetBrains Mono Variable`），不依赖外部字体 CDN。
+- **面板与圆角节奏**：窗口外圈与面板间距 `--gap-panel: 8px`；侧栏与主页面面板圆角 `--radius-panel: 12px`；面板内部列表/卡片块 `--radius-tile: 10px`；弹窗与浮层 `--radius-dialog` / `--radius-surface: 12px`；按钮、输入框、下拉与导航项 `--radius-control: 8px`；徽标与标签 `--radius-chip: 6px` / `4px`。页面左右内边距为 `--spacing-gutter: 16px`，单元格侧边距 `--spacing-cell: 12px`。
+- **动效与无障碍**：侧栏与右侧 `PeekPanel`（420px / 360px）采用可中断 CSS 过渡（`--motion-spring` / `--ease-spring`），开启系统或设置中的“减少动态效果”（`@variant reduced`）时自动归零位移、仅保留原地淡入淡出或即时切换。键盘导航保留清晰焦点环（`--focus`），代码主动聚焦页面标题时通过 `data-pointer-focus` 避免鼠标点击出现多余外框。
 
-0.2 主壳层和窗口空状态以 ShardBrowser Launcher 的页面结构为参照，
-保留 Raccoon 的 shadcn/Radix 组件及窗口、分组和插件逻辑。参考源码为 MIT 许可；
-仅引入带许可文件的 Inter Variable 字体，不复制其商标和厂商业务逻辑。
-工作区窗口底板留 8px，中性灰上放置白色侧栏与内容面板（深色模式为分层深灰）；
-侧栏 232px、折叠后 56px，页标题 18px、正文 13px、导航项 28px。
-滚动由侧栏目录和内容面板各自管理，页面与表格不使整窗横向溢出。
-共享组件使用 8px 控件圆角、12px 面板圆角、柔和状态背景与明确的键盘焦点。
-以指纹浏览器工作台的高密度操作为目标，不使用营销式大标题、插画、装饰贴纸和虚构图表。
-参考 ShardBrowser 的面板比例、列表密度和状态对比度，但保留 Raccoon 的浏览器工作区、插件导航和现有交互。
-历史 [Paper Play 概念图](design/paper-play-concept.png) 不作为布局验收基准。
+## 工作台与插件页面统一布局
 
-## 色彩与主题
+- **侧栏与多 Workspace**：侧栏支持展开与图标栏折叠，顶部为搜索（`Mod+K` 命令面板）与主业务导航，中部独立滚动展示当前 `connectionId` 的 Folders、自定义 Views 与可折叠 `Plugins` 分组（使用插件 manifest 校验后的 24×24 单色 `currentColor` SVG 路径或默认图标），底部固定回收站、设置与 Workspace 切换器。
+- **主列表与相邻 Peek 面板**：全部配置、全局代理以及所有内置插件业务页（`src/pages/plugins/PluginLayout.tsx` 的 `PluginPageLayout`）共享一致骨架：`PageHeader` + `PageBody scroll={false}` + `ListColumn`（单行自适应搜索与紧凑筛选条，空间不足时局部横向滚动而不整行折行） + 浮动多选栏 `BulkBarFrame`（`ProfileBulkBar` / `ProxyBulkBar` / `PluginBulkBar`） + 右侧同级推挤式 `PeekPanel`（详情、属性编辑或通用 `@nexus/plugin-sdk/ui` 插件面板）。
+- **渐进加载与反馈**：本地有界库存通过受控分页循环聚合成统一 `DataList`，远程或追加型数据流（邮箱、SIM8、共享货源、Vinted 监控）使用 `LoadMoreSentinel` 触底加载；瞬时复制/保存结果统一经 `ToastHost` 提示，需要持久核对的信息（如验证码常驻可复制通知、导出完整路径、逐行导入报告）保留在面板或通知区。
 
-所有 token 集中在 `apps/desktop/src/theme.css`，组件使用语义变量。壳层、窗口页和设置导航使用 Tailwind 类；`legacy-pages.css` 仍保留尚未迁移的业务页 CSS，不再向其中追加壳层布局。
-默认窗口底板 `#f5f5f5`，正文 `#171717`，侧栏与内容卡片白色，主操作色 `#535efd`。
-边框为中性灰透明色，辅助文字 `#696969`，选中背景为低对比度中性灰。
-外观设置中保留用户可选的珊瑚、石墨、鸢尾强调色，不能把它们作为卡片装饰。
-状态色与品牌强调色分离，未连接状态使用中性样式，不暗示环境已启动。
-深色使用根 `.dark` 与相同 token。默认浅色，也可跟随系统。
-颜色不能成为状态的唯一表达方式；同时提供文字、选中态与焦点。
+## 验证边界
 
-## 信息架构
+静态类名检查（`check-classes.mjs`）、明暗对比度检查（`check-contrast.mjs`）、OKLCH 色彩同步检查（`gen-colors.mjs --check`）、窗口装饰权限/拖动单测与受控 IPC 前端检查均在 Node / 浏览器受控环境执行；它们不替代 macOS AppKit 红绿灯合成、Windows WebView2 无边框标题栏与双平台打包实机验收，实际执行记录见[质量与验证](09-quality-and-testing.md)。
 
-侧栏顶部是 Raccoon 品牌、折叠按钮和浏览器工作区下拉菜单。每种浏览器提供方即一个工作区，各有自己的窗口与分组。
-固定导航为搜索、全部配置、代理、指纹、扩展、书签、自动化和 ProxyShard；其中尚无 Raccoon 功能的入口显示明确的占位页。代理插件可用时，代理入口打开插件。
-中部可滚动区域为文件夹、视图、插件中心及已启用插件的动态目录；底部固定回收站、设置、支持版本信息和接入状态。
-侧栏可折叠为图标栏；图标有可访问名称与悬停标题。侧栏纵向可滚动，桌面宽度下不出现横向滚动。
-主内容面板不再有面包屑顶栏；每个页面自行呈现 52px 标题区。窗口空白安装时展示居中的三步引导，已有窗口时呈现筛选与表格。
-设置页卡片填满主内容区，由卡片内部的分类栏和内容区独立滚动。
-窗口页：52px 页面标题和创建操作；非空时右侧搜索、分组与账号筛选、显示列、批量操作、独立滚动列表及分页。
-列表参照 ShardBrowser Profiles 的无边框 tile、32px 黏性表头、紧凑分隔与中性选中态；Raccoon 账号、代理和行操作需要更多内容，当前行高为 44px，不能宣称与上游 36px 行逐像素一致。
-表格包含窗口名称及备注、平台、所属分组、代理方式、状态与增删改查操作。
-分组页采用轻量卡片，显示名称、数量和窗口摘要，提供新建、重命名和查看。
-插件页按能力展示，不伪装成真实插件商店，不展示虚构下载量或评分。
-应用设置包含外观、工作区和关于，使用普通设置表单，无装饰插画。
+## 0.1 退役历史说明
 
-## 字体、尺度与密度
-
-本地字体：Inter Variable、Noto Sans SC Variable，等宽为 IBM Plex Mono。
-不依赖外部字体 CDN。页面标题 18px，面板标题 13px，正文及操作 13px，辅助信息 11–12px。
-默认侧栏 232px，折叠后 56px，页面标题行 52px，内容内边距 16–20px，面板圆角 12px。
-主内容区自适应填满侧栏以外的可用宽度，不使用固定最大宽度和自动居中外边距。
-页面自行设置内容留白，直属页签滚动区域延伸至应用底部；
-底部留白放在滚动内容末尾，只在滚到底时出现，不固定占用视口高度。
-使用独立滚动区域的插件继续填满可用高度，表格横向溢出只在自己的容器内滚动。
-窗口页的到期检查与恢复通知采用 12px 纵向间距，并与统计区相隔 12px；空通知容器隐藏。
-主要控件 32px，侧栏导航项 28px；额外紧凑密度控件为 28px。
-业务卡片使用 16px padding；Dialog 使用 p-4 / gap-4，表格单元格上下 8px、左右 12px。
-共享基础组件沿用 shadcn/Radix，但通过语义 token 与紧凑变体对齐当前工作台布局。
-外观表单在足够宽时采用标签与控件同排，窄屏改为上下排列。
-表格随数据横向溢出时局部滚动，不使整页横向溢出。
-窗口表格底部分页复用账号池的紧凑控件尺度，条目范围、每页条数和翻页操作在窄屏自动换行。
-避免粗重分隔线、重阴影、渐变、浮雕按钮或多层卡片嵌套。
-
-## shadcn 组成规则
-
-使用官方 CLI 安装的 Radix / Nova、Tailwind 4；图标统一由 Hugeicons Free 经 `components/icons.tsx` 提供，与 ShardBrowser Launcher 的图标来源一致，不再依赖 Lucide。
-组件主题通过 token 调整；导航的 navigation、设置的 appearance / swatch / segment 是正式变体。
-表格使用 Table，表单使用 FieldGroup / Field / FieldLabel，选择使用 Select 或 ToggleGroup。
-SelectItem 必须位于 SelectGroup；TabsTrigger 必须位于 TabsList。
-弹窗必须有 DialogTitle 和 DialogDescription，并保留 Radix 的焦点管理。
-恢复默认使用 AlertDialog。异步状态、错误、可重试操作必须可见。
-按钮图标使用 `data-icon`，不在业务组件随意重设图标大小与颜色。
-
-## 反馈与提示
-
-复制、保存、收藏这类瞬时结果统一用右下角 toast，不在页面正文里追加“已复制”一类文字。
-toast 由 `components/ui/toast.tsx` 的模块级 store 提供，`<Toaster />` 在应用根挂载一次，
-页面任意模块可直接调用 `toast.success/error/info`，不需要 Provider。
-同一句提示不会叠成两个；最多同时显示 3 条，成功 2.6 s、信息 3.6 s、错误 5.2 s 后自动消失。
-成功与信息用 `status`，错误用 `alert`，都可以手动关闭；图标颜色分别取 success / destructive / primary token。
-需要保留上下文的结果（例如写入文件的完整路径、上游返回的条数说明）仍留在页面里，不塞进 toast。
-
-## 页面行为与响应式
-
-创建、编辑、删除和分组整理通过 Rust 写入 SQLite，外观与工作区偏好使用 localStorage。
-窗口详情只展示资料；真实启动与代理检测由各自命令获取结果，不能用本地资料替代运行状态。
-插件卡片的状态与按钮反映宿主真实结果；安装、授权与执行由桌面宿主处理。
-桌面最小窗口 960 × 700；窄屏浏览器预览用于检查布局弹性。
-700px 以下侧栏保持 56px 图标栏，工作区切换和设置入口仍可使用；表格保留局部横向滚动，卡片单列排列。
-页面标题下不放重复介绍，卡片不放无操作价值的副标题；字段标签、操作限制、真实状态、错误及危险确认仍须显示。
-动效只有短暂淡入与 4px 位移；系统减少动态效果始终优先。
-每次变更检查桌面与窄屏、键盘、弹层、长文本及保存错误状态。
+`0.1` 阶段使用的 `apps/desktop/src/theme.css`（纸白钴蓝 `#535efd` + 珊瑚/石墨/鸢尾强调色、根 `.dark` 类）、`apps/desktop/src/legacy-pages.css`、shadcn/Radix Nova 基础组件与 `PluginWorkspace` 外层卡片包装均已随 `apps/desktop/src` 退役删除，不再作为当前前端开发依据；旧页面交互存档仅见 [11 · 页面交互（0.1 历史参考）](11-demo-pages.md)。

@@ -16,7 +16,7 @@ export function HelperTools({
         idBase="vinted-helper-tools"
         aria-label="VInted helper 工具分类"
         orientation="vertical"
-        className="shrink-0 md:w-36"
+        className="shrink-0 md:w-[144px]"
         value={tool}
         onChange={setTool}
         items={[

@@ -1,5 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, Button, EmptyState, Modal, Select } from '@proxyshard/shardx-ui-kit'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react'
+import {
+  Alert,
+  Button,
+  Checkbox,
+  EmptyState,
+  Modal,
+  Select,
+} from '@proxyshard/shardx-ui-kit'
 import { emailApi } from '../../../raccoon/plugins/email/api'
 import {
   graphReadMarks,
@@ -20,9 +34,37 @@ import { clip } from '../../../shared/lib/clipboard'
 import { toast } from '../../../shared/model/toast'
 import { usePluginTask } from '../usePluginTask'
 import { PluginFilterRow } from '../PluginFilterRow'
+import { LoadMoreSentinel } from '../PluginLayout'
 import { MailBody } from './MailBody'
 
 const GRAPH_FILTER_SCAN_PAGES = 3
+
+function SubjectMarquee({ text }: { text: string }) {
+  const element = useRef<HTMLSpanElement>(null)
+  const [overflow, setOverflow] = useState(0)
+  useLayoutEffect(() => {
+    const measure = () => {
+      const node = element.current
+      if (!node) return
+      setOverflow(Math.max(0, node.scrollWidth - node.clientWidth))
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    if (element.current) observer.observe(element.current)
+    return () => observer.disconnect()
+  }, [text])
+  return (
+    <span
+      ref={element}
+      className="mail-subject-marquee block max-w-full"
+      data-overflowing={overflow > 0 || undefined}
+      style={{ '--mail-subject-overflow': `${overflow}px` } as CSSProperties}
+    >
+      <span>{text}</span>
+    </span>
+  )
+}
 
 export function MailReader({
   mailbox,
@@ -34,6 +76,8 @@ export function MailReader({
   const [folder, setFolder] = useState<MailFolder>('inbox')
   const [readState, setReadState] = useState<MailReadState>('all')
   const [page, setPage] = useState<MailMessage[]>([])
+  const pageRef = useRef<MailMessage[]>([])
+  pageRef.current = page
   const graph = mailbox.transport === 'graph'
   const [localMarks, setLocalMarks] = useState(() => new Map<string, boolean>())
   const visiblePage = graph
@@ -50,19 +94,20 @@ export function MailReader({
       target === folder && counts[target] ? localMarks : graphReadMarks(mailbox, target)
     return graphUnreadCount(current, marks)
   }
-  const [cursor, setCursor] = useState<string | undefined>()
   const [next, setNext] = useState<string | null>(null)
   const [selection, setSelection] = useState<string[]>([])
+  const selectedOnPage = visiblePage.filter((item) => selection.includes(item.id)).length
+  const allOnPageSelected =
+    visiblePage.length > 0 && selectedOnPage === visiblePage.length
   const [detail, setDetail] = useState<MailMessageDetail | null>(null)
   const [plainText, setPlainText] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const task = usePluginTask()
   const generation = useRef(0)
-  const [history, setHistory] = useState<(string | undefined)[]>([undefined])
-  const [pageNumber, setPageNumber] = useState(0)
+
   const load = useCallback(
-    async (nextCursor?: string) => {
+    async (nextCursor?: string, append = false) => {
       const request = ++generation.current
       const token = task.begin()
       setBusy(true)
@@ -80,13 +125,20 @@ export function MailReader({
           if (!task.current(token) || generation.current !== request) return
           const continuation =
             result.nextCursor === sourceCursor ? null : result.nextCursor
+          const base = append ? pageRef.current : []
+          const seen = new Set(base.map((item) => item.id))
+          const merged = [
+            ...base,
+            ...result.items.filter((item) => !seen.has(item.id)),
+          ]
           if (graph) {
             const marks = reconcileGraphMarks(
               mailbox,
               folder,
               graphReadMarks(mailbox, folder),
-              result.items,
+              merged,
               sourceCursor === undefined &&
+                !append &&
                 result.nextCursor === null &&
                 result.items.length === result.total,
             )
@@ -94,7 +146,7 @@ export function MailReader({
               readState !== 'all' &&
               continuation &&
               scanned + 1 < GRAPH_FILTER_SCAN_PAGES &&
-              !result.items.some(
+              !merged.some(
                 (item) => (marks.get(item.id) ?? item.isRead) === (readState === 'read'),
               )
             ) {
@@ -103,14 +155,13 @@ export function MailReader({
             }
             setLocalMarks(marks)
           }
-          setPage(result.items)
+          setPage(merged)
           setCounts((current) => ({
             ...current,
             [folder]: { total: result.total, unread: result.unread },
           }))
           setNext(continuation)
-          setCursor(nextCursor)
-          setSelection([])
+          if (!append) setSelection([])
           return
         }
       } catch (cause) {
@@ -120,20 +171,21 @@ export function MailReader({
         if (task.current(token) && generation.current === request) setBusy(false)
       }
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [folder, graph, mailbox.email, mailbox.id, readState],
   )
+
   useEffect(() => {
     setDetail(null)
-    setCursor(undefined)
-    setHistory([undefined])
-    setPageNumber(0)
+    setNext(null)
     setPage([])
     setSelection([])
-    void load()
+    void load(undefined, false)
     return () => {
       generation.current++
     }
   }, [folder, readState, load])
+
   function adjustUnread(delta: number) {
     if (!delta) return
     setCounts((current) => {
@@ -279,17 +331,21 @@ export function MailReader({
   return (
     <Modal
       open
-      title={`读取邮件 · ${mailbox.email}`}
+      title={`读取邮件 / ${mailbox.email}`}
       size="lg"
+      maxWidthClassName="max-w-[min(1120px,calc(100vw-2rem))]"
+      className="h-[min(86vh,760px)]"
+      padded={false}
+      bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden"
       onOpenChange={(open) => {
         if (!open) onClose()
       }}
     >
-      <div className="flex min-h-[min(72vh,620px)] flex-col gap-3">
+      <div className="flex h-full min-h-0 flex-col gap-2 p-inset-dialog">
         <PluginFilterRow label="邮件筛选">
           <Select
             className="min-w-[144px] flex-1"
-            label="邮件目录"
+            aria-label="邮件目录"
             size="xsmall"
             value={folder}
             disabled={busy}
@@ -297,17 +353,17 @@ export function MailReader({
             options={[
               {
                 value: 'inbox',
-                label: `收件箱 · ${unreadCount('inbox') ?? '—'}`,
+                label: `收件箱 / ${unreadCount('inbox') ?? '—'}`,
               },
               {
                 value: 'junkemail',
-                label: `垃圾箱 · ${unreadCount('junkemail') ?? '—'}`,
+                label: `垃圾箱 / ${unreadCount('junkemail') ?? '—'}`,
               },
             ]}
           />
           <Select
             className="w-[144px]!"
-            label="已读状态"
+            aria-label="已读状态"
             size="xsmall"
             value={readState}
             disabled={busy}
@@ -321,7 +377,7 @@ export function MailReader({
         </PluginFilterRow>
         <div className="flex flex-wrap items-center gap-2">
           <span className="mr-auto text-secondary tabular-nums text-text-soft-400">
-            {folderCounts?.total ?? '—'} 封 · 未读 {unreadCount(folder) ?? '—'}
+            {folderCounts?.total ?? '—'} 封 / 未读 {unreadCount(folder) ?? '—'}
             {graph ? '（本机）' : ''}
           </span>
           <Button
@@ -348,65 +404,102 @@ export function MailReader({
             {error}
           </Alert>
         )}
-        <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(230px,.85fr)_minmax(0,1.4fr)]">
-          <div className="min-h-0 overflow-y-auto rounded-control bg-bg-weak-50 p-2">
-            {visiblePage.length ? (
-              visiblePage.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-start gap-2 border-b border-stroke-soft-200 py-2"
-                >
-                  <Button
-                    size="3xsmall"
-                    mode={selection.includes(item.id) ? 'stroke' : 'ghost'}
-                    variant="neutral"
-                    aria-label={`选择邮件 ${item.subject}`}
-                    onClick={() =>
-                      setSelection((current) =>
-                        current.includes(item.id)
-                          ? current.filter((id) => id !== item.id)
-                          : [...current, item.id],
-                      )
+        <div className="grid min-h-0 flex-1 grid-cols-[320px_minmax(0,1fr)] gap-3">
+          <section className="flex min-h-0 flex-col overflow-hidden rounded-control border border-stroke-soft-200 bg-bg-weak-50">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-stroke-soft-200 px-2 py-2">
+              <Checkbox
+                aria-label="全选已加载邮件"
+                label="全选"
+                checked={allOnPageSelected}
+                indeterminate={selectedOnPage > 0 && !allOnPageSelected}
+                disabled={!visiblePage.length || busy}
+                onCheckedChange={(checked) =>
+                  setSelection((current) => {
+                    const nextSet = new Set(current)
+                    for (const item of visiblePage) {
+                      if (checked) nextSet.add(item.id)
+                      else nextSet.delete(item.id)
                     }
-                  >
-                    {selection.includes(item.id) ? '已选' : '选择'}
-                  </Button>
-                  <Button
-                    type="button"
-                    className="h-auto min-w-0 flex-1 justify-start whitespace-normal px-1 text-left"
-                    mode="ghost"
-                    variant="neutral"
-                    disabled={busy}
-                    onClick={() => void openMessage(item)}
-                  >
-                    <span className="flex min-w-0 flex-col items-start">
-                      <strong
-                        className={`block max-w-full truncate ${item.isRead ? 'font-normal text-text-sub-600' : 'font-medium text-text-strong-950'}`}
-                      >
-                        {item.subject || '（无主题）'}
-                      </strong>
-                      <span className="block max-w-full truncate text-micro text-text-soft-400">
-                        {item.from.name || item.from.address}
-                      </span>
-                      <span className="text-micro text-text-soft-400">
-                        {formatMailTime(item.receivedAt)}
-                      </span>
-                    </span>
-                  </Button>
-                </div>
-              ))
-            ) : (
-              <EmptyState
-                title={
-                  busy
-                    ? '读取邮件…'
-                    : readState === 'all'
-                      ? '当前目录没有邮件'
-                      : '本页没有符合筛选的邮件'
+                    return [...nextSet]
+                  })
                 }
               />
-            )}
-          </div>
+              <span className="text-micro tabular-nums text-text-soft-400">
+                已加载 {visiblePage.length} 封
+              </span>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-2">
+              {visiblePage.length ? (
+                <>
+                  {visiblePage.map((item) => (
+                    <div
+                      key={item.id}
+                      data-active={detail?.id === item.id || undefined}
+                      className="mail-mail-item flex items-start gap-2 border-b border-stroke-soft-200 px-1 py-2 last:border-b-0 data-[active=true]:bg-bg-active"
+                    >
+                      <Checkbox
+                        wrapperClassName="mt-1"
+                        checked={selection.includes(item.id)}
+                        disabled={busy}
+                        aria-label={`选择邮件 ${item.subject || '（无主题）'}`}
+                        onCheckedChange={(checked) =>
+                          setSelection((current) =>
+                            checked
+                              ? [...current, item.id]
+                              : current.filter((id) => id !== item.id),
+                          )
+                        }
+                      />
+                      <Button
+                        type="button"
+                        className="h-auto min-w-0 flex-1 justify-start whitespace-normal px-1 text-left hover:bg-transparent"
+                        mode="ghost"
+                        variant="neutral"
+                        disabled={busy}
+                        onClick={() => void openMessage(item)}
+                      >
+                        <span className="flex min-w-0 flex-col items-start">
+                          <span
+                            className={`block max-w-full ${
+                              item.isRead
+                                ? 'font-normal text-text-sub-600'
+                                : 'font-medium text-text-strong-950'
+                            }`}
+                          >
+                            <SubjectMarquee text={item.subject || '（无主题）'} />
+                          </span>
+                          <span className="block max-w-full truncate text-micro text-text-soft-400">
+                            {item.from.name || item.from.address}
+                          </span>
+                          <span className="text-micro text-text-soft-400">
+                            {formatMailTime(item.receivedAt)}
+                          </span>
+                        </span>
+                      </Button>
+                    </div>
+                  ))}
+                  <LoadMoreSentinel
+                    hasMore={next !== null}
+                    loading={busy}
+                    disabled={busy}
+                    onLoadMore={() => {
+                      if (next) void load(next, true)
+                    }}
+                  />
+                </>
+              ) : (
+                <EmptyState
+                  title={
+                    busy
+                      ? '读取邮件…'
+                      : readState === 'all'
+                        ? '当前目录没有邮件'
+                        : '没有符合筛选的邮件'
+                  }
+                />
+              )}
+            </div>
+          </section>
           <article className="min-h-0 min-w-0 overflow-y-auto rounded-control bg-bg-raised p-3">
             {detail ? (
               <>
@@ -416,7 +509,7 @@ export function MailReader({
                       {detail.subject || '（无主题）'}
                     </h2>
                     <p className="mb-0 mt-1 text-secondary text-text-sub-600">
-                      {detail.from.name} &lt;{detail.from.address}&gt; ·{' '}
+                      {detail.from.name} &lt;{detail.from.address}&gt; /{' '}
                       {formatMailTime(detail.receivedAt)}
                     </p>
                     <p className="m-0 text-secondary text-text-soft-400">
@@ -460,39 +553,6 @@ export function MailReader({
               />
             )}
           </article>
-        </div>
-        <div className="flex items-center justify-end gap-2">
-          <span className="text-secondary text-text-soft-400">
-            第 {pageNumber + 1} 页{cursor ? ' · 后续邮件' : ''}
-          </span>
-          <Button
-            size="xsmall"
-            mode="stroke"
-            variant="neutral"
-            disabled={busy || pageNumber === 0}
-            onClick={() => {
-              setDetail(null)
-              setPageNumber(pageNumber - 1)
-              void load(history[pageNumber - 1])
-            }}
-          >
-            上一页
-          </Button>
-          <Button
-            size="xsmall"
-            mode="stroke"
-            variant="neutral"
-            disabled={busy || !next}
-            onClick={() => {
-              if (!next) return
-              setDetail(null)
-              setHistory([...history.slice(0, pageNumber + 1), next])
-              setPageNumber(pageNumber + 1)
-              void load(next)
-            }}
-          >
-            下一页
-          </Button>
         </div>
       </div>
     </Modal>

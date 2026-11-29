@@ -59,16 +59,16 @@ export function PropertyRow({
   return (
     <div
       data-property={id}
-      className="grid min-h-[32px] grid-cols-[min(var(--property-label,96px),40%)_minmax(0,1fr)] items-start gap-2"
+      className="grid min-h-[32px] grid-cols-[min(var(--property-label,96px),40%)_minmax(0,1fr)] items-baseline gap-2"
     >
       <span
         id={labelId}
         data-property-label
-        className="min-w-0 py-2 text-secondary text-text-soft-400"
+        className="min-w-0 text-secondary text-text-soft-400"
       >
         {label}
       </span>
-      <div className="flex min-h-[32px] min-w-0 items-center">{children(labelId)}</div>
+      <div className="flex min-w-0 items-baseline">{children(labelId)}</div>
     </div>
   )
 }
@@ -121,7 +121,7 @@ export const PropertyButton = forwardRef<
       className={cn(
         'focus-ring-inset flex w-full min-w-0 items-center rounded-control px-1.5 text-left text-ui transition-hover hover:bg-bg-hover aria-expanded:bg-bg-hover active:bg-bg-active',
         disabled && 'text-text-soft-400',
-        wrap ? 'my-0.5 min-h-[28px] py-1' : 'h-[28px]',
+        wrap ? 'min-h-[28px] py-1' : 'h-[28px]',
         empty ? 'text-text-soft-400' : 'text-text-strong-950',
       )}
     >
@@ -157,7 +157,7 @@ export function PropertyValue({
     <span
       className={cn(
         'flex min-w-0 flex-1 items-center gap-1.5 px-1.5 text-ui',
-        wrap ? 'my-0.5 min-h-[28px] flex-wrap py-1' : 'h-[28px] overflow-hidden',
+        wrap ? 'min-h-[28px] flex-wrap py-1' : 'h-[28px] overflow-hidden',
         empty ? 'text-text-soft-400' : 'text-text-strong-950',
         className,
       )}

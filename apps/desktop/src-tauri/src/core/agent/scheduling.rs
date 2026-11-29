@@ -38,6 +38,11 @@ pub(super) fn admit(
         }
     }
     let provider = &job.snapshot.provider_id;
+    let workspace_scope = if !job.snapshot.connection_id.is_empty() {
+        &job.snapshot.connection_id
+    } else {
+        provider
+    };
     let own_limit = job.settings["execution"]["providerConcurrency"][provider]
         .as_u64()
         .unwrap_or(3);
@@ -47,9 +52,9 @@ pub(super) fn admit(
          FROM agent_jobs j JOIN agent_batches b ON b.id=j.batch_id
          WHERE (j.state='running' OR j.actor_owned=1)
            AND EXISTS(SELECT 1 FROM agent_execution e WHERE e.job_id=j.id AND e.mode='browser')
-           AND json_extract(j.snapshot_json,'$.providerId')=?1",
+           AND COALESCE(NULLIF(json_extract(j.snapshot_json,'$.connectionId'),''), json_extract(j.snapshot_json,'$.providerId'))=?1",
             params![
-                provider,
+                workspace_scope,
                 format!("$.execution.providerConcurrency.{provider}")
             ],
             |r| Ok((read_u64(r, 0)?, read_optional_u64(r, 1)?)),

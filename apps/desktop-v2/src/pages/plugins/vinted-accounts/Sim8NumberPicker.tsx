@@ -11,7 +11,7 @@ import {
 import { SIM8_CAPABILITY, SIM8_PLUGIN_ID } from '../../../raccoon/plugins/sim8/methods'
 import {
   loadNumberChoices,
-  numberChoicePage,
+  numberChoices,
 } from '../../../raccoon/plugins/sim8/number-selection'
 import { shortTime, type SmsRecord } from '../../../raccoon/plugins/sim8/types'
 
@@ -46,7 +46,6 @@ export function Sim8NumberPicker({
   const [loadedIdentity, setLoadedIdentity] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const [page, setPage] = useState(1)
   const [reload, setReload] = useState(0)
   useEffect(() => {
     if (!open || !ready || disabled) return
@@ -80,7 +79,7 @@ export function Sim8NumberPicker({
       active = false
     }
   }, [open, ready, identity, disabled, currentAccountId, reload])
-  const shown = numberChoicePage(records, accounts, currentAccountId, query, page)
+  const shown = numberChoices(records, accounts, currentAccountId, query)
   const close = () => {
     if (disabled) return
     if (onClose) onClose()
@@ -96,7 +95,6 @@ export function Sim8NumberPicker({
           disabled={disabled}
           onClick={() => {
             setQuery('')
-            setPage(1)
             setOpen(true)
           }}
         >
@@ -126,10 +124,7 @@ export function Sim8NumberPicker({
                   label="搜索号码、备注或订单"
                   value={query}
                   disabled={disabled || loading}
-                  onChange={(event) => {
-                    setQuery(event.target.value)
-                    setPage(1)
-                  }}
+                  onChange={(event) => setQuery(event.target.value)}
                 />
                 {loading || loadedIdentity !== identity ? (
                   <p role="status" className="m-0 text-secondary text-text-sub-600">
@@ -162,7 +157,7 @@ export function Sim8NumberPicker({
                       </p>
                     )}
                     <div
-                      className="flex max-h-80 flex-col gap-1 overflow-y-auto"
+                      className="flex max-h-[340px] flex-col gap-1 overflow-y-auto"
                       role="group"
                       aria-label="SIM8 号码"
                     >
@@ -204,7 +199,7 @@ export function Sim8NumberPicker({
                             </span>
                             <span className="text-help text-text-sub-600">
                               {record.api
-                                ? `${record.remark || '已购'} · 到期 ${shortTime(record.endTime)}`
+                                ? `${record.remark || '已购'} / 到期 ${shortTime(record.endTime)}`
                                 : '没有接码链接'}
                             </span>
                             {others.length > 0 ? (
@@ -224,29 +219,11 @@ export function Sim8NumberPicker({
                         </Button>
                       ))}
                     </div>
-                    <div className="flex items-center justify-end gap-2 text-secondary text-text-sub-600">
-                      <span>
-                        共 {shown.total} 个号码，第 {shown.page} / {shown.pages} 页
-                      </span>
-                      <Button
-                        size="xsmall"
-                        mode="stroke"
-                        variant="neutral"
-                        disabled={disabled || shown.page <= 1}
-                        onClick={() => setPage(shown.page - 1)}
-                      >
-                        上一页
-                      </Button>
-                      <Button
-                        size="xsmall"
-                        mode="stroke"
-                        variant="neutral"
-                        disabled={disabled || shown.page >= shown.pages}
-                        onClick={() => setPage(shown.page + 1)}
-                      >
-                        下一页
-                      </Button>
-                    </div>
+                    {shown.total > 0 && (
+                      <div className="flex items-center justify-end text-secondary text-text-soft-400 tabular-nums">
+                        共 {shown.total} 个号码
+                      </div>
+                    )}
                   </>
                 )}
               </>

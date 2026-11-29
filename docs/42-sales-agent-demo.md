@@ -1,8 +1,12 @@
-# Ecom Agent 交互原型
+# Ecom Agent 交互原型（0.1 已退役历史记录）
 
-## 当前范围
+> [!NOTE]
+> **历史归档说明（0.2 已退役 `apps/desktop/src`）**：本文记录的是 `0.1` 阶段用于早期交互评审的独立原型路由（原位于 `apps/desktop/src/features/sales-agent-demo/`，`1420` 端口 `/__demo/sales-agent`）。
+> 在 `0.2` 中，`apps/desktop/src` 及该独立 demo 路由已随旧前端一并退役；当前唯一正式 Ecom Agent 页面位于 `apps/desktop-v2/src/pages/plugins/sales-agent/index.tsx`，完整架构与测试入口见 [44 · Ecom Agent 架构与执行](44-sales-agent-architecture.md)。
 
-按照本轮“先做 demo 页，操作后矫正”的要求，先提供独立开发页面：
+## 0.1 历史原型范围
+
+按照当时“先做 demo 页，操作后矫正”的要求，曾提供独立开发页面：
 
 `http://127.0.0.1:1420/__demo/sales-agent`
 
@@ -98,15 +102,13 @@ Message 与 Account Check 只保留固定高度的执行窗口列表，不显示
 正式 Agent 仍需通过公开契约获取稳定商品 UUID 和完整图片，并在运行时固定执行快照。
 本轮完成的是可操作的关系分配演示，不是实际发布或浏览器调度接入。
 
-## 开发与验证
+## 历史开发记录与 0.2 测试入口
 
-不调用会触发依赖构建的根 `dev/test/typecheck/check`。
-可从 `apps/desktop` 直接使用固定 Node 24 工具链启动已有 Vite：
+上文对应的 `0.1` 原型目录（`apps/desktop/src/features/sales-agent-demo/` 与 `1420` 端口 Vite 入口）已随 `apps/desktop/src` 退役删除，不再属于当前代码树。
+在 `0.2` 中，正式 Ecom Agent 前端页面与状态/分配测试统一位于 `apps/desktop-v2/src/pages/plugins/sales-agent/`，可通过固定 Node 24 工具链直接执行：
 
 ```sh
-rtk proxy /Users/ameno/.nvm/versions/node/v24.18.0/bin/node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 1420
+rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run --config apps/desktop-v2/src/pages/plugins/sales-agent/vitest.config.ts --maxWorkers=4
 ```
 
-状态规则测试位于 `apps/desktop/src/features/sales-agent-demo/demo-state.test.ts`，
-可直接调用 Vitest。浏览器自动化脚本和截图放在 `/tmp`，不作为产品源码提交。
 实际执行结果和本地依赖限制见[质量与验证](09-quality-and-testing.md)。

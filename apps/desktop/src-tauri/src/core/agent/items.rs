@@ -511,6 +511,7 @@ pub(super) fn validate_override(id: &str, value: &Value) -> AgentResult<()> {
     let input = BatchCreateInput {
         operation_id: Uuid::new_v4().to_string(),
         preset: Preset::PostListing,
+        confirm_direct: false,
         instruction: String::new(),
         concurrency: 1,
         assignments: vec![Assignment {

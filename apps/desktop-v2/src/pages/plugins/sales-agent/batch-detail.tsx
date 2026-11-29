@@ -1,24 +1,28 @@
 import { useState } from 'react'
-import type { AgentJobView } from '@nexus/plugin-sdk/agent'
+import type { AgentBatchView, AgentJobView } from '@nexus/plugin-sdk/agent'
+import { Badge as KitBadge, Button as KitButton, useLatched, usePresence } from '@proxyshard/shardx-ui-kit'
 import {
   Alert,
   AlertDescription,
   Badge,
   Button,
   Skeleton,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
 } from './controls'
 
 import { navigateDetail } from '../../../raccoon/plugins/detail-navigation'
-import { PeekIcon } from '../../../shared/icons'
-import { getAgentBatch, listAgentItems } from './api'
+import { PeekIcon, RefreshIcon } from '../../../shared/icons'
+import { useT } from '../../../shared/i18n'
+import {
+  PeekBody,
+  PeekHeader,
+  PeekPanel,
+  PeekSection,
+  PropertySheet,
+} from '../../../shared/ui/peek'
+import { PluginPropertyRow, usePeekDismiss } from '../PluginControls'
+import { listAgentItems } from './api'
+import { fetchFullAgentBatch } from './fetch-all'
 import { AgentEvents } from './agent-events'
-import { AgentPagination } from './agent-pagination'
 import { ArtifactCover } from './artifact-cover'
 import { JobItems } from './job-items'
 import { recoveryHint, stageLabel } from './presentation'
@@ -34,24 +38,111 @@ import {
 import { useAgentQuery } from './use-query'
 import { UsagePanel } from './usage-panel'
 
+export function BatchPeek({
+  id,
+  summary,
+  cache,
+  onChanged,
+  onClose,
+}: {
+  id: string | null
+  summary: AgentBatchView | null
+  cache: Map<string, EventStream>
+  onChanged: () => void
+  onClose: () => void
+}) {
+  const t = useT()
+  const [refreshTick, setRefreshTick] = useState(0)
+  usePeekDismiss(id !== null, onClose)
+
+  const presence = usePresence(id, { maxExitMs: 250 })
+  const latchedId = useLatched(id)
+  const latchedSummary = useLatched(summary)
+  if (!presence.mounted || !latchedId) return null
+
+  const titleText = latchedSummary
+    ? PRESET_LABELS[latchedSummary.preset]
+    : '批次详情'
+
+  return (
+    <PeekPanel kind="plugin" label={`${titleText} 详情`} presence={presence}>
+      <PeekHeader
+        subject={latchedId}
+        title={
+          <h2 className="m-0 min-w-0 truncate text-panel-title text-text-strong-950">
+            {titleText}
+          </h2>
+        }
+        status={
+          latchedSummary ? (
+            <KitBadge
+              size="small"
+              color={
+                latchedSummary.attention || latchedSummary.state === 'needs_attention'
+                  ? 'error'
+                  : latchedSummary.state === 'completed'
+                    ? 'success'
+                    : 'gray'
+              }
+            >
+              {batchLabel(latchedSummary)}
+            </KitBadge>
+          ) : undefined
+        }
+        extra={
+          <KitButton
+            size="3xsmall"
+            mode="stroke"
+            variant="neutral"
+            leftIcon={<RefreshIcon className="size-3.5" />}
+            onClick={() => {
+              setRefreshTick((value) => value + 1)
+              onChanged()
+            }}
+          >
+            刷新
+          </KitButton>
+        }
+        menuLabel={t('pageHeader.more')}
+        closeLabel={t('peek.close')}
+        closeShortcut="Esc"
+        onClose={onClose}
+      />
+      <PeekBody>
+        <BatchDetail
+          key={latchedId}
+          id={latchedId}
+          cache={cache}
+          externalRevision={refreshTick}
+          embeddedInPeek
+          onChanged={onChanged}
+          onClose={onClose}
+        />
+      </PeekBody>
+    </PeekPanel>
+  )
+}
+
 export function BatchDetail({
   id,
   cache,
+  externalRevision = 0,
+  embeddedInPeek = false,
   onChanged,
   onClose,
 }: {
   id: string
   cache: Map<string, EventStream>
+  externalRevision?: number
+  embeddedInPeek?: boolean
   onChanged: () => void
   onClose: () => void
 }) {
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
   const [attempt, setAttempt] = useState(0)
   const [selectedJob, setSelectedJob] = useState<AgentJobView | null>(null)
   const detail = useAgentQuery(
-    JSON.stringify([id, page, pageSize, attempt]),
-    () => getAgentBatch(id, page, pageSize),
+    JSON.stringify([id, attempt, externalRevision]),
+    () => fetchFullAgentBatch(id),
     2500,
   )
   const data = detail.data
@@ -61,21 +152,20 @@ export function BatchDetail({
     onChanged()
   }
   return (
-    <section
-      className="flex min-w-0 flex-col gap-3 border-t border-stroke-soft-200 pt-3"
-      aria-label="批次详情"
-    >
-      <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
-        <strong>批次详情</strong>
-        <code>{id}</code>
-        <Button size="sm" variant="outline" disabled={detail.loading} onClick={changed}>
-          刷新详情
-        </Button>
-        <Button size="sm" variant="ghost" onClick={onClose}>
-          关闭详情
-        </Button>
-      </div>
-      {detail.loading ? <Skeleton className="h-24 w-full" /> : null}
+    <div className="flex min-w-0 flex-col gap-4" aria-label="批次详情">
+      {!embeddedInPeek && (
+        <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+          <strong>批次详情</strong>
+          <code className="mono">{id}</code>
+          <Button size="sm" variant="outline" disabled={detail.loading} onClick={changed}>
+            刷新详情
+          </Button>
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            关闭详情
+          </Button>
+        </div>
+      )}
+      {detail.loading ? <Skeleton className="h-[96px] w-full" /> : null}
       {detail.error ? (
         <Alert variant="destructive">
           <AlertDescription>{detail.error}</AlertDescription>
@@ -83,50 +173,71 @@ export function BatchDetail({
       ) : null}
       {data ? (
         <>
-          <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
-            <Badge variant={data.batch.attention ? 'destructive' : 'outline'}>
-              {batchLabel(data.batch, data.jobs)}
-            </Badge>
-            <span>{PRESET_LABELS[data.batch.preset]}</span>
-            <span>
-              完成 {data.batch.completed} / {data.batch.total} 个Profile · 待处理{' '}
-              {data.batch.attention} · 并发 {data.batch.concurrency}
-            </span>
-          </div>
-          <p className="text-help text-text-sub-600">
-            核对结果：只检查已有提交。同步记录：补写已确认结果。继续执行：仅恢复可安全执行的暂停Profile。接管须等待隔离确认。
-          </p>
-          <RunControls
-            batch={data.batch}
-            jobs={data.jobs}
-            stale={!!detail.error}
-            onChanged={changed}
-          />
-          <div className="min-w-0 overflow-x-auto">
-            <Table aria-label="批次Profile作业">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Profile / 账号</TableHead>
-                  <TableHead>状态与隔离</TableHead>
-                  <TableHead>商品进度 / 当前阶段</TableHead>
-                  <TableHead>原因与恢复</TableHead>
-                  <TableHead>操作</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {data.jobs.map((job) => (
-                  <TableRow key={job.id}>
-                    <TableCell>
-                      <Button
-                        variant="link"
-                        size="sm"
-                        onClick={() =>
-                          navigateDetail({ kind: 'window', id: job.windowId })
-                        }
-                      >
-                        {job.windowName}
-                      </Button>
-                      <p>
+          <PeekSection id="batch-overview" title="批次概览">
+            <PropertySheet>
+              <div className="flex flex-col gap-[2px]">
+                <PluginPropertyRow
+                  id="batch-id"
+                  label="批次 ID"
+                  value={data.batch.id}
+                  mono
+                  selectable
+                />
+                <PluginPropertyRow
+                  id="preset"
+                  label="任务预设"
+                  value={PRESET_LABELS[data.batch.preset]}
+                />
+                <PluginPropertyRow
+                  id="progress"
+                  label="执行进度"
+                  value={`完成 ${data.batch.completed} / ${data.batch.total}，待处理 ${data.batch.attention}，并发 ${data.batch.concurrency}`}
+                />
+                {data.batch.instruction ? (
+                  <PluginPropertyRow
+                    id="instruction"
+                    label="批次指令"
+                    value={data.batch.instruction}
+                    wrap
+                    selectable
+                  />
+                ) : null}
+              </div>
+            </PropertySheet>
+            <p className="m-0 text-help text-text-sub-600">
+              核对结果：只检查已有提交。同步记录：补写已确认结果。继续执行：仅恢复可安全执行的暂停Profile。接管须等待隔离确认。
+            </p>
+            <RunControls
+              batch={data.batch}
+              jobs={data.jobs}
+              stale={!!detail.error}
+              onChanged={changed}
+            />
+          </PeekSection>
+
+          <PeekSection
+            id="batch-jobs"
+            title={`执行 Profile 作业 (${data.jobs.length})`}
+          >
+            <div className="flex flex-col gap-2" aria-label="批次Profile作业">
+              {data.jobs.map((job) => {
+                const isJobOpen = selected?.id === job.id
+                return (
+                  <div
+                    key={job.id}
+                    className="flex min-w-0 flex-col gap-2 rounded-control bg-bg-weak-50 p-3 text-help"
+                  >
+                    <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                      <div className="flex min-w-0 flex-col gap-0.5">
+                        <Button
+                          variant="link"
+                          size="sm"
+                          onClick={() =>
+                            navigateDetail({ kind: 'window', id: job.windowId })
+                          }
+                        >
+                          {job.windowName}
+                        </Button>
                         <Button
                           variant="link"
                           size="sm"
@@ -136,115 +247,108 @@ export function BatchDetail({
                         >
                           {job.account}
                         </Button>
-                      </p>
-                    </TableCell>
-                    <TableCell>
+                      </div>
                       <Badge variant={needsAttention(job) ? 'destructive' : 'outline'}>
                         {JOB_LABELS[job.state]}
                       </Badge>
-                      {job.takeover !== 'none' ? (
-                        <p className="text-help text-text-sub-600" role="status">
-                          {job.takeover === 'ready'
-                            ? '已隔离，可人工操作'
-                            : job.takeover === 'stopping'
-                              ? '正在隔离，请勿人工操作'
-                              : '隔离未确认，请先核对Profile'}
-                        </p>
-                      ) : null}
-                    </TableCell>
-                    <TableCell>
-                      <div className="inline-flex min-w-0 items-center gap-2">
-                        {job.progress?.currentProductId ? (
-                          <CurrentCover
-                            jobId={job.id}
-                            productId={job.progress.currentProductId}
-                          />
-                        ) : null}
-                        <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere [&>span]:text-help [&>span]:text-text-sub-600">
-                          <strong>{stageLabel(job.phase)}</strong>
-                          <span>
-                            {job.progress
-                              ? `已发布 ${job.progress.published} · 已跳过 ${job.progress.skipped} / ${job.productCount} 件`
-                              : `共 ${job.productCount} 件商品`}
-                          </span>
-                          {job.retry ? (
-                            <span>
-                              读取重试 {job.retry.attempt} / {job.retry.maxAttempts} ·{' '}
-                              <RetryCountdown at={job.retry.nextAttemptAt} />
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <p className="max-w-[440px] whitespace-pre-wrap text-help wrap-anywhere">
-                        {job.message || '—'}
+                    </div>
+                    {job.takeover !== 'none' ? (
+                      <p className="m-0 text-help text-text-sub-600" role="status">
+                        {job.takeover === 'ready'
+                          ? '已隔离，可人工操作'
+                          : job.takeover === 'stopping'
+                            ? '正在隔离，请勿人工操作'
+                            : '隔离未确认，请先核对Profile'}
                       </p>
-                      <p className="text-help text-text-sub-600">
-                        {recoveryHint(job.state)}
-                      </p>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex min-w-0 items-start gap-1">
-                        <Button
-                          size="icon"
-                          aria-label="商品与审查"
-                          variant="outline"
-                          disabled={!!detail.error}
-                          onClick={() => setSelectedJob(job)}
-                        >
-                          <PeekIcon className="size-3.5" />
-                        </Button>
-                        <RunControls
-                          job={job}
-                          stale={!!detail.error}
-                          onChanged={changed}
+                    ) : null}
+                    <div className="flex min-w-0 items-center gap-2">
+                      {job.progress?.currentProductId ? (
+                        <CurrentCover
+                          jobId={job.id}
+                          productId={job.progress.currentProductId}
                         />
+                      ) : null}
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
+                        <strong>{stageLabel(job.phase)}</strong>
+                        <span className="text-help text-text-sub-600">
+                          {job.progress
+                            ? `已发布 ${job.progress.published} — 已跳过 ${job.progress.skipped} / ${job.productCount} 件`
+                            : `共 ${job.productCount} 件商品`}
+                        </span>
+                        {job.retry ? (
+                          <span className="text-help text-text-sub-600">
+                            读取重试 {job.retry.attempt} / {job.retry.maxAttempts} —{' '}
+                            <RetryCountdown at={job.retry.nextAttemptAt} />
+                          </span>
+                        ) : null}
                       </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-          <AgentPagination
-            label="作业"
-            total={data.total}
-            page={data.page}
-            pageSize={pageSize}
-            busy={detail.loading}
-            onPage={setPage}
-            onPageSize={(size) => {
-              setPageSize(size)
-              setPage(1)
-            }}
-          />
+                    </div>
+                    {job.message ? (
+                      <p className="m-0 whitespace-pre-wrap text-text-strong-950 wrap-anywhere">
+                        {job.message}
+                      </p>
+                    ) : null}
+                    <p className="m-0 text-help text-text-sub-600">
+                      {recoveryHint(job.state)}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <Button
+                        size="icon"
+                        aria-label="商品与审查"
+                        variant={isJobOpen ? 'secondary' : 'outline'}
+                        disabled={!!detail.error}
+                        onClick={() =>
+                          setSelectedJob((current) =>
+                            current?.id === job.id ? null : job,
+                          )
+                        }
+                      >
+                        <PeekIcon className="size-3.5" />
+                      </Button>
+                      <RunControls
+                        job={job}
+                        stale={!!detail.error}
+                        onChanged={changed}
+                      />
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </PeekSection>
+
           {selected ? (
-            <JobItems
-              key={selected.id}
-              jobId={selected.id}
-              windowName={selected.windowName}
-              jobState={selected.state}
-              revision={attempt}
-              onChanged={changed}
-            />
+            <PeekSection id="selected-job-items" title="当前作业商品明细">
+              <JobItems
+                key={selected.id}
+                jobId={selected.id}
+                windowName={selected.windowName}
+                jobState={selected.state}
+                revision={attempt}
+                onChanged={changed}
+              />
+            </PeekSection>
           ) : null}
         </>
       ) : null}
-      <UsagePanel id={id} revision={attempt} />
-      <AgentEvents id={id} cache={cache} revision={attempt} />
-    </section>
+      <PeekSection id="batch-usage" title="用量与请求明细">
+        <UsagePanel id={id} revision={attempt} />
+      </PeekSection>
+      <PeekSection id="batch-events" title="实时事件流">
+        <AgentEvents id={id} cache={cache} revision={attempt} />
+      </PeekSection>
+    </div>
   )
 }
 
 function CurrentCover({ jobId, productId }: { jobId: string; productId: string }) {
   const item = useAgentQuery(JSON.stringify([jobId, productId]), async () => {
     const first = await listAgentItems(jobId, 1, 50)
-    const found = first.items.find((item) => item.productId === productId)
+    const found = first.items.find((entry) => entry.productId === productId)
     if (found || first.total <= 50) return found ?? null
     return (
       (await listAgentItems(jobId, 2, 50)).items.find(
-        (item) => item.productId === productId,
+        (entry) => entry.productId === productId,
       ) ?? null
     )
   })

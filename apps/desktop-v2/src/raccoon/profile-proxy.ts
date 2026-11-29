@@ -1,7 +1,10 @@
 import type { BrowserWindow, CreateBrowserWindowInput } from '@nexus/contracts/browser'
 import { PROXY_PLUGIN_ID } from './plugins/proxy-pool/model.ts'
 
-const poolPrefix = '\u0000proxy-pool:'
+const poolPrefix = 'plugin:studio.proxy-pool:'
+const legacyPoolPrefix = '\u0000proxy-pool:'
+
+export const poolDefaultChoice = 'plugin:studio.proxy-pool:default'
 
 export type ProfileProxyBinding = Pick<
   CreateBrowserWindowInput,
@@ -16,21 +19,29 @@ export function poolProxyChoice(endpoint: string | number) {
 }
 
 export function poolProxyEndpoint(choice: string | null | undefined): number | null {
-  if (!choice?.startsWith(poolPrefix)) return null
-  const endpoint = choice.slice(poolPrefix.length)
+  if (!choice || choice === poolDefaultChoice) return null
+  const endpoint = choice.startsWith(poolPrefix)
+    ? choice.slice(poolPrefix.length)
+    : choice.startsWith(legacyPoolPrefix)
+      ? choice.slice(legacyPoolPrefix.length)
+      : null
+  if (endpoint === null) return null
   poolProxyChoice(endpoint)
   return Number(endpoint)
 }
 
+export function isPoolProxyChoice(choice: string | null | undefined): boolean {
+  return choice === poolDefaultChoice || poolProxyEndpoint(choice) !== null
+}
+
 export function profileProxyChoice(profile: BrowserWindow): string | null {
-  if (profile.proxyMode === 'direct') return null
-  if (
-    profile.proxyMode === 'plugin' &&
-    profile.proxyPlugin === PROXY_PLUGIN_ID &&
-    profile.proxyEndpoint !== null
-  )
-    return poolProxyChoice(profile.proxyEndpoint)
-  return profile.proxyId ?? profile.id
+  if (profile.proxyMode === 'direct' || profile.proxyMode === 'provider') return null
+  if (profile.proxyMode === 'plugin' && profile.proxyPlugin === PROXY_PLUGIN_ID) {
+    return profile.proxyEndpoint !== null
+      ? poolProxyChoice(profile.proxyEndpoint)
+      : poolDefaultChoice
+  }
+  return profile.proxyId ?? null
 }
 
 export function profileProxyBinding(
@@ -44,6 +55,15 @@ export function profileProxyBinding(
       proxy: previous.proxy,
       proxyPlugin: previous.proxyPlugin,
       proxyEndpoint: previous.proxyEndpoint,
+    }
+  }
+  if (choice === poolDefaultChoice) {
+    return {
+      proxyMode: 'plugin',
+      proxyId: null,
+      proxy: null,
+      proxyPlugin: PROXY_PLUGIN_ID,
+      proxyEndpoint: null,
     }
   }
   const endpoint = poolProxyEndpoint(choice)

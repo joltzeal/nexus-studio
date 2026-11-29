@@ -3,6 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen, type EventCallback } from '@tauri-apps/api/event'
 import { startAgentDeepLinks } from '../../../raccoon/plugins/agent-deep-links'
 import { navigateDetail } from '../../../raccoon/plugins/detail-navigation'
+import { loadLang, useLang } from '../../../shared/i18n'
 import { toast } from '../../../shared/model/toast'
 import { deferred, flushPromises } from './test-support'
 import { ids } from './test-data'
@@ -16,7 +17,9 @@ vi.mock('../../../raccoon/plugins/detail-navigation', async (original) => ({
 vi.mock('../../../shared/model/toast', () => ({ toast: { err: vi.fn() } }))
 
 let stop: (() => void) | undefined
-beforeEach(() => {
+beforeEach(async () => {
+  await loadLang('zh')
+  useLang.getState().setLang('zh')
   vi.resetAllMocks()
   vi.mocked(isTauri).mockReturnValue(true)
 })

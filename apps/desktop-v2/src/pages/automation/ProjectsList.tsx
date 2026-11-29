@@ -63,7 +63,7 @@ function RunStatus({ running, last, now }: { running: number | undefined; last: 
   return (
     <Tooltip content={formatExactRun(last.at, lang)}>
       <span data-run-status data-outcome={last.outcome} className={cn("block truncate text-secondary", last.outcome === "failed" ? "text-error-text" : "text-text-sub-600")}>
-        {last.outcome === "persistence_error" ? `运行保存失败，待核对 · ${when}` : last.outcome === "reconciling" ? `结果待核对 · ${when}` : last.outcome === "interrupted" ? `运行已中断 · ${when}` : last.outcome === "failed" ? t("automation.runFailed", { when }) : last.outcome === "stopped" ? t("automation.runStopped", { when }) : t("automation.runFinished", { when })}
+        {last.outcome === "persistence_error" ? `运行保存失败，待核对 / ${when}` : last.outcome === "reconciling" ? `结果待核对 / ${when}` : last.outcome === "interrupted" ? `运行已中断 / ${when}` : last.outcome === "failed" ? t("automation.runFailed", { when }) : last.outcome === "stopped" ? t("automation.runStopped", { when }) : t("automation.runFinished", { when })}
       </span>
     </Tooltip>
   );

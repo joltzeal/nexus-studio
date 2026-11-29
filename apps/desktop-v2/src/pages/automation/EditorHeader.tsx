@@ -151,7 +151,7 @@ export function EditorHeader({
             {browserOpen ? t("projectEditor.hideBrowser") : t("projectEditor.showBrowser")}
           </Button>
           {recovery && <span role="status" className="text-secondary text-warning-text">{recovery}</span>}
-          {recovery && onReconcile && <Button variant="neutral" mode="stroke" size="xsmall" isLoading={reconciling} disabled={reconciling} onClick={onReconcile}>核对运行</Button>}
+          {recovery && onReconcile && <Button variant="neutral" mode="stroke" size="xsmall" isLoading={reconciling} disabled={reconciling} onClick={onReconcile}>{t("raccoon.automation.reconcileRun")}</Button>}
           {going && (
             browserOpen ? (
               <RunCounts running={running} failed={failed} />
@@ -190,7 +190,7 @@ export function EditorHeader({
             align="end"
             aria-label={t("projectEditor.more")}
             items={[
-              ...(onReconcile ? [{ label: "核对运行", onSelect: onReconcile, disabled: reconciling }] : []),
+              ...(onReconcile ? [{ label: t("raccoon.automation.reconcileRun"), onSelect: onReconcile, disabled: reconciling }] : []),
               { label: t("projectEditor.tidyUp"), onSelect: onTidy },
               { label: t("projectEditor.fleet"), onSelect: onFleet },
               { label: t("projectEditor.export"), onSelect: onExport },

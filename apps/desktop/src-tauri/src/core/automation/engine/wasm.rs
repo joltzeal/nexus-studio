@@ -110,6 +110,13 @@ pub struct FrozenModules {
 /// Freeze binaries AND digest-bound grants, including modules reached through
 /// dynamic calls. The snapshot is retained for interrupted-run reconciliation.
 pub fn freeze(run_key: &str) -> Result<FrozenModules> {
+    freeze_with_grants(run_key, None)
+}
+
+pub fn freeze_with_grants(
+    run_key: &str,
+    explicit_grants: Option<&std::collections::BTreeMap<String, Value>>,
+) -> Result<FrozenModules> {
     use sha2::{Digest, Sha256};
     let _guard = MODULE_MUTATION
         .lock()
@@ -132,8 +139,10 @@ pub fn freeze(run_key: &str) -> Result<FrozenModules> {
             let entry = entry?;
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
+            let copy_source_grants = explicit_grants.is_none();
             if !entry.file_type()?.is_file()
-                || !(name.ends_with(".wasm") || name.ends_with(".grant.json"))
+                || !(name.ends_with(".wasm")
+                    || (copy_source_grants && name.ends_with(".grant.json")))
             {
                 continue;
             }
@@ -141,6 +150,16 @@ pub fn freeze(run_key: &str) -> Result<FrozenModules> {
             let digest = format!("{:x}", Sha256::digest(&bytes));
             fs::write(staging.join(&name), bytes)?;
             identities.insert(name, Value::String(digest));
+        }
+        if let Some(grants) = explicit_grants {
+            for (module_id, grant) in grants {
+                validate_module_id(module_id)?;
+                let name = format!("{module_id}.grant.json");
+                let bytes = serde_json::to_vec(grant)?;
+                let digest = format!("{:x}", Sha256::digest(&bytes));
+                fs::write(staging.join(&name), bytes)?;
+                identities.insert(name, Value::String(digest));
+            }
         }
         let identities = Value::Object(identities);
         fs::write(
@@ -162,6 +181,32 @@ pub fn freeze(run_key: &str) -> Result<FrozenModules> {
             Err(error)
         }
     }
+}
+
+pub fn remove_snapshot(root: &Path) {
+    let Ok(_guard) = MODULE_MUTATION.lock() else {
+        return;
+    };
+    let Ok(source) = installed_dir() else {
+        return;
+    };
+    let snapshots_dir = source.join("snapshots");
+    if root.parent() == Some(snapshots_dir.as_path())
+        && let Ok(meta) = fs::symlink_metadata(root)
+        && meta.is_dir()
+        && !meta.file_type().is_symlink()
+    {
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+pub fn remove_snapshot_for_key(run_key: &str) {
+    use sha2::{Digest, Sha256};
+    let Ok(source) = installed_dir() else {
+        return;
+    };
+    let identity = format!("{:x}", Sha256::digest(run_key.as_bytes()));
+    remove_snapshot(&source.join("snapshots").join(identity));
 }
 
 fn validate_module_id(id: &str) -> Result<()> {

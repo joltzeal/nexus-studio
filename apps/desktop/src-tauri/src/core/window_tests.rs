@@ -47,8 +47,13 @@ fn record(root: &std::path::Path) -> WindowRecord {
     let id = uuid::Uuid::new_v4().to_string();
     WindowRecord {
         schema_version: 2,
+        protected: false,
+        temporary: false,
         id: id.clone(),
         name: "Store".into(),
+        color: None,
+        pinned: false,
+        tag_ids: None,
         binding: BrowserBinding {
             provider_id: BrowserProviderId::CloakBrowser,
             connection_id: BUILTIN_CONNECTION_ID.into(),
@@ -71,6 +76,19 @@ fn record(root: &std::path::Path) -> WindowRecord {
         last_opened_at: None,
         sort_order: 1,
     }
+}
+
+#[test]
+fn temporary_profiles_cannot_be_password_protected() {
+    let root = tempfile::tempdir().unwrap();
+    let store = WindowStore::new(root.path().join("profiles"));
+    let mut temporary = record(root.path());
+    temporary.temporary = true;
+    temporary.protected = true;
+    assert_eq!(
+        store.insert(&temporary, None).unwrap_err(),
+        StoreError::CorruptWindow
+    );
 }
 
 fn external_record(root: &std::path::Path) -> WindowRecord {
@@ -113,7 +131,7 @@ fn fresh_workspace_uses_new_schema_without_touching_previous_data() {
     let root = tempfile::tempdir().unwrap();
     let previous = root.path().join("nexus.sqlite");
     std::fs::write(&previous, b"previous database").unwrap();
-    let workspace = super::workspace_paths::workspace_root(root.path());
+    let workspace = super::workspace_paths::workspace_root(root.path()).unwrap();
     let database = super::workspace_paths::database_path(&workspace);
 
     let connection = open_database(&database).unwrap();
@@ -1578,4 +1596,63 @@ fn scheduler_locks_vendor_environment_per_connection_and_rejects_late_callbacks(
         Err(SchedulerError::StaleAttempt)
     );
     scheduler.confirm_running(&next).unwrap();
+}
+
+#[test]
+fn first_class_metadata_validates_and_sealed_stub_drops_shardbrowser_json() {
+    let mut rec = record(std::path::Path::new("/tmp"));
+    rec.color = Some("#abc".into());
+    rec.pinned = true;
+    rec.tag_ids = Some(vec!["tag-a".into(), "tag-b".into()]);
+    assert!(super::window_store::validate_draft(&rec).is_ok());
+
+    let mut bad_color = rec.clone();
+    bad_color.color = Some("red".into());
+    assert_eq!(
+        super::window_store::validate_draft(&bad_color),
+        Err(StoreError::InvalidSettings)
+    );
+
+    let mut bad_tags = rec.clone();
+    bad_tags.tag_ids = Some(vec!["".into()]);
+    assert_eq!(
+        super::window_store::validate_draft(&bad_tags),
+        Err(StoreError::InvalidSettings)
+    );
+
+    let mut too_many_tags = rec.clone();
+    too_many_tags.tag_ids = Some((0..65).map(|i| format!("t-{i}")).collect());
+    assert_eq!(
+        super::window_store::validate_draft(&too_many_tags),
+        Err(StoreError::InvalidSettings)
+    );
+
+    let mut shard = rec;
+    shard.binding = BrowserBinding {
+        provider_id: BrowserProviderId::ShardBrowser,
+        connection_id: SHARDBROWSER_CONNECTION_ID.into(),
+        profile_id: shard.id.clone(),
+    };
+    shard.kernel_version = Some("141.0.7390.55".into());
+    shard.color = None;
+    shard.pinned = false;
+    shard.tag_ids = None;
+    shard.settings.shardbrowser = Some(json!({
+        "navigator": { "platform": "MacIntel" },
+        "_meta": {
+            "color": "#AABBCC",
+            "pinned": true,
+            "raccoon_tag_ids": ["legacy-tag"]
+        }
+    }));
+    assert_eq!(shard.effective_color().as_deref(), Some("#aabbcc"));
+    assert!(shard.effective_pinned());
+    assert_eq!(shard.legacy_tag_ids(), Some(vec!["legacy-tag".to_string()]));
+
+    let stub = super::profile_vault::stub_of(&shard);
+    assert!(stub.protected);
+    assert_eq!(stub.color.as_deref(), Some("#aabbcc"));
+    assert!(stub.pinned);
+    assert_eq!(stub.tag_ids, Some(vec!["legacy-tag".to_string()]));
+    assert!(stub.settings.shardbrowser.is_none());
 }

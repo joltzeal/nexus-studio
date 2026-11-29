@@ -103,7 +103,7 @@ describe('window browser options', () => {
     ).not.toBe(true)
   })
 
-  it('maps saved settings into the persistent browser launch', () => {
+  it('maps saved settings without detectable CDP viewport emulation or duplicate flags', () => {
     expect(
       browserOptionsForWindow(
         '/data/profile',
@@ -132,17 +132,39 @@ describe('window browser options', () => {
       geoip: true,
       timezone: 'America/New_York',
       locale: 'en-US',
-      viewport: { width: 1440, height: 900 },
-      args: [
-        '--fingerprint=42',
-        '--fingerprint-timezone=America/New_York',
-        '--fingerprint-locale=en-US',
-      ],
+      args: ['--fingerprint=42', '--window-size=1440,900'],
     })
   })
 
-  it('forwards only explicit CloakBrowser fingerprint overrides', () => {
+  it('supports comma-separated multi-locale lists without passing comma lists to --lang', () => {
     const options = browserOptionsForWindow(
+      '/data/profile',
+      runtimeWindow({
+        settings: {
+          platform: '',
+          note: '',
+          geoip: false,
+          timezone: '',
+          locale: 'en-US, el-GR, en',
+          viewport: 'default',
+          fingerprintSeed: 42069,
+          aliasEngine: null,
+          operatingSystem: 'host',
+          cpuCores: null,
+          startUrl: '',
+        },
+      }),
+    )
+    expect(options.locale).toBeUndefined()
+    expect(options.args).toEqual([
+      '--fingerprint=42069',
+      '--lang=en-US',
+      '--fingerprint-locale=en-US,el-GR,en',
+    ])
+  })
+
+  it('forwards valid CloakBrowser overrides and gates platform/proxy-specific flags', () => {
+    const linuxOptions = browserOptionsForWindow(
       '/data/profile',
       runtimeWindow({
         proxy: 'socks5://proxy.local:1080',
@@ -160,7 +182,7 @@ describe('window browser options', () => {
           cpuCores: null,
           startUrl: '',
           cloakbrowser: {
-            platform: 'macos',
+            platform: 'windows',
             gpuVendor: 'nvidia',
             hardwareConcurrency: 12,
             deviceMemory: 16,
@@ -181,10 +203,12 @@ describe('window browser options', () => {
           },
         },
       }),
+      false,
+      'linux',
     )
-    expect(options.args).toEqual([
+    expect(linuxOptions.args).toEqual([
       '--fingerprint=42069',
-      '--fingerprint-platform=macos',
+      '--fingerprint-platform=windows',
       '--fingerprint-gpu-vendor=NVIDIA',
       '--fingerprint-hardware-concurrency=12',
       '--fingerprint-device-memory=16',
@@ -203,9 +227,83 @@ describe('window browser options', () => {
       '--fingerprint-transparent-proxy-dns=local',
       '--fingerprint-portable-cookies',
     ])
+
+    // On macOS or direct connection, unsupported/inapplicable flags are omitted.
+    const macDirectOptions = browserOptionsForWindow(
+      '/data/profile',
+      runtimeWindow({
+        proxy: null,
+        proxy_mode: 'direct',
+        settings: {
+          platform: '',
+          note: '',
+          geoip: false,
+          timezone: '',
+          locale: '',
+          viewport: 'default',
+          fingerprintSeed: 42069,
+          aliasEngine: null,
+          operatingSystem: 'host',
+          cpuCores: null,
+          startUrl: '',
+          cloakbrowser: {
+            platform: 'macos',
+            screenWidth: 2560,
+            webrtcIp: 'auto',
+            sapiVoices: false,
+            transparentProxy: true,
+            transparentProxyDns: 'local',
+          },
+        },
+      }),
+      false,
+      'darwin',
+    )
+    expect(macDirectOptions.args).toEqual([
+      '--fingerprint=42069',
+      '--fingerprint-platform=macos',
+    ])
   })
 
-  it('uses fingerprint off for a native identity and still sends explicit timezone', () => {
+  it('uses clean passthrough (--fingerprint=off, stealthArgs:false) for nativeFingerprint without leaking spoofed overrides', () => {
+    const options = browserOptionsForWindow(
+      '/data/profile',
+      runtimeWindow({
+        proxy: 'http://proxy.local:8080',
+        proxy_mode: 'manual',
+        settings: {
+          platform: '',
+          note: '',
+          geoip: true,
+          timezone: 'Asia/Tokyo',
+          locale: 'ja-JP',
+          viewport: '1920x1080',
+          fingerprintSeed: 42069,
+          aliasEngine: null,
+          operatingSystem: 'host',
+          cpuCores: null,
+          startUrl: '',
+          cloakbrowser: {
+            nativeFingerprint: true,
+            platform: 'windows',
+            gpuVendor: 'nvidia',
+            hardwareConcurrency: 16,
+          },
+        },
+      }),
+    )
+    expect(options).toEqual({
+      userDataDir: '/data/profile',
+      headless: false,
+      stealthArgs: false,
+      proxy: 'http://proxy.local:8080',
+      timezone: 'Asia/Tokyo',
+      locale: 'ja-JP',
+      args: ['--no-sandbox', '--fingerprint=off'],
+    })
+  })
+
+  it('appends safe operator extraLaunchArgs while rejecting managed switches', () => {
     const options = browserOptionsForWindow(
       '/data/profile',
       runtimeWindow({
@@ -213,22 +311,44 @@ describe('window browser options', () => {
           platform: '',
           note: '',
           geoip: false,
-          timezone: 'Asia/Tokyo',
-          locale: 'ja-JP',
+          timezone: '',
+          locale: '',
           viewport: 'default',
           fingerprintSeed: 42069,
           aliasEngine: null,
           operatingSystem: 'host',
           cpuCores: null,
           startUrl: '',
-          cloakbrowser: { nativeFingerprint: true },
+          extraLaunchArgs: '--disable-http2\n--enable-blink-features="FakeShadowRoot"',
         },
       }),
     )
     expect(options.args).toEqual([
-      '--fingerprint=off',
-      '--fingerprint-timezone=Asia/Tokyo',
-      '--fingerprint-locale=ja-JP',
+      '--fingerprint=42069',
+      '--disable-http2',
+      '--enable-blink-features=FakeShadowRoot',
     ])
+
+    expect(() =>
+      browserOptionsForWindow(
+        '/data/profile',
+        runtimeWindow({
+          settings: {
+            platform: '',
+            note: '',
+            geoip: false,
+            timezone: '',
+            locale: '',
+            viewport: 'default',
+            fingerprintSeed: 42069,
+            aliasEngine: null,
+            operatingSystem: 'host',
+            cpuCores: null,
+            startUrl: '',
+            extraLaunchArgs: '--fingerprint-platform=windows',
+          },
+        }),
+      ),
+    ).toThrow('PROFILE_RECORD_INVALID')
   })
 })

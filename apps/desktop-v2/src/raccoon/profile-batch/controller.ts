@@ -1,14 +1,22 @@
-import {
-  BrowserWindowSchema,
-  CreateBrowserWindowInputSchema,
-  type BrowserConnection,
-  type BrowserOperation,
-  type BrowserWindow,
-  type CreateBrowserWindowInput,
+import type {
+  BrowserConnection,
+  BrowserOperation,
 } from '@nexus/contracts/browser'
+import {
+  RaccoonCreateWindowInputSchema,
+  RaccoonWindowSchema,
+  type RaccoonCreateWindowInput,
+  type RaccoonWindow,
+} from '../profile-metadata.ts'
 
 export const MAX_BATCH_PROFILES = 100
 const MAX_SEED = 2_147_483_647
+const CLOAK_MIN_SEED = 10_000
+const CLOAK_MAX_SEED = 99_999
+const REJECTED_BEFORE_CREATE = new Set([
+  'invalid_config', 'unsupported', 'auth_required', 'permission_denied',
+  'not_submitted', 'rate_limited', 'profile_busy', 'profile_missing',
+])
 
 export type ProfileBatchTarget = { id: string; name: string }
 export type ProfileBatchStatus =
@@ -26,14 +34,14 @@ export type ProfileBatchItem = {
   name: string
   operationId: string
   profileId: string | null
-  profile: BrowserWindow | null
-  input: CreateBrowserWindowInput | null
+  profile: RaccoonWindow | null
+  input: RaccoonCreateWindowInput | null
   seed: number | null
   status: ProfileBatchStatus
   error: string | null
 }
 export type ProfileBatchTemplate = Omit<
-  CreateBrowserWindowInput,
+  RaccoonCreateWindowInput,
   'operationId' | 'connectionId' | 'name'
 >
 export type ProfileBatchConfig = {
@@ -44,8 +52,9 @@ export type ProfileBatchConfig = {
 }
 export type ProfileBatchPorts = {
   checkConnection(connection: BrowserConnection, operationId?: string): Promise<void>
-  create(input: CreateBrowserWindowInput): Promise<BrowserWindow>
-  reconcile(operationId: string): Promise<BrowserWindow | null>
+  create(input: RaccoonCreateWindowInput): Promise<RaccoonWindow>
+  operationStatus(operationId: string): Promise<BrowserOperation | null>
+  reconcile(operationId: string): Promise<RaccoonWindow | null>
   onBind(targetId: string, profileId: string): Promise<void>
 }
 
@@ -71,6 +80,12 @@ function uniqueName(value: string, used: Set<string>): string {
   }
   used.add(name.toLocaleLowerCase())
   return name
+}
+
+function seedBounds(provider: BrowserConnection['providerId']) {
+  return provider === 'cloakbrowser'
+    ? { min: CLOAK_MIN_SEED, max: CLOAK_MAX_SEED }
+    : { min: 1, max: MAX_SEED }
 }
 
 export function batchConnectionProblem(connection: BrowserConnection): string | null {
@@ -121,9 +136,9 @@ export class ProfileBatchController {
 
   constructor(
     config: ProfileBatchConfig,
-    existing: readonly BrowserWindow[],
+    existing: readonly RaccoonWindow[],
     ports: ProfileBatchPorts,
-    randomSeed = () => (crypto.getRandomValues(new Uint32Array(1))[0] % MAX_SEED) + 1,
+    randomSeed?: () => number,
   ) {
     this.ports = ports
     if (!config.targets.length || config.targets.length > MAX_BATCH_PROFILES)
@@ -144,17 +159,27 @@ export class ProfileBatchController {
     const names = new Set(
       existing.map((profile) => profile.name.trim().toLocaleLowerCase()),
     )
-    const seeds = new Set(existing.map((profile) => profile.settings.fingerprintSeed))
+    const bounds = seedBounds(config.connection.providerId)
+    const seedRange = bounds.max - bounds.min + 1
+    const seeds = new Set(existing.flatMap((profile) => {
+      const seed = profile.settings.fingerprintSeed
+      return seed !== null && seed >= bounds.min && seed <= bounds.max ? [seed] : []
+    }))
     const managed = ['shardbrowser', 'cloakbrowser', 'aliasmode'].includes(
       config.connection.providerId,
     )
+    const generateSeed =
+      randomSeed ??
+      (() => bounds.min + (crypto.getRandomValues(new Uint32Array(1))[0] % seedRange))
     this.rows = config.targets.map((target, index) => {
       let seed: number | null = null
       if (managed && config.connection.capabilities.fingerprintSeed) {
-        seed = randomSeed()
-        if (!Number.isInteger(seed) || seed < 1 || seed > MAX_SEED)
+        if (seeds.size >= seedRange) throw new Error('此 Workspace 的指纹种子已用完')
+        seed = generateSeed()
+        if (!Number.isInteger(seed) || seed < bounds.min || seed > bounds.max)
           throw new Error('指纹种子生成失败')
-        while (seeds.has(seed)) seed = (seed % MAX_SEED) + 1
+        while (seeds.has(seed))
+          seed = seed >= bounds.max ? bounds.min : seed + 1
         seeds.add(seed)
       }
       const base = config.namePrefix.trim()
@@ -212,8 +237,8 @@ export class ProfileBatchController {
     return this.rows.find((row) => row.targetId === targetId)!
   }
 
-  private checkedProfile(value: BrowserWindow): BrowserWindow {
-    const profile = BrowserWindowSchema.parse(value)
+  private checkedProfile(value: RaccoonWindow): RaccoonWindow {
+    const profile = RaccoonWindowSchema.parse(value)
     if (
       profile.connectionId !== this.config.connection.id ||
       profile.providerId !== this.config.connection.providerId
@@ -222,7 +247,7 @@ export class ProfileBatchController {
     return profile
   }
 
-  private kernelMatches(profile: BrowserWindow): boolean {
+  private kernelMatches(profile: RaccoonWindow): boolean {
     return (
       validBatchKernel(
         this.config.connection.providerId,
@@ -231,6 +256,21 @@ export class ProfileBatchController {
       ) &&
       (this.kernelVersion === null || this.kernelVersion === profile.kernelVersion)
     )
+  }
+
+  private async recoverCreate(operationId: string, cause: unknown) {
+    const operation = await this.ports.operationStatus(operationId).catch(() => undefined)
+    const code = cause instanceof Error && 'code' in cause ? String(cause.code) : ''
+    if (code === 'operation_conflict') return null
+    if (operation === null && REJECTED_BEFORE_CREATE.has(code)) throw cause
+    if (operation && (
+      operation.id !== operationId ||
+      operation.connectionId !== this.config.connection.id ||
+      operation.kind !== 'create'
+    )) return null
+    if (operation?.phase === 'failed' || operation?.phase === 'cancelled')
+      throw new Error(operation.message ?? batchError(cause))
+    return this.ports.reconcile(operationId).catch(() => null)
   }
 
   private async execute(
@@ -260,7 +300,7 @@ export class ProfileBatchController {
           item = this.patch(item.targetId, { status: 'creating', error: null }, onChange)
           const input =
             item.input ??
-            CreateBrowserWindowInputSchema.parse({
+            RaccoonCreateWindowInputSchema.parse({
               ...structuredClone(this.config.template),
               operationId: item.operationId,
               connectionId: this.config.connection.id,
@@ -273,15 +313,13 @@ export class ProfileBatchController {
                 : this.config.template.kernelVersion,
             })
           item = this.patch(item.targetId, { input }, onChange)
-          let created: BrowserWindow
+          let created: RaccoonWindow
           try {
             // Retries use exactly the same persisted intent. Native code decides
             // whether it may submit or must reconcile a previous write.
             created = await this.ports.create(structuredClone(input))
           } catch (cause) {
-            const recovered = await this.ports
-              .reconcile(item.operationId)
-              .catch(() => null)
+            const recovered = await this.recoverCreate(item.operationId, cause)
             if (!recovered) {
               this.patch(
                 item.targetId,
@@ -367,7 +405,7 @@ export class ProfileBatchController {
 export async function prepareProfileBatch(
   config: ProfileBatchConfig,
   ports: ProfileBatchPorts,
-  readProfiles: () => Promise<BrowserWindow[]>,
+  readProfiles: () => Promise<RaccoonWindow[]>,
   current: () => boolean,
 ): Promise<ProfileBatchController | null> {
   if (!current()) return null

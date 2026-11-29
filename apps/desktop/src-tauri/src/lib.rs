@@ -1,5 +1,30 @@
 pub mod core;
 
+fn configure_main_window(config: &mut tauri::Config) {
+    if config.identifier != "com.raccoon.desktop" {
+        return;
+    }
+    let v2: tauri::Config = serde_json::from_str(include_str!("../tauri.v2.conf.json"))
+        .expect("Raccoon v2 must embed a valid window configuration");
+    let chrome = v2
+        .app
+        .windows
+        .into_iter()
+        .find(|window| window.label == "main")
+        .expect("Raccoon v2 must define its main window");
+    if let Some(window) = config
+        .app
+        .windows
+        .iter_mut()
+        .find(|window| window.label == "main")
+    {
+        window.title_bar_style = chrome.title_bar_style;
+        window.hidden_title = chrome.hidden_title;
+        window.traffic_light_position = chrome.traffic_light_position;
+        window.drag_drop_enabled = chrome.drag_drop_enabled;
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     use std::sync::{
@@ -11,6 +36,8 @@ pub fn run() {
     const EXIT_BROWSERS_HANDLED: u8 = 2;
     let exit_phase = Arc::new(AtomicU8::new(EXIT_READY));
     use tauri::Manager;
+    let mut context = tauri::generate_context!();
+    configure_main_window(context.config_mut());
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             core::workbench_settings::show_main_window(app);
@@ -32,6 +59,9 @@ pub fn run() {
             core::workbench_settings::initialize(app.handle()).map_err(std::io::Error::other)?;
             core::automation::host::initialize(app).map_err(std::io::Error::other)?;
             core::automation::http::initialize(app).map_err(std::io::Error::other)?;
+            if let Some(windows) = app.try_state::<Arc<core::window_service::WindowService>>() {
+                windows.set_app_handle(app.handle().clone());
+            }
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
                 let ns_window = window.ns_window()?;
@@ -90,6 +120,11 @@ pub fn run() {
             core::workbench_settings::workbench_settings_set,
             core::workbench_settings::workbench_info,
             core::workbench_settings::workbench_storage_reveal,
+            core::data_root::data_root_get,
+            core::data_root::data_root_migrate,
+            core::profile_templates::browser_profile_template_list,
+            core::profile_templates::browser_profile_template_save,
+            core::profile_templates::browser_profile_template_delete,
             core::external_url::external_url_open,
             core::configuration_service::configuration_file_export,
             core::plugin_pdf_export::plugin_pdf_export,
@@ -98,6 +133,11 @@ pub fn run() {
             core::browser::proxy_library::browser_proxy_save,
             core::browser::proxy_library::browser_proxy_delete,
             core::browser::proxy_library::browser_proxy_usage,
+            core::window_service::browser_plugin_proxy_usage,
+            core::browser::proxy_library::browser_proxy_rotation_ids,
+            core::browser::proxy_library::browser_proxy_rotation_get,
+            core::browser::proxy_library::browser_proxy_rotation_set,
+            core::browser::proxy_library::browser_proxy_change_ip,
             core::browser::proxy_library::browser_proxy_full_test,
             core::browser::proxy_library::browser_proxy_last_test,
             core::browser::proxy_library::browser_proxy_history,
@@ -107,6 +147,7 @@ pub fn run() {
             core::clipboard::browser_clipboard_read,
             core::clipboard::browser_clipboard_write,
             core::window_service::browser_window_list,
+            core::window_service::browser_workspace_poll,
             core::workbench_tags::browser_tag_list,
             core::workbench_tags::browser_tag_save,
             core::workbench_tags::browser_tag_delete,
@@ -117,12 +158,27 @@ pub fn run() {
             core::workbench_trash::browser_trash_purge,
             core::workbench_trash::browser_trash_empty,
             core::window_service::browser_window_create,
+            core::profile_copy::browser_window_copy_prepare,
+            core::profile_copy::browser_window_copy,
             core::window_service::browser_window_update,
             core::window_service::browser_window_update_note,
             core::window_service::browser_window_move_group,
             core::window_service::browser_window_delete,
             core::window_service::browser_window_start,
+            core::window_service::launch_cancel,
             core::window_service::browser_window_stop,
+            core::window_service::browser_profile_protect,
+            core::window_service::browser_profile_unlock,
+            core::window_service::browser_profile_seal,
+            core::window_service::browser_profile_unprotect,
+            core::window_service::browser_profile_change_password,
+            core::browser::sync::browser_sync_start,
+            core::browser::sync::browser_sync_status,
+            core::browser::sync::browser_sync_set_paused,
+            core::browser::sync::browser_sync_arrange,
+            core::browser::sync::browser_sync_stop,
+            core::browser::sync::browser_sync_set_excluded,
+            core::browser::sync::browser_sync_close_panel,
             core::window_service::browser_cloakbrowser_cleanup,
             core::window_service::browser_cloakbrowser_sessions,
             core::window_service::browser_connection_list,
@@ -130,9 +186,16 @@ pub fn run() {
             core::window_service::browser_managed_aliasmode_set,
             core::window_service::browser_managed_shardbrowser_set,
             core::shardbrowser_kernels::shardbrowser_kernel_status,
+            core::shardbrowser_kernels::shardbrowser_kernel_check_latest,
             core::shardbrowser_kernels::shardbrowser_kernel_download,
+            core::shardbrowser_kernels::shardbrowser_kernel_ensure,
+            core::shardbrowser_kernels::shardbrowser_kernel_cancel,
             core::shardbrowser_kernels::shardbrowser_kernel_delete,
+            core::shardbrowser_kernels::shardbrowser_kernel_repair,
+            core::shardbrowser_kernels::shardbrowser_fingerprint_status,
+            core::shardbrowser_kernels::shardbrowser_fingerprint_sync,
             core::shardbrowser_fingerprints::shardbrowser_fingerprint_list,
+            core::shardbrowser_fingerprints::shardbrowser_fingerprint_library,
             core::shardbrowser_fingerprints::shardbrowser_fingerprint_import,
             core::shardbrowser_fingerprints::shardbrowser_fingerprint_delete,
             core::shardbrowser_fingerprints::shardbrowser_fingerprint_dir,
@@ -201,10 +264,6 @@ pub fn run() {
             core::license_service::license_remove,
             core::network_proxy::network_proxy_get,
             core::network_proxy::network_proxy_set,
-            core::group_store::group_list,
-            core::group_store::group_create,
-            core::group_store::group_update,
-            core::group_store::group_delete,
             core::group_store::browser_folder_list,
             core::group_store::browser_folder_create,
             core::group_store::browser_folder_update,
@@ -244,12 +303,13 @@ pub fn run() {
             core::agent::commands::sales_agent_attention,
             core::agent::commands::sales_agent_related
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Raccoon could not initialize its desktop runtime")
         .run(move |app, event| {
             use tauri::Manager;
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. })
+                && core::workbench_settings::is_v2_workbench(app)
                 && app
                     .get_webview_window("main")
                     .is_some_and(|window| matches!(window.is_visible(), Ok(false)))
@@ -260,7 +320,7 @@ pub fn run() {
                 && let Some(windows) = app.try_state::<Arc<core::window_service::WindowService>>()
             {
                 if *code == Some(tauri::RESTART_EXIT_CODE) {
-                    windows.builtin.shutdown();
+                    windows.shutdown_all();
                 } else if exit_phase.load(Ordering::Acquire) != EXIT_BROWSERS_HANDLED {
                     api.prevent_exit();
                     if exit_phase
@@ -273,11 +333,11 @@ pub fn run() {
                         .is_ok()
                     {
                         let app = app.clone();
-                        let browser = windows.builtin.clone();
+                        let windows = Arc::clone(&windows);
                         let exit_phase = exit_phase.clone();
                         let code = code.unwrap_or(0);
                         tauri::async_runtime::spawn_blocking(move || {
-                            browser.shutdown();
+                            windows.shutdown_all();
                             exit_phase.store(EXIT_BROWSERS_HANDLED, Ordering::Release);
                             app.exit(code);
                         });
@@ -303,4 +363,68 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod window_chrome_tests {
+    use super::configure_main_window;
+
+    fn stale_v2_config() -> tauri::Config {
+        let mut config: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        config.identifier = "com.raccoon.desktop".into();
+        config
+    }
+
+    #[test]
+    fn stale_v2_cli_config_gets_overlay_chrome() {
+        let mut config = stale_v2_config();
+        assert_eq!(
+            config.app.windows[0].title_bar_style,
+            tauri::TitleBarStyle::Visible
+        );
+
+        configure_main_window(&mut config);
+
+        let main = &config.app.windows[0];
+        assert_eq!(main.title_bar_style, tauri::TitleBarStyle::Overlay);
+        assert!(main.hidden_title);
+        assert!(main.decorations);
+        assert!(!main.drag_drop_enabled);
+        let position = main.traffic_light_position.as_ref().unwrap();
+        assert_eq!((position.x, position.y), (14.0, 21.0));
+    }
+
+    #[test]
+    fn v2_chrome_preserves_window_state_and_other_windows() {
+        let mut config = stale_v2_config();
+        config.app.windows[0].width = 1120.0;
+        config.app.windows[0].height = 760.0;
+        config.app.windows[0].visible = false;
+        let mut helper = config.app.windows[0].clone();
+        helper.label = "automation-helper-test".into();
+        config.app.windows.push(helper.clone());
+        let security = config.app.security.clone();
+
+        configure_main_window(&mut config);
+
+        let main = &config.app.windows[0];
+        assert_eq!((main.width, main.height), (1120.0, 760.0));
+        assert!(!main.visible);
+        assert_eq!(config.app.windows[1], helper);
+        assert_eq!(config.app.security, security);
+    }
+
+    #[test]
+    fn other_entries_keep_their_native_chrome() {
+        for identifier in ["com.nexusstudio.desktop", "com.raccoon.preview"] {
+            let mut config = stale_v2_config();
+            config.identifier = identifier.into();
+            let expected = config.clone();
+
+            configure_main_window(&mut config);
+
+            assert_eq!(config, expected);
+        }
+    }
 }

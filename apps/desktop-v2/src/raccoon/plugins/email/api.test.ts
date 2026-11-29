@@ -11,6 +11,7 @@ const mailbox = {
   email: 'mail@example.test',
   clientId: 'client-1',
   note: '',
+  group: '',
   enabled: true,
   status: 'active',
   hasPassword: false,
@@ -302,7 +303,27 @@ test('export and import errors expose fixed safe feedback only', async () => {
       ],
     }),
   )
-  const result = await report.importMailboxes('valid', 'graph')
+  const result = await report.importMailboxes('valid', 'graph', '  VIP  ')
   assert.equal(result.errors[0]?.message, '邮箱已存在，已保留现有凭据')
   assert.doesNotMatch(JSON.stringify(result), /synthetic-secret/)
+})
+
+test('bulk removal sends local mailbox ids and reports stale entries', async () => {
+  const calls: { method: string; payload: unknown }[] = []
+  const api = createEmailApi(async (_id, _capability, method, payload, parse) => {
+    calls.push({ method, payload })
+    return parse({ removed: 1, missing: ['mail-2'] })
+  })
+  assert.deepEqual(await api.removeMailboxes(['mail-1', 'mail-2']), {
+    removed: 1,
+    missing: ['mail-2'],
+  })
+  assert.deepEqual(calls, [
+    {
+      method: 'email.accounts.removeMany',
+      payload: { ids: ['mail-1', 'mail-2'] },
+    },
+  ])
+  await assert.rejects(async () => api.removeMailboxes([]))
+  await assert.rejects(async () => api.removeMailboxes(['mail-1', 'mail-1']))
 })

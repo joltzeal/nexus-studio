@@ -1,15 +1,18 @@
 import type { Command, Subject } from '../shared/commands/types'
 import { isNativeRaccoon } from './runtime'
 import { workspace, openNativeEditor } from './store'
+import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import { nativeProfileCdp, nativeProfileFocus } from './profile-cookies-api'
 import { clip } from '../shared/lib/clipboard'
 import { useAutomation } from '../entities/automation/lib/useAutomation'
 import { captureAutomationScope } from '../entities/automation/lib/scope'
+import { useLabUnlock } from './app-meta'
 
 const SUPPORTED = new Set([
   'profile.start',
   'profile.stop',
+  'profile.launchSynced',
   'profile.cancelStart',
   'profile.openPeek',
   'profile.showInList',
@@ -28,6 +31,7 @@ const SUPPORTED = new Set([
   'profile.selectRange',
   'profile.addToSelection',
   'profile.new',
+  'profile.attachExisting',
   'profile.editView',
   'app.newFolder',
   'folder.open',
@@ -51,8 +55,13 @@ const SUPPORTED = new Set([
   'profile.proxy',
   'profile.tags',
   'profile.clone',
+  'profile.saveAsTemplate',
+  'profile.copyToWorkspace',
   'profile.pin',
   'profile.unpin',
+  'profile.setPassword',
+  'profile.changePassword',
+  'profile.removePassword',
   'trash.restore',
   'trash.deleteForGood',
   'trash.empty',
@@ -89,37 +98,70 @@ const SUPPORTED = new Set([
   'nav.settings',
   'settings.general',
   'settings.appearance',
+  'settings.profiles',
+  'settings.tags',
+  'settings.views',
+  'settings.api',
+  'settings.storage',
   'settings.other',
+  'settings.about',
+  'settings.laboratory',
 ])
 
 /** Palette rows that have no Raccoon integration and stay out of the search. */
 const HIDDEN = new Set([
   'app.whatsNew',
   'app.tour',
-  'app.website',
-  'nav.proxyshard',
   'nav.team',
   'team.create',
   'team.join',
   'team.addMember',
   'sync.now',
-  'profile.launchSynced',
 ])
 
 /** The Settings tabs whose content Raccoon actually provides. */
 const SETTINGS_TABS = new Set([
   'settings.general',
   'settings.appearance',
+  'settings.profiles',
+  'settings.tags',
+  'settings.views',
+  'settings.api',
+  'settings.storage',
   'settings.other',
+  'settings.about',
+  'settings.laboratory',
+])
+
+const PASSWORD_COMMANDS = new Set([
+  'profile.setPassword',
+  'profile.changePassword',
+  'profile.removePassword',
+])
+
+const SHARDBROWSER_ONLY_COMMANDS = new Set([
+  'profile.copyCdp',
+  'profile.showWindow',
+  'profile.exportCookies',
+  'profile.importCookies',
+  'profile.export',
+  'profile.import',
+  'profile.regenerate',
+  'profile.saveAsTemplate',
 ])
 
 export function nativeCommandVisible(command: Command): boolean {
   if (!isNativeRaccoon()) return true
   if (HIDDEN.has(command.id)) return false
-  if (command.id.startsWith('settings.') && !SETTINGS_TABS.has(command.id)) return false
+  if (command.id.startsWith('settings.')) {
+    if (!SETTINGS_TABS.has(command.id)) return false
+    if (command.id === 'settings.laboratory') return useLabUnlock.getState().unlocked
+  }
   const provider = workspace.state.connections.find(
     (row) => row.id === workspace.state.connectionId,
   )?.providerId
+  if (PASSWORD_COMMANDS.has(command.id)) return provider === 'shardbrowser'
+  if (command.id === 'profile.saveAsTemplate') return provider === 'shardbrowser'
   if (
     command.id === 'nav.bookmarks' ||
     command.id === 'nav.extensions' ||
@@ -134,62 +176,120 @@ export function nativeCommandVisible(command: Command): boolean {
 
 export function nativeCommandReason(command: Command, subject: Subject): string | null {
   if (!isNativeRaccoon()) return null
-  if (!SUPPORTED.has(command.id)) return '此功能尚未接入 Raccoon'
-  if (
-    (command.id === 'nav.bookmarks' || command.id === 'nav.extensions') &&
-    workspace.state.connections.find((row) => row.id === workspace.state.connectionId)
-      ?.providerId !== 'shardbrowser'
-  ) {
-    return '此功能仅在 ShardBrowser Workspace 可用'
+  if (!SUPPORTED.has(command.id)) return t('raccoon.commandPolicy.notConnected')
+  if (command.id === 'settings.laboratory' && !useLabUnlock.getState().unlocked) {
+    return t('raccoon.commandPolicy.labLocked')
   }
-  const provider = workspace.state.connections.find(
+  if (command.id === 'profile.attachExisting') {
+    return workspace.attachBlockReason()
+  }
+  if (command.id === 'profile.copyToWorkspace') {
+    const source = workspace.state.profiles.find((row) => row.id === subject.ids[0])
+    if (!source) return t('raccoon.commandPolicy.profileMissing')
+    if (source.protected) return t('raccoon.presets.removePasswordFirst')
+    if (source.providerId !== 'cloakbrowser' && source.providerId !== 'shardbrowser')
+      return t('raccoon.copyDialog.errSourceProvider')
+    if (source.state !== 'stopped') return t('raccoon.copyDialog.errSourceNotStopped')
+    if (source.proxyMode === 'provider') return t('raccoon.copyDialog.errProviderProxy')
+    if (workspace.state.busy.has(source.id)) return t('raccoon.rowActions.busy')
+    if (
+      !workspace.state.connections.some(
+        (row) => row.providerId === 'shardbrowser' && row.enabled,
+      )
+    )
+      return t('raccoon.copyDialog.errEnableManagedWorkspace')
+    return null
+  }
+  const connection = workspace.state.connections.find(
     (row) => row.id === workspace.state.connectionId,
-  )?.providerId
+  )
+  const provider = connection?.providerId
   if (
-    (provider === 'cloakbrowser' || provider === 'bitbrowser') &&
-    [
-      'profile.copyCdp',
-      'profile.showWindow',
-      'profile.pin',
-      'profile.unpin',
-      'profile.exportCookies',
-      'profile.importCookies',
-      'profile.export',
-      'profile.import',
-      'profile.regenerate',
-    ].includes(command.id)
+    (command.id === 'nav.bookmarks' ||
+      command.id === 'nav.extensions' ||
+      command.id === 'nav.fingerprints' ||
+      command.area === 'bookmarks') &&
+    provider !== 'shardbrowser'
   ) {
-    return `${provider === 'bitbrowser' ? '比特浏览器' : 'CloakBrowser'} 暂未接入此操作`
+    return t('raccoon.commandPolicy.managedWorkspaceOnly')
+  }
+  if (PASSWORD_COMMANDS.has(command.id) && provider !== 'shardbrowser') {
+    return t('raccoon.commandPolicy.passwordManagedOnly')
+  }
+  if (provider !== 'shardbrowser' && SHARDBROWSER_ONLY_COMMANDS.has(command.id)) {
+    const label =
+      provider === 'bitbrowser'
+        ? t('raccoon.settings.bitBrowserTitle')
+        : provider === 'adspower'
+          ? 'AdsPower'
+          : (connection?.name ?? t('raccoon.commandPolicy.providerFallback'))
+    return t('raccoon.commandPolicy.providerActionUnsupported', { provider: label })
+  }
+  const updateSupported = (
+    workspace.state.probe?.capabilities ?? connection?.capabilities
+  )?.update
+  if (
+    ['profile.edit', 'profile.rename', 'profile.proxy'].includes(command.id) &&
+    updateSupported === false
+  ) {
+    return provider === 'adspower'
+      ? t('raccoon.commandPolicy.adspowerEditInApp')
+      : t('raccoon.commandPolicy.providerEditUnsupported', {
+          provider: connection?.name ?? t('raccoon.commandPolicy.providerFallback'),
+        })
   }
   if (
     ['nav.automation', 'automation.save', 'app.tidyCanvas'].includes(command.id) &&
     !workspace.state.connectionId
   )
-    return '请先选择已配置的浏览器 Workspace'
-  if (command.id === 'profile.new') return workspace.createBlockReason()
+    return t('raccoon.shell.selectWorkspace')
+  if (
+    command.id === 'profile.new' ||
+    command.id === 'profile.import' ||
+    command.id === 'profile.clone'
+  )
+    return workspace.createBlockReason()
+  if (command.id === 'profile.launchSynced' && provider !== 'shardbrowser')
+    return t('raccoon.commandPolicy.syncManagedOnly')
   if (command.id === 'app.newFolder' && !workspace.state.connectionId)
-    return '请先启用浏览器接入'
+    return t('raccoon.commandPolicy.enableConnectionFirst')
   if (
     command.id === 'proxy.assign' &&
     (!workspace.state.connectionId || workspace.state.profiles.length === 0)
   )
-    return '请先选择包含 Profile 的 Workspace'
+    return t('raccoon.commandPolicy.selectWorkspaceWithProfiles')
   const profiles = workspace.state.profiles.filter((row) => subject.ids.includes(row.id))
   if (profiles.some((row) => workspace.state.busy.has(row.id)))
-    return 'Profile 操作正在进行'
+    return t('raccoon.rowActions.busy')
+  if (command.id === 'profile.saveAsTemplate' && profiles.some((row) => row.protected))
+    return t('raccoon.presets.removePasswordFirst')
+  if (
+    [
+      'profile.trash',
+      'profile.importCookies',
+      'profile.setPassword',
+      'profile.changePassword',
+      'profile.removePassword',
+    ].includes(command.id) &&
+    profiles.some((row) => row.state !== 'stopped')
+  )
+    return t('raccoon.commandPolicy.stopProfileFirst')
   if (
     [
       'profile.edit',
       'profile.rename',
-      'profile.trash',
       'profile.proxy',
       'profile.clone',
-      'profile.importCookies',
       'profile.regenerate',
+      'profile.saveAsTemplate',
     ].includes(command.id) &&
-    profiles.some((row) => row.state !== 'stopped')
+    profiles.some((row) =>
+      row.providerId === 'shardbrowser'
+        ? row.state !== 'stopped' && row.state !== 'running'
+        : row.state !== 'stopped',
+    )
   )
-    return '请先确认 Profile 已停止'
+    return t('raccoon.commandPolicy.stopProfileFirst')
   return null
 }
 
@@ -204,7 +304,7 @@ export function runNativeCommand(command: Command, subject: Subject): boolean {
         .tidy(id)
         .then(() => {
           if (scope.current())
-            toast.undo('画布已整理', () => {
+            toast.undo(t('raccoon.commandPolicy.canvasTidied'), () => {
               if (scope.current() && useAutomation.getState().openId === id)
                 void useAutomation.getState().undo()
             })
@@ -215,21 +315,22 @@ export function runNativeCommand(command: Command, subject: Subject): boolean {
     void nativeProfileCdp(subject.ids[0])
       .then((info) => clip.write(info.web_socket_debugger_url))
       .then(
-        () => toast.ok('调试地址已复制'),
-        (error) => toast.fail({ title: '读取调试地址失败', detail: error }),
+        () => toast.ok(t('commands.copiedCdp')),
+        (error) =>
+          toast.fail({ title: t('raccoon.commandPolicy.readCdpFailed'), detail: error }),
       )
     return true
   }
   if (command.id === 'profile.showWindow') {
     void nativeProfileFocus(subject.ids[0]).catch((error) =>
-      toast.fail({ title: '显示浏览器失败', detail: error }),
+      toast.fail({ title: t('raccoon.commandPolicy.showBrowserFailed'), detail: error }),
     )
     return true
   }
   if (command.id === 'profile.copyId') {
     void clip.write(subject.ids[0]).then(
-      () => toast.ok('Profile ID 已复制'),
-      (error) => toast.fail({ title: '复制失败', detail: error }),
+      () => toast.ok(t('profileRow.idCopied')),
+      (error) => toast.fail({ title: t('profileRow.copyIdFailed'), detail: error }),
     )
     return true
   }
@@ -237,8 +338,22 @@ export function runNativeCommand(command: Command, subject: Subject): boolean {
     openNativeEditor(null)
     return true
   }
-  if (command.id === 'profile.edit' || command.id === 'profile.rename') {
+  if (command.id === 'profile.edit') {
     openNativeEditor(subject.ids[0])
+    return true
+  }
+  if (command.id === 'profile.rename') {
+    const target = workspace.state.profiles.find((row) => row.id === subject.ids[0])
+    if (target?.protected) {
+      openNativeEditor(subject.ids[0])
+      return true
+    }
+    return false
+  }
+  if (command.id === 'profile.saveAsTemplate') {
+    void import('./SaveTemplateDialog').then(({ openNativeSaveTemplateFromProfile }) =>
+      openNativeSaveTemplateFromProfile(subject.ids[0]),
+    )
     return true
   }
   return false

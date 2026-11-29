@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { isNativeRaccoon, nativePreferenceKey } from "../../../raccoon/runtime";
 import { loadOverviewFolds, persistOverviewFolds, type OverviewFolds, type OverviewSection } from "./columns";
 
 /// The folded state of Continue and Problems to fix on top of the Profiles list
@@ -59,6 +60,11 @@ export function setContinueByHand(folded: boolean): void {
 /// the fold state now, so a fold changed since still holds the right room.
 export type OverviewRoom = Record<OverviewSection, number | null>;
 const ROOM_KEY = "shardx.overview.room";
+const roomStorageKey = () => (isNativeRaccoon() ? nativePreferenceKey(ROOM_KEY) : ROOM_KEY);
+
+export function reloadOverviewFolds(): void {
+  useOverviewFolds.setState({ ...loadOverviewFolds(), byHand: false });
+}
 
 /** A section's heading row (Overview's `h-[24px]`), and the gap a folded
  *  heading keeps under it (its `pb-3`: the app's spacing step is 3.33 px, so 10). */
@@ -68,7 +74,7 @@ const FOLDED_GAP = 6;
 export function loadOverviewRoom(): OverviewRoom {
   const none: OverviewRoom = { continue: null, needs: null };
   try {
-    const raw = JSON.parse(localStorage.getItem(ROOM_KEY) ?? "null") as Partial<Record<OverviewSection, unknown>> | null;
+    const raw = JSON.parse(localStorage.getItem(roomStorageKey()) ?? "null") as Partial<Record<OverviewSection, unknown>> | null;
     if (!raw || typeof raw !== "object") return none;
     const body = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : null);
     return { continue: body(raw.continue), needs: body(raw.needs) };
@@ -78,7 +84,7 @@ export function loadOverviewRoom(): OverviewRoom {
 }
 
 export function saveOverviewRoom(room: OverviewRoom): void {
-  try { localStorage.setItem(ROOM_KEY, JSON.stringify(room)); } catch { /* private mode: no room kept */ }
+  try { localStorage.setItem(roomStorageKey(), JSON.stringify(room)); } catch { /* private mode: no room kept */ }
 }
 
 /** The block's height with these folds: each section there last time, its

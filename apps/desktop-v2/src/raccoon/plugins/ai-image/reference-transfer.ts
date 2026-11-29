@@ -14,6 +14,8 @@ export const MAX_REFERENCES = 6
 
 export interface ReferenceTransferDependencies {
   loadVintedImage: (itemId: string, url: string, signal: AbortSignal) => Promise<Blob>
+  /** The controlled Vinted response, shown locally before it is re-encoded. */
+  onPreview?: (blob: Blob) => void
 }
 
 export function handoffImages(handoff: AiImageHandoff | null): InitialImage[] {
@@ -41,6 +43,7 @@ export async function transferInitialImage(
       throw new Error('Vinted 参考图需要监控插件的受控图片传输入口。')
     const blob = await dependencies.loadVintedImage(validSource.itemId, image.url, signal)
     signal.throwIfAborted()
+    dependencies.onPreview?.(blob)
     const file = new File([blob], image.name, { type: blob.type })
     const prepared = await prepareReference(file, signal)
     signal.throwIfAborted()

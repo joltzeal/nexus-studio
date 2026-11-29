@@ -8,9 +8,46 @@ on:
 permissions:
   contents: write
 
+env:
+  RELEASE_NOTES: |
+    - 代理池沿用主程序代理页面布局。可在详情中检测出口，也可批量检测选中或当前页启用的代理。
+    - 邮箱支持每页数量选择和按邮箱标记全部已读，阅读器显示安全的内联格式。
+    - Vinted 账号池批量创建按接入范围生成指纹种子，并显示确认失败或待核对结果。
+    - 插件操作常驻显示，实验室按接入分标签，侧边栏显示更新进度和下载速度。
+    - 插件包独立发布至 R2，应用安装包不内置插件。
+
+    安装包包含 macOS（Apple Silicon / Intel）与 Windows x64，尚未公证或代码签名；更新包继续使用固定签名公钥校验。
+    0.2 使用独立数据目录。
+
 jobs:
+  prepare:
+    if: github.repository == 'joltzeal/nexus-studio'
+    runs-on: ubuntu-latest
+    outputs:
+      release-id: ${{ steps.release.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release tag
+        run: |
+          version=$(node -p "require('./apps/desktop/src-tauri/tauri.v2.conf.json').version")
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Prepare a draft for the existing tag
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Raccoon $RELEASE_TAG" --notes "$RELEASE_NOTES"
+          fi
+          release_id=$(gh release view "$RELEASE_TAG" --json databaseId --jq .databaseId)
+          test -n "$release_id"
+          echo "id=$release_id" >> "$GITHUB_OUTPUT"
+
   package:
     if: github.repository == 'joltzeal/nexus-studio'
+    needs: [prepare]
     strategy:
       fail-fast: false
       matrix:
@@ -19,15 +56,13 @@ jobs:
             target: aarch64-apple-darwin
           - os: macos-15-intel
             target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Check public source boundary
         run: node scripts/check-public-boundary.mjs
-      - name: Verify release tag
-        run: |
-          version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
-          test "$GITHUB_REF_NAME" = "v$version"
       - uses: pnpm/action-setup@v4
         with:
           version: 11.17.0
@@ -38,16 +73,12 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show active-toolchain
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
+      - run: pnpm build:v2
         env:
           VITE_GOOGLE_MAPS_API_KEY: ${{ secrets.VITE_GOOGLE_MAPS_API_KEY }}
       - run: pnpm runtime:stage
       - name: Restore desktop build dependencies after production runtime deploy
         run: pnpm install --frozen-lockfile --prod=false
-      - name: Run native regression tests
-        run: pnpm rust:test
-      - name: Check native formatting and lint
-        run: pnpm rust:lint
       - name: Verify desktop build CLI
         run: pnpm --dir apps/desktop exec tauri --version
       - name: Verify staged runtime
@@ -55,28 +86,33 @@ jobs:
         run: |
           test -f apps/desktop/src-tauri/runtime/browser-runtime/dist/profile-runner.js
           test -f apps/desktop/src-tauri/runtime/browser-runtime/dist/network-preload.js
-          test -f "apps/desktop/src-tauri/binaries/node-${{ matrix.target }}${{ runner.os == 'Windows' && '.exe' || '' }}"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            test -f "apps/desktop/src-tauri/binaries/node-${{ matrix.target }}.exe"
+          else
+            test -f "apps/desktop/src-tauri/binaries/node-${{ matrix.target }}"
+          fi
+      - name: Run native regression tests
+        run: pnpm rust:test
+      - name: Check native formatting and lint
+        run: pnpm rust:lint
       - uses: tauri-apps/tauri-action@v0
         env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
         with:
           projectPath: apps/desktop
           tauriScript: pnpm exec tauri
-          tagName: v__VERSION__
-          releaseName: 'Raccoon v__VERSION__'
-          releaseBody: |
-            - Raccoon 0.2 工作台：比特浏览器官网接入常开，实验室接入需手动开启。
-            - 应用启动后静默检查并下载更新，下载完成后在侧边栏显示升级按钮。
-            - 插件包独立发布至 R2，应用安装包不内置插件。
-
-            当前工作流只构建 macOS，安装包未公证；更新包继续使用固定签名公钥校验。
-          releaseDraft: true
+          releaseId: ${{ needs.prepare.outputs.release-id }}
+          tagName: ${{ github.ref_name }}
+          releaseBody: ${{ env.RELEASE_NOTES }}
           includeUpdaterJson: true
           args: >-
-            --config src-tauri/tauri.release.conf.json
-            --config src-tauri/tauri.release.macos.conf.json
+            --config src-tauri/tauri.v2.conf.json
+            --config src-tauri/tauri.release.v2.conf.json
+            ${{ runner.os == 'macOS' && '--config src-tauri/tauri.release.macos.conf.json' || '' }}
       - name: Verify signed macOS runtime
         if: runner.os == 'macOS'
         run: pnpm run runtime:verify-packaged apps/desktop/src-tauri/target/release/bundle/macos/Raccoon.app
@@ -92,13 +128,16 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release edit "$RELEASE_TAG" --draft=false --latest=false
           mkdir -p "$RUNNER_TEMP/v2-update-channel"
           gh release download "$RELEASE_TAG" --pattern latest.json --dir "$RUNNER_TEMP/v2-update-channel"
+          jq -e --arg version "${RELEASE_TAG#v}" '
+            .version == $version and (.platforms | has("darwin-aarch64") and has("darwin-x86_64") and has("windows-x86_64"))
+          ' "$RUNNER_TEMP/v2-update-channel/latest.json" >/dev/null
+          gh release edit "$RELEASE_TAG" --draft=false --latest
           if ! gh release view raccoon-v2 >/dev/null 2>&1; then
             gh release create raccoon-v2 \
               --title 'Raccoon v2 updater channel' \
-              --notes 'Stable updater manifest for Raccoon 0.2 releases.' \
+              --notes 'Updater manifest for installed Raccoon 0.2 versions.' \
               --prerelease \
               --latest=false
           fi

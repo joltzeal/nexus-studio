@@ -18,9 +18,11 @@ export const nativeAutomationApi = {
     automationClient.request("screencast", { profileId, on, width, height }),
   call: <T = unknown>(profileId: string, method: string, params: Record<string, unknown> = {}) =>
     automationClient.request("call", { profileId, method, params }) as Promise<T>,
-  launch: (profileId: string, restart = false) => automationClient.request("launch", { profileId, restart }),
+  launch: (profileId: string, restart = false, confirmDirect = false) =>
+    automationClient.request("launch", { profileId, restart, confirmDirect }),
   pick: (profileId: string, x: number, y: number) => automationClient.request("pick", { profileId, x, y }),
-  run: (projectId: string) => automationClient.request("run", { projectId }),
+  run: (projectId: string, confirmDirect = false) =>
+    automationClient.request("run", { projectId, confirmDirect }),
   runStop: (projectId: string) => automationClient.request("run_stop", { projectId }),
   runStatus: (projectId: string) => automationClient.request("run_status", { projectId }),
   runReconcile: (projectId: string, confirmed = false) => automationClient.request("run_reconcile", { projectId, confirmed }),

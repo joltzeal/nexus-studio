@@ -112,7 +112,7 @@ const LOADING: Partial<Record<Section, { title: (t: ReturnType<typeof useT>) => 
   trash: { title: (t) => t("trash.title"), look: "rows" },
   settings: { title: (t) => t("settings.title"), look: "form" },
   automation: { title: (t) => t("automation.title"), look: "cards" },
-  plugins: { title: () => "插件中心", look: "rows" },
+  plugins: { title: (t) => t("sidebar.navPlugins"), look: "rows" },
   team: { title: (t) => t("team.pageTitle"), look: "rows" },
 };
 

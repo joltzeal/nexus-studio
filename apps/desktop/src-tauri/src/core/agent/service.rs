@@ -345,6 +345,7 @@ impl AgentService {
                     provider_id: window.provider_id,
                     connection_id: window.connection_id,
                     profile_id: window.profile_id,
+                    confirm_direct: input.confirm_direct,
                     platform_origin,
                     account,
                     products,
@@ -385,6 +386,25 @@ impl AgentService {
 
     pub fn list(&self, input: PageInput) -> AgentResult<Value> {
         self.store.list(&input)
+    }
+    pub fn list_for_connection(
+        &self,
+        input: PageInput,
+        connection_id: Option<String>,
+    ) -> AgentResult<Value> {
+        self.store
+            .list_for_connection(&input, connection_id.as_deref())
+    }
+    pub(crate) fn has_active_work(&self) -> AgentResult<bool> {
+        if self
+            .active
+            .lock()
+            .map(|active| !active.is_empty())
+            .unwrap_or(true)
+        {
+            return Ok(true);
+        }
+        self.store.has_active_batches()
     }
     pub fn get(&self, input: BatchGetInput) -> AgentResult<Value> {
         self.store.get(&input)
@@ -782,7 +802,11 @@ impl AgentService {
                     }
                 }
                 windows
-                    .start_agent_window(&job.snapshot.window_id, &job.id)
+                    .start_agent_window(
+                        &job.snapshot.window_id,
+                        &job.id,
+                        job.snapshot.confirm_direct,
+                    )
                     .map_err(browser_error)?;
             }
             self.store

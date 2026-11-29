@@ -113,7 +113,7 @@ export function AutomationPage() {
     const scope = captureScope();
     void automationRunStop(p.id).then(() => { if (scope.current()) refreshFleet(); }, (error) => {
       if (!scope.current()) return;
-      toast.fail({ title: "停止自动化运行失败", detail: error });
+      toast.fail({ title: t("raccoon.automation.stopRunFailed"), detail: error });
       refreshFleet();
     });
   };

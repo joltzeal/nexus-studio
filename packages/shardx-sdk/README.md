@@ -14,10 +14,13 @@ and exec bits) — install it with `brew install unzip` / `apt install unzip`.
 ## Raccoon managed runtime changes
 
 The vendored SDK adds offline `Runtime::use_installed`,
-`ShardX::create_pinned_profile`, and `ShardX::launch_pinned_cdp` entry points.
-The managed host pins the installed engine before use. These entry points do
-all profile work locally and perform network preflight through the selected
-proxy when launching. Downloads stay in the explicit kernel installation flow.
+`ShardX::create_pinned_profile`, `ShardX::launch_pinned_cdp`, and checked
+`Browser`/`ShardX` launch entry points. The checked variants invoke a caller
+cancellation callback before launch work and again immediately before the
+final engine `spawn()`. The managed host pins the installed engine before use.
+These entry points do all profile work locally and perform network preflight
+through the selected proxy when launching. Downloads stay in the explicit
+kernel installation flow.
 
 `create_pinned_profile` owns directory creation exclusively. Callers create the
 profiles root and leave `<root>/<id>` absent. An existing directory causes an
@@ -259,9 +262,25 @@ Before spawning the engine the SDK reproduces the launcher's pre-flight:
 
 - **auto-resolve** — fills `"auto"` timezone / language / geolocation from a
   live geo lookup _through the bound proxy_ ([`resolve_auto_fields`]).
-- **screen strategy** — `CapToHost` on macOS, `UseHost` on Win/Linux
+- **screen strategy** — `CapToHost` on macOS, `UseHost` on Win/Linux. The
+  launcher's presence-only `--shardx-real-screen` is a separate
+  `real_screen` option and does not rewrite the saved fingerprint.
   ([`apply_screen_strategy`]); override via `LaunchOptions::screen_mode`.
 - **UDP probe** — decides QUIC + WebRTC policy from a live relay probe.
+- **Widevine** — seeds the profile's versioned CDM directory from the engine
+  bundle, keeping any newer copy the browser already installed.
+- **engine config** — writes `fingerprint.json` without launcher-only `_meta`,
+  and only keeps `ui_language` when it is the explicit `"profile"` choice.
+- **profile icon** — passes `LaunchOptions::profile_icon` as
+  `--shardx-profile-icon` only when it is an existing absolute PNG.
+- **Raccoon start page** — with no explicit `start_url`, requests
+  `chrome://raccoon` only when the pinned engine ships
+  `raccoon-capabilities.json` at its archive top and declares
+  `{"schema":1,"webuiHosts":["raccoon"]}`. Older engines keep their own
+  default page; an explicit HTTP(S) `start_url` always wins.
+
+The SDK does not force `--restore-last-session`; the browser's own "On startup"
+setting decides whether a profile restores its previous tabs.
 
 ## Lower-level building blocks
 

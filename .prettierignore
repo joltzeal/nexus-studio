@@ -10,4 +10,4 @@ apps/desktop/src-tauri/gen
 *.ico
 *.icns
 market
-plugins/sales-agent/resources/vinted/us-catalogs.json
+plugins

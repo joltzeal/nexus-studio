@@ -357,6 +357,21 @@ export function formatTime(value: string | null): string {
     : date.toLocaleString('zh-CN', { hour12: false })
 }
 
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+
+export function formatRelativeUpdate(value: string, now = Date.now()): string {
+  const at = Date.parse(value)
+  if (Number.isNaN(at)) return '更新未知'
+  const elapsed = Math.max(0, now - at)
+  if (elapsed < MINUTE) return '刚刚更新'
+  if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)} 分钟前更新`
+  if (elapsed < DAY) return `${Math.floor(elapsed / HOUR)} 小时前更新`
+  if (elapsed < 30 * DAY) return `${Math.floor(elapsed / DAY)} 天前更新`
+  return `更新于 ${new Date(at).toLocaleDateString('zh-CN')}`
+}
+
 export function monitorKindLabel(kind: MonitorKind): string {
   return kind === 'member' ? '用户衣柜' : '搜索目录'
 }

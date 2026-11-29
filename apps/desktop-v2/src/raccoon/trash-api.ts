@@ -15,8 +15,17 @@ function entry(value: unknown): TrashEntry {
   const row = value as Record<string, unknown>;
   if (typeof row.id !== "string" || !row.id || typeof row.name !== "string" || typeof row.folder !== "string"
     || typeof row.deleted_at !== "number" || !Number.isSafeInteger(row.deleted_at) || row.deleted_at < 0
-    || row.expires_at !== null || row.size_bytes !== null) throw new Error("回收站条目返回格式无效");
-  return { id: row.id, name: row.name, folder: row.folder, deleted_at: row.deleted_at, expires_at: null, size_bytes: null };
+    || (row.expires_at !== null && (typeof row.expires_at !== "number" || !Number.isSafeInteger(row.expires_at) || row.expires_at < row.deleted_at))
+    || (row.size_bytes !== null && (typeof row.size_bytes !== "number" || !Number.isSafeInteger(row.size_bytes) || row.size_bytes < 0)))
+    throw new Error("回收站条目返回格式无效");
+  return {
+    id: row.id,
+    name: row.name,
+    folder: row.folder,
+    deleted_at: row.deleted_at,
+    expires_at: row.expires_at as number | null,
+    size_bytes: row.size_bytes as number | null,
+  };
 }
 
 export const nativeTrashApi = {

@@ -393,6 +393,23 @@ export function createAccountsApi(
           }
         },
       ),
+    async mailboxTargetsAll(query = '') {
+      const first = await this.mailboxTargets(query, 1, 50)
+      const items = [...first.items]
+      const pages = Math.ceil(first.total / first.pageSize)
+      for (let page = 2; page <= pages; page++) {
+        const next = await this.mailboxTargets(query, page, first.pageSize)
+        if (next.total !== first.total || next.storageDurable !== first.storageDurable)
+          throw new Error('账号列表已变化，请刷新后重试')
+        items.push(...next.items)
+      }
+      if (
+        items.length !== first.total ||
+        new Set(items.map((item) => item.id)).size !== items.length
+      )
+        throw new Error('账号列表读取不完整，请刷新后重试')
+      return items
+    },
     assignMailbox: (
       accountId: string,
       mailbox: Omit<AssignedMailbox, 'linkedAt'> | null,
@@ -478,6 +495,27 @@ export function createAccountsApi(
           }
         },
       ),
+    async addressTargetsAll(query = '') {
+      const first = await this.addressTargets(query, 1, 50)
+      const items = [...first.items]
+      const pages = Math.ceil(first.total / first.pageSize)
+      for (let page = 2; page <= pages; page++) {
+        const next = await this.addressTargets(query, page, first.pageSize)
+        if (next.total !== first.total || next.storageDurable !== first.storageDurable)
+          throw new Error('账号列表已变化，请刷新后重试')
+        items.push(...next.items)
+      }
+      if (
+        items.length !== first.total ||
+        new Set(items.map((item) => item.id)).size !== items.length
+      )
+        throw new Error('账号列表读取不完整，请刷新后重试')
+      return {
+        items,
+        total: first.total,
+        storageDurable: first.storageDurable,
+      }
+    },
     saveAddress: (
       accountId: string,
       profile: Omit<NonNullable<Account['address']>, 'linkedAt'> | null,

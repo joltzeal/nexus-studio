@@ -355,13 +355,13 @@ export function ProductEditor({
           <ol className="m-0 grid list-none gap-3 p-0 sm:grid-cols-2">
             {images.map((image, index) => (
               <li key={image.id} className="flex min-w-0 items-center gap-2">
-                <div className="size-16 shrink-0">
+                <div className="size-[64px] shrink-0">
                   <ProductImage image={image} />
                 </div>
                 <div className="min-w-0 flex-1">
                   <Tooltip whenTruncated content={image.name}>
                     <div className="truncate text-secondary text-text-sub-600">
-                      {index === 0 ? '主图 · ' : ''}
+                      {index === 0 ? '主图 / ' : ''}
                       {image.name}
                     </div>
                   </Tooltip>
@@ -436,7 +436,7 @@ function VintedFacts({
   return (
     <details className="border-t border-stroke-soft-200 pt-4">
       <summary className="cursor-pointer text-ui font-medium text-text-strong-950">
-        Vinted 站点资料 · {sites.length}
+        Vinted 站点资料 / {sites.length}
       </summary>
       <div className="mt-3 flex flex-col gap-3">
         {sites.map((site, index) => (

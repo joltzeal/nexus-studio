@@ -1759,8 +1759,13 @@ if (action === 'validate-state') {{
         let id = Uuid::new_v4().to_string();
         let record = WindowRecord {
             schema_version: 2,
+            protected: false,
+            temporary: false,
             id: id.clone(),
             name: "Window".into(),
+            color: None,
+            pinned: false,
+            tag_ids: None,
             binding: BrowserBinding {
                 provider_id: BrowserProviderId::CloakBrowser,
                 connection_id: BUILTIN_CONNECTION_ID.into(),
@@ -1796,6 +1801,9 @@ if (action === 'validate-state') {{
         UpdateWindowInput {
             id: record.id.clone(),
             name: name.into(),
+            color: record.color.clone(),
+            pinned: Some(record.pinned),
+            tag_ids: record.tag_ids.clone(),
             proxy_mode: record.proxy_mode,
             proxy: record.proxy.clone(),
             proxy_id: record.proxy_id.clone(),
@@ -1810,8 +1818,13 @@ if (action === 'validate-state') {{
         let id = Uuid::new_v4().to_string();
         let record = WindowRecord {
             schema_version: 2,
+            protected: false,
+            temporary: false,
             id: id.clone(),
             name: format!("External {provider:?}"),
+            color: None,
+            pinned: false,
+            tag_ids: None,
             binding: BrowserBinding {
                 provider_id: provider,
                 connection_id: Uuid::new_v4().to_string(),

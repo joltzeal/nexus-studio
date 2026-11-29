@@ -85,7 +85,7 @@ export function ProfileBindings({
     <DialogModal
       open
       title="关联配置"
-      subtitle={`账号 ${account.account} · 可编辑当前 Workspace 的关联`}
+      subtitle={`账号 ${account.account} / 可编辑当前 Workspace 的关联`}
       confirmLabel={pending ? (pending.unlink ? '确认解除' : '确认绑定') : '完成'}
       isLoading={busy}
       onConfirm={() => {
@@ -187,7 +187,7 @@ export function ProfileBindings({
                       .filter((item) => !linked.some((entry) => entry.id === item.id))
                       .map((item) => ({
                         value: item.id,
-                        label: `${item.name}${bindings.some((entry) => entry.windowId === item.id) ? ' · 已有账号' : ''}`,
+                        label: `${item.name}${bindings.some((entry) => entry.windowId === item.id) ? ' / 已有账号' : ''}`,
                       })),
                   ]}
                 />

@@ -323,15 +323,43 @@ impl AgentStore {
     }
 
     pub fn list(&self, input: &PageInput) -> AgentResult<Value> {
+        self.list_for_connection(input, None)
+    }
+
+    pub fn list_for_connection(
+        &self,
+        input: &PageInput,
+        connection_id: Option<&str>,
+    ) -> AgentResult<Value> {
         validate_page(input.page, input.page_size)?;
+        let connection_id = connection_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(cid) = connection_id {
+            text(cid, 1, 128)?;
+        }
         let db = self.open()?;
         let total: u64 = db
-            .query_row("SELECT COUNT(*) FROM agent_batches", [], |r| read_u64(r, 0))
+            .query_row(
+                "SELECT COUNT(*) FROM agent_batches b
+                 WHERE (?1 IS NULL OR EXISTS(
+                   SELECT 1 FROM agent_jobs j
+                   WHERE j.batch_id=b.id AND json_extract(j.snapshot_json,'$.connectionId')=?1
+                 ))",
+                [connection_id],
+                |r| read_u64(r, 0),
+            )
             .map_err(storage_error)?;
         let ids = strings(
             &db,
-            "SELECT id FROM agent_batches ORDER BY created_at DESC,id DESC LIMIT ?1 OFFSET ?2",
+            "SELECT b.id FROM agent_batches b
+             WHERE (?1 IS NULL OR EXISTS(
+               SELECT 1 FROM agent_jobs j
+               WHERE j.batch_id=b.id AND json_extract(j.snapshot_json,'$.connectionId')=?1
+             ))
+             ORDER BY b.created_at DESC,b.id DESC LIMIT ?2 OFFSET ?3",
             params![
+                connection_id,
                 input.page_size,
                 to_sql_i64(u64::from(input.page - 1) * u64::from(input.page_size))?
             ],
@@ -341,6 +369,22 @@ impl AgentStore {
             .map(|id| batch_view(&db, id))
             .collect::<AgentResult<Vec<_>>>()?;
         Ok(json!({"items":items,"total":total,"page":input.page,"pageSize":input.page_size}))
+    }
+
+    pub(crate) fn has_active_batches(&self) -> AgentResult<bool> {
+        self.open()?
+            .query_row(
+                "SELECT EXISTS(
+                   SELECT 1 FROM agent_jobs j JOIN agent_batches b ON b.id=j.batch_id
+                   WHERE j.actor_owned=1
+                      OR j.state='running'
+                      OR EXISTS(SELECT 1 FROM agent_execution e WHERE e.job_id=j.id AND e.worker_owned=1)
+                      OR (b.control='run' AND j.state='queued')
+                 )",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)
     }
 
     pub fn batch_view(&self, id: &str) -> AgentResult<Value> {

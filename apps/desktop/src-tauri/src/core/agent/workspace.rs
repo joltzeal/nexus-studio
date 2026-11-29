@@ -15,24 +15,45 @@ impl AgentStore {
         page: u32,
         page_size: u32,
     ) -> AgentResult<Value> {
+        self.workspace_list_for_connection(kind, None, page, page_size)
+    }
+
+    pub fn workspace_list_for_connection(
+        &self,
+        kind: Option<&str>,
+        connection_id: Option<&str>,
+        page: u32,
+        page_size: u32,
+    ) -> AgentResult<Value> {
         validate_page(page, page_size)?;
         if let Some(kind) = kind {
             validate_kind(kind)?;
         }
+        let connection_id = connection_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(cid) = connection_id {
+            text(cid, 1, 128)?;
+        }
         let db = self.open()?;
         let total: u64 = db
             .query_row(
-                "SELECT COUNT(*) FROM agent_workspace WHERE (?1 IS NULL OR kind=?1)",
-                [kind],
+                "SELECT COUNT(*) FROM agent_workspace
+                 WHERE (?1 IS NULL OR kind=?1)
+                   AND (?2 IS NULL OR json_extract(data_json,'$.connectionId')=?2)",
+                params![kind, connection_id],
                 |r| read_u64(r, 0),
             )
             .map_err(storage_error)?;
         let ids = super::store::strings(
             &db,
-            "SELECT id FROM agent_workspace WHERE (?1 IS NULL OR kind=?1)
-             ORDER BY updated_at DESC,id LIMIT ?2 OFFSET ?3",
+            "SELECT id FROM agent_workspace
+             WHERE (?1 IS NULL OR kind=?1)
+               AND (?2 IS NULL OR json_extract(data_json,'$.connectionId')=?2)
+             ORDER BY updated_at DESC,id LIMIT ?3 OFFSET ?4",
             params![
                 kind,
+                connection_id,
                 page_size,
                 to_sql_i64(u64::from(page - 1) * u64::from(page_size))?
             ],
@@ -135,6 +156,12 @@ fn validate_kind(value: &str) -> AgentResult<()> {
 }
 
 fn validate_plan(plan: &SavedPlan) -> AgentResult<()> {
+    if let Some(connection_id) = plan.connection_id.as_deref() {
+        if connection_id.trim() != connection_id {
+            return Err(invalid("Invalid workspace connection ID"));
+        }
+        text(connection_id, 1, 128)?;
+    }
     text(&plan.instruction, 0, 4000)?;
     if !(1..=10).contains(&plan.concurrency)
         || plan.product_ids.len() > 100

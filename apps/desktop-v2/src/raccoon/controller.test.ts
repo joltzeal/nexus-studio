@@ -1,7 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { NativeWorkspace, type NativeApi } from './controller.ts'
-import type { BrowserConnection, BrowserWindow } from '@nexus/contracts/browser'
+import { isValidGeoCustomUrl, isValidStunServer } from './probe-endpoints.ts'
+import {
+  BrowserProxyChangeIpResultSchema,
+  type BrowserConnection,
+  type BrowserWindow,
+} from '@nexus/contracts/browser'
 
 const capabilities = {
   create: true,
@@ -38,6 +43,8 @@ const record = (
 ): BrowserWindow => ({
   id: 'profile-1',
   name: 'Profile 1',
+  protected: false,
+  temporary: false,
   providerId: 'shardbrowser',
   connectionId,
   providerProfileId: 'profile-1',
@@ -65,6 +72,7 @@ const record = (
     operatingSystem: 'host',
     cpuCores: null,
     startUrl: '',
+    extraLaunchArgs: '',
   },
 })
 function setup(overrides: Partial<NativeApi> = {}) {
@@ -83,6 +91,16 @@ function setup(overrides: Partial<NativeApi> = {}) {
         browser_window_list: [record()],
         browser_folder_list: [],
         browser_operation_list: [],
+        browser_workspace_poll: {
+          profiles: [record()],
+          operations: [],
+          probe: {
+            connected: true,
+            message: '内核已就绪',
+            scopeId: 'builtin-shardbrowser',
+            capabilities,
+          },
+        },
         shardbrowser_kernel_status: {
           platform: 'supported',
           installed: [{ version: '152.0.0.1', binaryPath: '/engine' }],
@@ -363,6 +381,97 @@ test('failed update preserves the record and reports failure', async () => {
   assert.equal(workspace.state.busy.size, 0)
 })
 
+test('running ShardBrowser profile allows update while non-ShardBrowser or transient states reject', async () => {
+  const base = setup()
+  let shardLiveName = 'Shard Live'
+  const calls: { command: string; args?: Record<string, unknown> }[] = []
+  const { workspace } = setup({
+    call: async (command, args) => {
+      calls.push({ command, args })
+      if (command === 'browser_window_update') {
+        const input = args?.input as { name: string }
+        shardLiveName = input.name
+        return null
+      }
+      if (command === 'browser_window_list') {
+        return [
+          {
+            ...record('builtin-shardbrowser', 'running'),
+            id: 'shard-live',
+            name: shardLiveName,
+          },
+          {
+            ...record('builtin-shardbrowser', 'starting'),
+            id: 'shard-starting',
+            providerProfileId: 'shard-starting',
+          },
+        ]
+      }
+      return base.workspace.api.call(command, args)
+    },
+  })
+  await workspace.initialize()
+
+  await workspace.update({
+    ...record('builtin-shardbrowser', 'running'),
+    id: 'shard-live',
+    name: 'Edited While Running',
+  })
+  assert.equal(
+    calls.some((entry) => entry.command === 'browser_window_update'),
+    true,
+  )
+  assert.equal(
+    workspace.state.profiles.find((row) => row.id === 'shard-live')?.name,
+    'Edited While Running',
+  )
+
+  await assert.rejects(
+    workspace.update({
+      ...record('builtin-shardbrowser', 'starting'),
+      id: 'shard-starting',
+      name: 'Blocked Starting',
+    }),
+    /已停止/,
+  )
+
+  const bitBase = setup()
+  const bitSetup = setup({
+    call: async (command, args) => {
+      if (command === 'browser_connection_list') {
+        return [connection('builtin-bitbrowser', 'bitbrowser')]
+      }
+      if (command === 'browser_connection_probe') {
+        return {
+          connected: true,
+          message: 'ok',
+          scopeId: 'builtin-bitbrowser',
+          capabilities,
+        }
+      }
+      if (command === 'browser_window_list') {
+        return [
+          {
+            ...record('builtin-bitbrowser', 'running'),
+            id: 'bit-live',
+            providerId: 'bitbrowser',
+          },
+        ]
+      }
+      return bitBase.workspace.api.call(command, args)
+    },
+  })
+  await bitSetup.workspace.initialize()
+  await assert.rejects(
+    bitSetup.workspace.update({
+      ...record('builtin-bitbrowser', 'running'),
+      id: 'bit-live',
+      name: 'Blocked Bit Running',
+    }),
+    /已停止/,
+  )
+})
+
 test('a committed create stays successful when the subsequent list refresh fails', async () => {
   const { workspace } = setup()
   await workspace.initialize()
@@ -449,7 +558,7 @@ test('selects an enabled CloakBrowser workspace and reads only its kernel status
   )
 })
 
-test('CloakBrowser creation needs an activation probe but not a preinstalled kernel', async () => {
+test('CloakBrowser creation needs activation but is not blocked by kernel state', async () => {
   const base = setup()
   const cloak = connection('builtin-cloakbrowser', 'cloakbrowser')
   const { workspace } = setup({
@@ -479,35 +588,71 @@ test('CloakBrowser creation needs an activation probe but not a preinstalled ker
     scopeId: cloak.id,
     capabilities,
   }
+  workspace.state.kernels = {
+    platform: 'supported',
+    installed: [],
+    downloading: true,
+    download: {
+      phase: 'downloading',
+      label: 'ShardX browser (macOS arm64)',
+      receivedBytes: 1,
+      totalBytes: 2,
+      percent: 50,
+      error: null,
+    },
+  }
   assert.equal(workspace.createBlockReason(), null)
 })
 
-test('ShardBrowser still requires an installed kernel before creation', async () => {
+test('ShardBrowser kernel state does not block profile creation', async () => {
   const base = setup()
   const { workspace } = setup({
     call: async (command, args) => {
       if (command === 'shardbrowser_kernel_status')
-        return { platform: 'supported', installed: [], downloading: false }
+        return {
+          platform: 'supported',
+          installed: [],
+          downloading: true,
+          download: {
+            phase: 'downloading',
+            label: 'ShardX browser (macOS arm64)',
+            receivedBytes: 1,
+            totalBytes: 2,
+            percent: 50,
+            error: null,
+          },
+        }
       return base.workspace.api.call(command, args)
     },
   })
   await workspace.initialize()
   await workspace.loadKernels('shardbrowser')
-  assert.match(workspace.createBlockReason() ?? '', /下载 ShardBrowser 内核/)
+  assert.equal(workspace.createBlockReason(), null)
 })
 
-test('enabling CloakBrowser selects the returned connection', async () => {
+test('an unloaded kernel snapshot does not block an otherwise ready ShardBrowser', async () => {
+  const { workspace } = setup()
+  await workspace.initialize()
+  assert.equal(workspace.state.kernels, null)
+  assert.equal(workspace.createBlockReason(), null)
+})
+
+test('enabling CloakBrowser preserves an active enabled workspace and selects it when none is active', async () => {
   const cloak = connection('builtin-cloakbrowser', 'cloakbrowser')
-  let enabled = false
+  let shardEnabled = true
+  let cloakEnabled = false
   const base = setup()
   const { workspace } = setup({
     call: async (command, args) => {
       if (command === 'browser_managed_cloakbrowser_set') {
-        enabled = args?.enabled === true
-        return cloak
+        cloakEnabled = args?.enabled === true
+        return { ...cloak, enabled: cloakEnabled }
       }
       if (command === 'browser_connection_list')
-        return enabled ? [connection(), cloak] : [connection()]
+        return [
+          { ...connection(), enabled: shardEnabled },
+          { ...cloak, enabled: cloakEnabled },
+        ]
       if (
         command === 'browser_window_list' ||
         command === 'browser_folder_list' ||
@@ -518,11 +663,336 @@ test('enabling CloakBrowser selects the returned connection', async () => {
           : base.workspace.api.call(command, args)
       }
       if (command === 'browser_connection_probe')
-        return { connected: true, message: 'ok', scopeId: cloak.id, capabilities }
+        return {
+          connected: true,
+          message: 'ok',
+          scopeId: String(args?.connectionId ?? cloak.id),
+          capabilities,
+        }
       return base.workspace.api.call(command, args)
     },
   })
   await workspace.initialize()
+  assert.equal(workspace.state.connectionId, 'builtin-shardbrowser')
+
   await workspace.enable('cloakbrowser', true)
+  assert.equal(workspace.state.connectionId, 'builtin-shardbrowser')
+
+  shardEnabled = false
+  await workspace.reloadConnections()
   assert.equal(workspace.state.connectionId, cloak.id)
+})
+
+test('AdsPower and AliasMode connections allow create when probe capabilities allow it', async () => {
+  for (const providerId of ['adspower', 'aliasmode'] as const) {
+    const conn = connection(`conn-${providerId}`, providerId)
+    const { workspace } = setup()
+    workspace.state.loading = false
+    workspace.state.connections = [conn]
+    workspace.state.connectionId = conn.id
+    workspace.state.probe = {
+      connected: true,
+      message: 'ok',
+      scopeId: conn.id,
+      capabilities: { ...capabilities, update: providerId === 'aliasmode' },
+    }
+    assert.equal(workspace.createBlockReason(), null)
+  }
+})
+
+test('poll fetches workspace state in one browser_workspace_poll call and preserves unchanged references', async () => {
+  const folderRow = {
+    id: 'folder-1',
+    connectionId: 'builtin-shardbrowser',
+    name: 'Folder 1',
+    note: '',
+    windowCount: 1,
+  }
+  const firstProfile = { ...record(), id: 'profile-1', groupId: 'folder-1' }
+  const secondProfile = { ...record(), id: 'profile-2', name: 'Profile 2', groupId: null }
+  let secondState: BrowserWindow['state'] = 'stopped'
+  const base = setup()
+  const calls: { command: string; args?: Record<string, unknown> }[] = []
+  const { workspace } = setup({
+    call: async (command, args) => {
+      calls.push({ command, args })
+      if (command === 'browser_folder_list') return [{ ...folderRow }]
+      if (command === 'browser_window_list')
+        return [{ ...firstProfile }, { ...secondProfile, state: secondState }]
+      if (command === 'browser_workspace_poll')
+        return {
+          profiles: [{ ...firstProfile }, { ...secondProfile, state: secondState }],
+          operations: [],
+          probe: {
+            connected: true,
+            message: '内核已就绪',
+            scopeId: 'builtin-shardbrowser',
+            capabilities,
+          },
+        }
+      return base.workspace.api.call(command, args)
+    },
+  })
+
+  await workspace.initialize()
+  const initialProfiles = workspace.state.profiles
+  const initialFirstRow = workspace.state.profiles[0]
+  const initialFolders = workspace.state.folders
+  calls.length = 0
+
+  let notifications = 0
+  const unsubscribe = workspace.subscribe(() => {
+    notifications += 1
+  })
+
+  await workspace.poll()
+  assert.deepEqual(
+    calls.map((c) => c.command),
+    ['browser_workspace_poll'],
+  )
+  assert.equal(notifications, 0)
+  assert.strictEqual(workspace.state.profiles, initialProfiles)
+  assert.strictEqual(workspace.state.profiles[0], initialFirstRow)
+  assert.strictEqual(workspace.state.folders, initialFolders)
+
+  secondState = 'running'
+  await workspace.poll()
+  assert.equal(notifications, 1)
+  assert.notStrictEqual(workspace.state.profiles, initialProfiles)
+  assert.strictEqual(workspace.state.profiles[0], initialFirstRow)
+  assert.equal(workspace.state.profiles[1]?.state, 'running')
+  assert.strictEqual(workspace.state.folders, initialFolders)
+
+  unsubscribe()
+})
+
+test('poll updates folder windowCount when profile groupId membership changes', async () => {
+  const folderRow = {
+    id: 'folder-1',
+    connectionId: 'builtin-shardbrowser',
+    name: 'Folder 1',
+    note: '',
+    windowCount: 0,
+  }
+  let groupId: string | null = null
+  const base = setup()
+  const { workspace } = setup({
+    call: async (command, args) => {
+      if (command === 'browser_folder_list') return [{ ...folderRow }]
+      if (command === 'browser_window_list') return [{ ...record(), groupId }]
+      if (command === 'browser_workspace_poll')
+        return {
+          profiles: [{ ...record(), groupId }],
+          operations: [],
+          probe: {
+            connected: true,
+            message: '内核已就绪',
+            scopeId: 'builtin-shardbrowser',
+            capabilities,
+          },
+        }
+      return base.workspace.api.call(command, args)
+    },
+  })
+
+  await workspace.initialize()
+  assert.equal(workspace.state.folders[0]?.windowCount, 0)
+
+  groupId = 'folder-1'
+  await workspace.poll()
+  assert.equal(workspace.state.folders[0]?.windowCount, 1)
+})
+
+test('poll ignores stale responses from a previous Workspace generation', async () => {
+  let resolvePollA!: (value: unknown) => void
+  const { workspace } = setup({
+    call: async (command, args) => {
+      if (command === 'browser_connection_list') return [connection('a'), connection('b')]
+      if (command === 'browser_workspace_poll' && args?.connectionId === 'a') {
+        return new Promise((resolve) => {
+          resolvePollA = resolve
+        })
+      }
+      if (command === 'browser_window_list') {
+        return [record(String(args?.connectionId ?? 'a'))]
+      }
+      if (command === 'browser_connection_probe') {
+        return {
+          connected: true,
+          message: 'ok',
+          scopeId: String(args?.id ?? 'a'),
+          capabilities,
+        }
+      }
+      return []
+    },
+  })
+
+  await workspace.initialize()
+  assert.equal(workspace.state.connectionId, 'a')
+
+  const stalePoll = workspace.poll()
+  while (!resolvePollA) await Promise.resolve()
+  await workspace.select('b')
+  resolvePollA({
+    profiles: [record('a', 'running')],
+    operations: [],
+    probe: { connected: true, message: 'ok', scopeId: 'a', capabilities },
+  })
+  await stalePoll
+
+  assert.equal(workspace.state.connectionId, 'b')
+  assert.equal(workspace.state.profiles.length, 1)
+  assert.equal(workspace.state.profiles[0]?.connectionId, 'b')
+  assert.equal(workspace.state.profiles[0]?.state, 'stopped')
+})
+
+test('poll falls back to individual commands when browser_workspace_poll fails with unknown command', async () => {
+  const base = setup()
+  const calls: string[] = []
+  const { workspace } = setup({
+    call: async (command, args) => {
+      calls.push(command)
+      if (command === 'browser_workspace_poll') {
+        throw new Error('unknown command browser_workspace_poll')
+      }
+      if (command === 'browser_window_list') {
+        return [record('builtin-shardbrowser', 'running')]
+      }
+      return base.workspace.api.call(command, args)
+    },
+  })
+
+  await workspace.initialize()
+  workspace.state.profiles = [record('builtin-shardbrowser', 'stopped')]
+  calls.length = 0
+
+  await workspace.poll()
+  assert.deepEqual(calls, [
+    'browser_workspace_poll',
+    'browser_window_list',
+    'browser_operation_list',
+    'browser_connection_probe',
+  ])
+  assert.equal(workspace.state.profiles[0]?.state, 'running')
+})
+
+test('discover and attach bind external vendor profiles into the active Workspace', async () => {
+  const attachCapabilities = { ...capabilities, attach: true }
+  const bitConn = {
+    ...connection('conn-bit', 'bitbrowser'),
+    capabilities: attachCapabilities,
+    scopeId: 'bit-user-1',
+  }
+  const attachedWindow: BrowserWindow = {
+    ...record('conn-bit', 'unknown'),
+    id: 'raccoon-uuid-bit-1',
+    providerId: 'bitbrowser',
+    providerProfileId: 'bit-env-1',
+    origin: 'attached',
+    name: 'Bit Env 1',
+  }
+  const calls: { command: string; args?: Record<string, unknown> }[] = []
+  let attached = false
+  const workspace = new NativeWorkspace({
+    async call(command, args) {
+      calls.push({ command, args })
+      if (command === 'browser_connection_list') return [bitConn]
+      if (command === 'browser_connection_probe') {
+        return {
+          connected: true,
+          message: '已连接',
+          scopeId: 'bit-user-1',
+          capabilities: attachCapabilities,
+        }
+      }
+      if (command === 'browser_window_list') {
+        return attached ? [attachedWindow] : []
+      }
+      if (command === 'browser_folder_list') return []
+      if (command === 'browser_operation_list') return []
+      if (command === 'browser_profile_discover') {
+        return [
+          {
+            id: 'bit-env-1',
+            name: 'Bit Env 1',
+            kernelVersion: '134',
+            createdAt: 100,
+            providerConfig: {},
+          },
+        ]
+      }
+      if (command === 'browser_window_attach') {
+        attached = true
+        return [attachedWindow]
+      }
+      throw new Error(`unexpected ${command}`)
+    },
+  })
+
+  await workspace.initialize('conn-bit')
+  assert.equal(workspace.attachBlockReason(), null)
+
+  const remote = await workspace.discover()
+  assert.equal(remote.length, 1)
+  assert.equal(remote[0]?.id, 'bit-env-1')
+
+  const result = await workspace.attach(['bit-env-1', 'bit-env-1'])
+  assert.equal(result.length, 1)
+  assert.deepEqual(
+    calls.find((entry) => entry.command === 'browser_window_attach')?.args,
+    {
+      connectionId: 'conn-bit',
+      profileIds: ['bit-env-1'],
+    },
+  )
+  assert.equal(workspace.state.profiles[0]?.id, 'raccoon-uuid-bit-1')
+  assert.equal(workspace.state.profiles[0]?.origin, 'attached')
+})
+
+test('attachBlockReason blocks managed providers and unconfirmed scopes', async () => {
+  const { workspace } = setup()
+  await workspace.initialize()
+  assert.equal(workspace.attachBlockReason(), '此接入不支持导入已有 Profile')
+})
+
+test('proxy probe endpoint validators match Rust workbench_settings rules', () => {
+  assert.equal(isValidGeoCustomUrl(''), true)
+  assert.equal(isValidGeoCustomUrl('   '), true)
+  assert.equal(isValidGeoCustomUrl('https://geo.example.com/json'), true)
+  assert.equal(isValidGeoCustomUrl('http://127.0.0.1:8080/ip'), true)
+  assert.equal(isValidGeoCustomUrl('ftp://geo.example.com/json'), false)
+  assert.equal(isValidGeoCustomUrl('https://user:pass@geo.example.com/json'), false)
+  assert.equal(isValidGeoCustomUrl('not-a-url'), false)
+
+  assert.equal(isValidStunServer(''), true)
+  assert.equal(isValidStunServer('  '), true)
+  assert.equal(isValidStunServer('stun.cloudflare.com'), true)
+  assert.equal(isValidStunServer('stun.cloudflare.com:3478'), true)
+  assert.equal(isValidStunServer('stun://stun.l.google.com:19302/'), true)
+  assert.equal(isValidStunServer('stun.cloudflare.com:0'), false)
+  assert.equal(isValidStunServer('stun.cloudflare.com:70000'), false)
+  assert.equal(isValidStunServer('stun.cloudflare.com/path'), false)
+  assert.equal(isValidStunServer('-bad.example.com'), false)
+})
+
+test('BrowserProxyChangeIpResultSchema validates changed and unchanged exit outcomes', () => {
+  const changed = BrowserProxyChangeIpResultSchema.parse({
+    before: '203.0.113.10',
+    ip: '198.51.100.24',
+    country: 'US',
+    city: 'Los Angeles',
+    changed: true,
+  })
+  assert.equal(changed.changed, true)
+  assert.equal(changed.city, 'Los Angeles')
+
+  const unchanged = BrowserProxyChangeIpResultSchema.parse({
+    before: '203.0.113.10',
+    ip: '203.0.113.10',
+    country: 'US',
+    city: '',
+    changed: false,
+  })
+  assert.equal(unchanged.changed, false)
 })

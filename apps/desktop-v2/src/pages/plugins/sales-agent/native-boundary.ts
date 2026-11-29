@@ -2,6 +2,24 @@ import { AgentBatchPageSchema, AgentBatchViewSchema } from '@nexus/plugin-sdk/ag
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { PluginCallError } from '../../../raccoon/plugins/call'
 
+let cachedStore: typeof import('../../../raccoon/store') | null = null
+if (typeof window !== 'undefined') {
+  void import('../../../raccoon/store')
+    .then((mod) => {
+      cachedStore = mod
+    })
+    .catch(() => {})
+}
+
+export function activeWorkspaceConnectionId(): string | null {
+  return cachedStore?.workspace.state.connectionId ?? null
+}
+
+export function activeWorkspaceProviderId(connectionId: string): string | undefined {
+  return cachedStore?.workspace.state.connections.find((row) => row.id === connectionId)
+    ?.providerId
+}
+
 export function requireAgentHost() {
   if (!isTauri()) throw new Error('Ecom Agent 需要桌面应用，网页不能执行。')
 }

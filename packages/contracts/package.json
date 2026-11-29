@@ -9,6 +9,7 @@
     "./browser": "./src/browser.ts",
     "./configuration": "./src/configuration.ts",
     ".": {
+      "development": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     }

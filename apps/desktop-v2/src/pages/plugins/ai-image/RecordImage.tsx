@@ -9,7 +9,7 @@ const imageOwners = new ImageOwners(forgetImage)
 export function RecordImage({
   file,
   alt,
-  className = 'h-52 w-full',
+  className = 'h-[208px] w-full',
 }: {
   file: { id: string; mime: string }
   alt: string

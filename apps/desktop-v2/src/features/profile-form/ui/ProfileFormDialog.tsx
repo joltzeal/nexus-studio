@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { Button, DialogModal, TabPanel, Tabs } from '@proxyshard/shardx-ui-kit'
-import { InfoIcon } from '../../../shared/icons'
+import { InfoIcon, TemplateIcon } from '../../../shared/icons'
 import { isMod } from '../../../shared/lib/keyboard'
 import { commitFocusedField } from '../../../shared/lib/commitField'
 import { useUnsaved } from '../../../shared/model/unsaved'
@@ -14,7 +14,7 @@ import {
   changedTabs,
   closeProfileForm,
   formTabs,
-  isDirty,
+  formDirty,
   openProfileForm,
   passwordProblemOf,
   problemsOf,
@@ -33,15 +33,31 @@ import { ExtensionsTab } from './ExtensionsTab'
 import { isNativeRaccoon } from '../../../raccoon/runtime'
 import { nativeFormProblem } from '../../../raccoon/profile-form-adapter'
 import { NativeFormStatus } from '../../../raccoon/ProfileFormFields'
-import { useNativeForm } from '../../../raccoon/profile-form-adapter'
+import { openNativeSaveTemplateFromForm } from '../../../raccoon/SaveTemplateDialog'
+import {
+  nativeExtraLaunchArgsDirty,
+  nativeStartUrlDirty,
+  useNativeForm,
+} from '../../../raccoon/native-form-state'
 import { cloakFormProblem } from '../../../raccoon/cloak-form-adapter'
 import { bitFormProblem } from '../../../raccoon/bit-form-adapter'
+import { otherFormProblem } from '../../../raccoon/other-provider-form-adapter'
 import { CloakBasicsTab } from './CloakBasicsTab'
 import { CloakFingerprintTab } from './CloakFingerprintTab'
 import { CloakProxyTab } from './CloakProxyTab'
 import { BitBasicsTab } from './BitBasicsTab'
 import { BitFingerprintTab } from './BitFingerprintTab'
-import { bitTabProblems, cloakTabProblems } from '../model/profile-form-rules'
+import {
+  AdspowerBasicsTab,
+  AliasBasicsTab,
+  AliasFingerprintTab,
+} from './OtherProviderTabs'
+import {
+  adspowerTabProblems,
+  aliasTabProblems,
+  bitTabProblems,
+  cloakTabProblems,
+} from '../model/profile-form-rules'
 
 /** A tab's state in words, after its label (owner rule: never a dot alone). */
 function TabState({ text, error }: { text: string; error?: boolean }) {
@@ -82,10 +98,18 @@ export function ProfileFormDialog() {
   const { open, mode, tab, draft, status, error, session } = s
   const isCloak = s.provider === 'cloakbrowser'
   const isBit = s.provider === 'bitbrowser'
-  const isProvider = isCloak || isBit
+  const isAdspower = s.provider === 'adspower'
+  const isAlias = s.provider === 'aliasmode'
+  const isProvider = isCloak || isBit || isAdspower || isAlias
   const nameRef = useRef<HTMLInputElement>(null)
-  const dirty = isDirty(s)
+  const dirty = formDirty(s)
   const changed = changedTabs(s)
+  if (
+    isNativeRaccoon() &&
+    !isProvider &&
+    (nativeStartUrlDirty() || nativeExtraLaunchArgsDirty())
+  )
+    changed.add('basics')
   const problems = problemsOf(draft)
   // A new profile's password, while one is typed: too short, or the repeat differs.
   const passwordProblem = passwordProblemOf(s)
@@ -151,9 +175,19 @@ export function ProfileFormDialog() {
       !!problems.bit &&
       (value === 'basics' || value === 'proxy' || value === 'fingerprint') &&
       bitTabProblems(problems.bit, value)
+    const adspowerError =
+      !!problems.adspower &&
+      (value === 'basics' || value === 'proxy') &&
+      adspowerTabProblems(problems.adspower, value)
+    const aliasError =
+      !!problems.alias &&
+      (value === 'basics' || value === 'proxy' || value === 'fingerprint') &&
+      aliasTabProblems(problems.alias, value)
     const error =
       cloakError ||
       bitError ||
+      adspowerError ||
+      aliasError ||
       (value === 'basics' &&
         (!!problems.name || !!problems.notes || (!!passwordProblem && s.tried)))
     return {
@@ -198,6 +232,8 @@ export function ProfileFormDialog() {
       <span data-cloak-problem>{cloakFormProblem()}</span>
     ) : isBit && bitFormProblem() ? (
       <span>{bitFormProblem()}</span>
+    ) : (isAdspower || isAlias) && otherFormProblem() ? (
+      <span>{otherFormProblem()}</span>
     ) : isNativeRaccoon() && !isProvider && nativeFormProblem() ? (
       <NativeFormStatus />
     ) : mode === 'edit' && !dirty ? (
@@ -257,7 +293,21 @@ export function ProfileFormDialog() {
                 onChange={(v) => setProfileFormTab(v as ProfileFormTab)}
               />
             </div>
-            {mode === 'create' && !isProvider && (
+            {isNativeRaccoon() && !isProvider && !readOnly && !hidden && draft && (
+              <Button
+                variant="neutral"
+                mode="link"
+                size="3xsmall"
+                className="shrink-0"
+                data-save-as-template
+                disabled={saving}
+                leftIcon={<TemplateIcon className="size-3.5" />}
+                onClick={() => void openNativeSaveTemplateFromForm()}
+              >
+                {t('commands.saveAsTemplate')}
+              </Button>
+            )}
+            {mode === 'create' && !isProvider && !isNativeRaccoon() && (
               // The walk is about making a profile, so only its form has it. A
               // quiet link, as the (i) on a page: the form's own buttons stay Cancel and Create.
               <Button
@@ -289,11 +339,15 @@ export function ProfileFormDialog() {
                   <CloakBasicsTab draft={draft} nameRef={nameRef} />
                 ) : isBit ? (
                   <BitBasicsTab draft={draft} nameRef={nameRef} />
+                ) : isAdspower ? (
+                  <AdspowerBasicsTab draft={draft} nameRef={nameRef} />
+                ) : isAlias ? (
+                  <AliasBasicsTab draft={draft} nameRef={nameRef} />
                 ) : (
                   <BasicsTab draft={draft} nameRef={nameRef} />
                 )
               ) : tab === 'proxy' ? (
-                isCloak || isBit ? (
+                isProvider ? (
                   <CloakProxyTab draft={draft} />
                 ) : (
                   <ProxyTab draft={draft} />
@@ -303,6 +357,8 @@ export function ProfileFormDialog() {
                   <CloakFingerprintTab draft={draft} />
                 ) : isBit ? (
                   <BitFingerprintTab draft={draft} />
+                ) : isAlias ? (
+                  <AliasFingerprintTab draft={draft} />
                 ) : (
                   <FingerprintTab key={session} draft={draft} />
                 )

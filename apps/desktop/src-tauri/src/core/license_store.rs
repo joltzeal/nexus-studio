@@ -53,8 +53,15 @@ impl LicenseStore {
         )
         .map_err(|_| "无法打开授权数据库")?;
         connection
-            .execute_batch("PRAGMA secure_delete = ON; PRAGMA journal_mode = DELETE;")
+            .execute_batch("PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;")
             .map_err(|_| "无法设置授权数据库安全选项")?;
+        let _: Option<String> = connection
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+            .optional()
+            .map_err(|_| "无法启用授权数据库 WAL 模式")?;
+        connection
+            .execute_batch("PRAGMA synchronous = NORMAL;")
+            .map_err(|_| "无法设置授权数据库同步策略")?;
         Ok(connection)
     }
 

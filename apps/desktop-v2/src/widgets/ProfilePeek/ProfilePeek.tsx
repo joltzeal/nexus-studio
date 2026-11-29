@@ -39,6 +39,7 @@ import { openProfileForm, type ProfileFormTab } from '../../features/profile-for
 import { openHereInstead } from '../../features/profile-sync'
 import { useWorkspace } from '../../raccoon/store'
 import { isNativeRaccoon } from '../../raccoon/runtime'
+import { nativeCommandReason } from '../../raccoon/command-policy'
 import { ProfilePluginButtons } from '../PluginPanel/ProfilePluginButtons'
 import { AgentHistoryAction } from '../../raccoon/plugins/AgentHistoryAction'
 
@@ -54,7 +55,9 @@ export function ProfilePeek() {
     peekId ? s.profiles.find((p) => p.id === peekId) : undefined,
   )
   const providerId = useWorkspace().profiles.find((row) => row.id === peekId)?.providerId
-  const settingsOnly = providerId === 'cloakbrowser' || providerId === 'bitbrowser'
+  const settingsOnly = isNativeRaccoon()
+    ? providerId !== 'shardbrowser'
+    : providerId === 'cloakbrowser' || providerId === 'bitbrowser'
   const showExtensions = !isNativeRaccoon() || providerId === 'shardbrowser'
   const { form, loadError, retry } = usePeekForm(peekId)
 
@@ -82,23 +85,35 @@ export function ProfilePeek() {
   // A section's "Edit" opens the profile form on its tab; the section's title describes it.
   // Without Edit on a team's profile the form opens to read, and the button says View.
   const canEdit = may(shown, 'edit')
+  const editCmd = command('profile.edit')
+  const nativeEditRefusal =
+    isNativeRaccoon() && editCmd
+      ? nativeCommandReason(editCmd, { ids: [shown.id] })
+      : null
   // A team row's settings the server sends only with a right that uses it (cache.rs).
   const hidden = settingsRefusal(shown)
   const edit = (tab: ProfileFormTab) =>
     hidden && tab !== 'basics'
       ? undefined
       : (titleId: string) => (
-          <Button
-            variant="neutral"
-            mode="ghost"
-            size="3xsmall"
-            className="-my-1 -mr-1.5"
-            data-section-edit={tab}
-            aria-describedby={titleId}
-            onClick={() => openProfileForm({ mode: 'edit', id: shown.id, tab })}
-          >
-            {canEdit ? t('peek.edit') : t('peek.view')}
-          </Button>
+          <Tooltip content={nativeEditRefusal ?? undefined}>
+            <Button
+              variant="neutral"
+              mode="ghost"
+              size="3xsmall"
+              className="-my-1 -mr-1.5"
+              data-section-edit={tab}
+              aria-describedby={titleId}
+              disabled={!!nativeEditRefusal}
+              aria-description={nativeEditRefusal ?? undefined}
+              onClick={() => {
+                if (!nativeEditRefusal)
+                  openProfileForm({ mode: 'edit', id: shown.id, tab })
+              }}
+            >
+              {canEdit ? t('peek.edit') : t('peek.view')}
+            </Button>
+          </Tooltip>
         )
   // The form of the profile shown, not of the one Peek left a moment ago.
   const fingerprint = shownForm && shownForm.id === shown.id ? shownForm : null
@@ -205,7 +220,13 @@ function ProfilePeekHeader({
     !isRunning && !isStarting && runStatus.tone === 'elsewhere' && !!profile.sync?.open_on
   // A team's: no Start, or another device has it open. The button says why and does nothing.
   const blocked = !isRunning && !isStarting ? startRefusal(profile) : null
+  useWorkspace()
   const canEdit = may(profile, 'edit')
+  const editCmd = command('profile.edit')
+  const nativeEditRefusal =
+    isNativeRaccoon() && editCmd
+      ? nativeCommandReason(editCmd, { ids: [profile.id] })
+      : null
   const pill = (
     // Open elsewhere: the device name is cut before the profile's; the Sync row has it whole.
     <span
@@ -231,15 +252,20 @@ function ProfilePeekHeader({
       status={note ? <Tooltip content={note}>{pill}</Tooltip> : pill}
       extra={
         <>
-          <ProfilePluginButtons profileId={profile.id} className="max-w-16 shrink-0" />
+          <ProfilePluginButtons profileId={profile.id} className="max-w-[64px] shrink-0" />
           <AgentHistoryAction kind="window" id={profile.id} compact />
           {/* Its word goes first when the header is tight; the tooltip says it then. */}
-          <Tooltip content={canEdit ? t('peek.edit') : t('peek.view')} whenTruncated>
+          <Tooltip
+            content={nativeEditRefusal ?? (canEdit ? t('peek.edit') : t('peek.view'))}
+            whenTruncated={!nativeEditRefusal}
+          >
             <Button
               variant="neutral"
               mode="stroke"
               size="3xsmall"
               data-peek-edit
+              disabled={!!nativeEditRefusal}
+              aria-description={nativeEditRefusal ?? undefined}
               leftIcon={
                 canEdit ? (
                   <EditIcon className="size-3.5" />
@@ -247,7 +273,9 @@ function ProfilePeekHeader({
                   <PeekIcon className="size-3.5" />
                 )
               }
-              onClick={() => openProfileForm({ mode: 'edit', id: profile.id })}
+              onClick={() => {
+                if (!nativeEditRefusal) openProfileForm({ mode: 'edit', id: profile.id })
+              }}
             >
               {canEdit ? t('peek.edit') : t('peek.view')}
             </Button>

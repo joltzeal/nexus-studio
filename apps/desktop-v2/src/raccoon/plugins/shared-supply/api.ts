@@ -104,7 +104,7 @@ export const sharedSupplyRpc = defaultRpc
 export type SharedSupplyApi = ReturnType<typeof createSharedSupplyApi>
 
 export function productLabel(product: Pick<SupplyProduct, 'title' | 'id'>): string {
-  return product.title.trim() === '' ? `未命名商品 · ${product.id}` : product.title
+  return product.title.trim() === '' ? `未命名商品 / ${product.id}` : product.title
 }
 
 export type SupplyFavoriteResult = SupplyFavorite

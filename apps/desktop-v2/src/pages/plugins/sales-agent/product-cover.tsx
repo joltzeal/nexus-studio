@@ -22,8 +22,12 @@ export function AgentProductCover({ image }: { image: ProductImage }) {
     return () => observer.disconnect()
   }, [])
   return (
-    <div ref={element} className="size-10 shrink-0">
-      {visible ? <ProductImagePreview image={image} /> : <Skeleton className="size-10" />}
+    <div ref={element} className="size-[40px] shrink-0">
+      {visible ? (
+        <ProductImagePreview image={image} />
+      ) : (
+        <Skeleton className="size-[40px]" />
+      )}
     </div>
   )
 }

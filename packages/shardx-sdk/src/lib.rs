@@ -62,16 +62,21 @@ pub use host::{host_logical_cores, host_ram_bucket_gb, host_ram_gb, host_screen_
 #[cfg(feature = "control")]
 pub use motion::Motion;
 pub use profile::{
-    apply_engine_version, user_data_dir, validate_fingerprint_config, FingerprintLibrary, Profile,
+    apply_engine_version, retired_template_successor, user_data_dir, validate_fingerprint_config,
+    FingerprintLibrary, Profile,
 };
-pub use proxy::{parse_proxy, probe_udp, proxy_to_arg, ParsedProxy, ProxyScheme};
+pub use proxy::{
+    host_can_send_stun_udp, host_can_send_stun_udp_with_stun, parse_proxy, probe_udp,
+    probe_udp_with_stun, proxy_to_arg, ParsedProxy, ProxyScheme,
+};
 pub use randomize::{
-    mac_hw_configs, randomize_hardware, randomize_platform_version, settle_platform_version,
-    LINUX_PLATFORM_VERSIONS, MACOS_PLATFORM_VERSIONS, WINDOWS_PLATFORM_VERSIONS, X86_CORES,
+    is_android_release, mac_hw_configs, randomize_hardware, randomize_platform_version,
+    settle_platform_version, LINUX_PLATFORM_VERSIONS, MACOS_PLATFORM_VERSIONS,
+    WINDOWS_PLATFORM_VERSIONS, X86_CORES,
 };
 pub use runtime::{
-    default_cache_dir, engine_loads_extensions_alone, host_spec, Archive, HostSpec, ProgressCb,
-    Runtime, CHROMIUM_VERSION, PUB_BASE,
+    default_cache_dir, engine_loads_extensions_alone, host_spec, Archive, AssetSync,
+    DesktopVersions, HostSpec, ProgressCb, Runtime, CHROMIUM_VERSION, PUB_BASE,
 };
 pub use screen::{apply_screen_strategy, default_screen_mode_for, ScreenStrategy};
 
@@ -510,6 +515,26 @@ impl ShardX {
     ) -> Result<BrowserSession> {
         opts.cdp = true;
         let mut session = self.browser.launch_pinned(profile, opts).await?;
+        if session.cdp_url.is_none() {
+            let _ = session.stop().await;
+            anyhow::bail!("pinned engine did not expose a CDP endpoint");
+        }
+        Ok(session)
+    }
+
+    /// Launch a locally pinned identity with CDP and abandon the launch if
+    /// `cancelled` becomes true before the engine process is spawned.
+    pub async fn launch_pinned_cdp_checked(
+        &self,
+        profile: Profile,
+        mut opts: LaunchOptions,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<BrowserSession> {
+        opts.cdp = true;
+        let mut session = self
+            .browser
+            .launch_pinned_checked(profile, opts, cancelled)
+            .await?;
         if session.cdp_url.is_none() {
             let _ = session.stop().await;
             anyhow::bail!("pinned engine did not expose a CDP endpoint");

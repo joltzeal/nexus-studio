@@ -29,6 +29,8 @@ export type DataRootInfo = {
   /** False while the data still sits in the config dir. */
   custom: boolean;
   migrating: boolean;
+  defaultPath?: string;
+  previousPath?: string;
 };
 
 /** Progress of a data-root move, as `data-migration` events carry it. */

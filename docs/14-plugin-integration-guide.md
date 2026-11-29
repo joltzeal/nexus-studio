@@ -3,12 +3,13 @@
 ## 1. 文档目的
 
 本文规定 Raccoon 插件的开发、接入、运行与验收边界，涵盖代理、地址生成、共享货源、平台账号、接码、图片生成、浏览器环境配置、列表监控、同步、邮箱和商品能力。
-插件负责实现能力，主程序通过统一 `WindowService` 负责业务窗口、Provider 分派、
+插件负责实现能力，主程序通过统一 `WindowService` 负责各 Workspace（`connectionId`）下的 Profile（内部记录 `WindowRecord` v2）、Folder、Provider 分派、
 连接范围、权限决策、密钥引用和统一交互。
-窗口使用 `WindowRecord` v2 与
+Profile 使用 `WindowRecord` v2 与
 `BrowserBinding { provider_id, connection_id, profile_id }`；
-Raccoon UUID 是插件关联的 `windowId`，不以厂商环境 ID 代替。
-内置 Provider 管理 CloakBrowser 进程，外部环境由厂商应用管理，Raccoon 通过 Local API 调用。
+Raccoon UUID 是插件关联的 `windowId`（Profile UUID），不以厂商环境 ID 代替。
+`ProviderRegistry` 当前接入受管内核 Provider（ShardBrowser、CloakBrowser、AliasMode）与外部本机 API Provider（AdsPower、BitBrowser；Camoufox 仍为占位）。
+在删除 `studio.proxy-pool` 的代理条目或订阅前，宿主 `plugin_service::guard_proxy_pool_delete` 会跨全部 Workspace 检查 Profile 与未结操作引用，防止误删其他连接仍在使用的代理。
 
 宿主侧已实现发现、安装、登记表、受管进程、权限检查点与窗口启动阻断，
 代码位于 `apps/desktop/src-tauri/src/core/plugin_host`，实际边界与限制见
@@ -520,21 +521,20 @@ interface PluginResponse<T> {
 
 ### 10.1 页面入口与主程序版本
 
-从 Raccoon `0.1.8` 起，插件中心二级导航由 `plugin_catalog` 动态生成，
-不需要把插件 ID 加进 `AppShell` 的固定菜单。
+在 `0.2` 唯一桌面前端 `apps/desktop-v2` 中（旧版 `0.1` 的 `apps/desktop/src/features/plugins/plugin-page.tsx` 已退役），侧栏可折叠 `Plugins` 分组由 `plugin_catalog` 动态生成，
+不需要把插件 ID 硬编码进侧栏固定菜单。
 记录必须已启用且不是 `available`；标签直接使用 manifest 对应的宿主名称，
-路由使用 `plugin:<id>`，不依赖名称唯一性。启动中、重试中的插件也保留入口。
-安装与卸载成功后立即刷新，后台变化每 5 秒检查一次；目录错误不会清空已有菜单。
+导航路由按插件 ID 隔离，不依赖名称唯一性。启动中、重试中的插件也保留入口。
+安装与卸载成功后立即刷新，后台变化定期同步；目录读取错误不会清空已有菜单。
 
 导航入口和专用操作界面是两层能力：
 
-- 任意通过宿主校验并启用的插件都有通用详情页，展示状态、版本、能力与方法数量。
-- 需要专用表单、表格或工作流时，在
-  `apps/desktop/src/features/plugins/plugin-page.tsx` 登记随应用发布的 React 页面适配器，
-  通过现有 `plugin_call` 调用能力；SIM8 已登记。主程序不从插件包远程加载 React 代码。
-- 只上传 `.nexuspkg` 不会把新前端页面添加到旧版主程序；
-  新增专用页面需要发布主程序，插件数据和插件包仍独立管理。
-- `window.sync` 插件的通用详情页提供“前往窗口管理”，复用窗口页已有同步流程。
+- 任意通过宿主校验并启用的插件都有通用详情视图，展示状态、版本、能力与方法数量。
+- 需要专用列表、Peek 面板、表单或工作流时，在
+  `apps/desktop-v2/src/pages/plugins/PluginPage.tsx` 通过 `React.lazy` 登记随应用发布的页面组件（源码位于 `apps/desktop-v2/src/pages/plugins/<plugin>/`，受控 RPC 与领域解析位于 `apps/desktop-v2/src/raccoon/plugins/<plugin>/`），统一使用 `PluginPageLayout` 与 `plugin_call` 调用能力；主程序不从插件包远程加载 React 代码。
+- 只上传 `.nexuspkg` 不会把新前端专用页面添加到旧版主程序；
+  新增专用页面需要随主程序发布，插件私有数据和插件包仍独立管理（声明式 `@nexus/plugin-sdk/ui` Profile 面板则按第 6 节协议渲染）。
+- `window.sync` 插件的通用详情页提供工作台跳转入口，复用已有同步流程。
 
 ## 11. 开发与测试要求
 

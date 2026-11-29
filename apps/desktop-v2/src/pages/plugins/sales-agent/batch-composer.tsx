@@ -1,6 +1,6 @@
 import { useState, type DragEvent, type Dispatch, type SetStateAction } from 'react'
 import type { AgentBatchView } from '@nexus/plugin-sdk/agent'
-import { ChevronLeft, ChevronRight, GripVertical, Plus, RefreshCw, X } from './icons'
+import { GripVertical, Plus, RefreshCw, X } from './icons'
 import {
   Alert,
   AlertDescription,
@@ -34,6 +34,9 @@ import {
 } from './controls'
 
 import { Checkbox, Input, Textarea, cn } from '@proxyshard/shardx-ui-kit'
+import { DeleteIcon, EditIcon } from '../../../shared/icons'
+import { ListColumn } from '../../../shared/ui/ListColumn'
+import { PluginBulkAction, PluginBulkBar } from '../PluginControls'
 
 import {
   agentError,
@@ -61,7 +64,9 @@ import { PRESET_LABELS } from './state'
 import { useAgentQuery } from './use-query'
 import { PreflightPanel } from './preflight-panel'
 import { WorkspaceLibrary } from './workspace-library'
+import { activeWorkspaceProviderId } from './native-boundary'
 import { useAgentConnection, useAgentRequestScope } from './scope'
+import { confirmModal } from '../../../shared/lib/confirm'
 
 const DRAG_TYPE = 'application/x-nexus-sales-agent-products'
 const PROVIDERS: Record<string, string> = {
@@ -76,7 +81,7 @@ const ACCOUNT_STATES: Record<NonNullable<AgentTarget['account']>['status'], stri
   active: '正常',
   pending: '待验证',
   limited: '受限',
-  blocked: '封禁 · blocked',
+  blocked: '封禁 / blocked',
 }
 
 export function BatchComposer({
@@ -106,8 +111,6 @@ export function BatchComposer({
   const [windowQuery, setWindowQuery] = useState('')
   const [windowFilter, setWindowFilter] = useState('all')
   const [windowAccountFilter, setWindowAccountFilter] = useState('all')
-  const [windowPage, setWindowPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
   const [picker, setPicker] = useState(false)
   const [editing, setEditing] = useState<string[] | null>(null)
   const [confirming, setConfirming] = useState(false)
@@ -151,12 +154,6 @@ export function BatchComposer({
           ? target.account === null
           : target.account?.status === windowAccountFilter)),
   )
-  const pages = Math.max(1, Math.ceil(windowsVisible.length / pageSize))
-  const currentPage = Math.min(windowPage, pages)
-  const windowRows = windowsVisible.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize,
-  )
   const dependencyError =
     accountsUnavailable ??
     (draft.preset === 'post_listing' ? productsUnavailable : null) ??
@@ -186,6 +183,20 @@ export function BatchComposer({
     } catch (cause) {
       toast.error(agentError(cause))
     }
+  }
+
+  function removeProducts(ids: string[]) {
+    if (locked || !ids.length) return
+    setDraft((previous) => {
+      let next = previous
+      for (const id of ids) next = removeDraftProduct(next, id)
+      return next
+    })
+    setSelectedProducts((previous) => {
+      const next = new Set(previous)
+      for (const id of ids) next.delete(id)
+      return next
+    })
   }
 
   function drag(event: DragEvent, id: string) {
@@ -223,9 +234,34 @@ export function BatchComposer({
       // Re-read eligibility immediately before freezing the request; blocked updates must win.
       const freshTargets = retry ? [] : await listAgentTargets(connectionId)
       if (!current()) return
+      const activeProviderId = activeWorkspaceProviderId(connectionId)
+      const directTargets = freshTargets.filter(
+        (target) =>
+          draft.windowIds.includes(target.id) &&
+          target.direct &&
+          (activeProviderId
+            ? activeProviderId === 'shardbrowser'
+            : target.provider === 'shardbrowser'),
+      )
+      if (!retry && directTargets.length > 0) {
+        const confirmed = await confirmModal({
+          title:
+            directTargets.length === 1
+              ? `“${directTargets[0].name}”将直连执行`
+              : `${directTargets.length} 个执行Profile将直连`,
+          message:
+            '这些 Profile 未配置代理，浏览器会使用本机网络出口，网站可能看到真实地址。确认后仅对本次批次生效。',
+          items: directTargets.map((target) => ({
+            label: target.name,
+            note: target.account?.account ?? '未关联账号',
+          })),
+          confirmLabel: '仍然直连执行',
+        })
+        if (!current() || !confirmed) return
+      }
       const input = retry
         ? submission.original()
-        : submission.prepare(draft, freshTargets)
+        : submission.prepare(draft, freshTargets, directTargets.length > 0)
       if (!retry) {
         const preflight = await checkAgentPreflight(input, connectionId)
         if (!current()) return
@@ -283,10 +319,10 @@ export function BatchComposer({
               )
             }
           />
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere [&>span]:text-help [&>span]:text-text-sub-600">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
             <strong>{target.name}</strong>
-            <span>
-              {target.account?.account ?? '账号未关联 / 不可见'} ·{' '}
+            <span className="text-help text-text-sub-600">
+              {target.account?.account ?? '账号未关联 / 不可见'} —{' '}
               {PROVIDERS[target.provider] ?? target.provider}
             </span>
           </div>
@@ -303,7 +339,7 @@ export function BatchComposer({
           <>
             <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
               <span className="text-text-sub-600">
-                {products.length} 件商品 · 拖到此处或点击分配
+                {products.length} 件商品 — 拖到此处或点击分配
               </span>
               <Button
                 variant="outline"
@@ -324,13 +360,15 @@ export function BatchComposer({
                 {product.images[0] ? (
                   <AgentProductCover image={product.images[0]} />
                 ) : (
-                  <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-control bg-bg-weak-50 text-micro text-text-soft-400">
+                  <span className="inline-flex size-[40px] shrink-0 items-center justify-center rounded-control bg-bg-weak-50 text-micro text-text-soft-400">
                     无图
                   </span>
                 )}
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere [&>span]:text-help [&>span]:text-text-sub-600">
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
                   <strong>{product.name}</strong>
-                  <span>{effectiveProduct(draft, product).title || '待补标题'}</span>
+                  <span className="text-help text-text-sub-600">
+                    {effectiveProduct(draft, product).title || '待补标题'}
+                  </span>
                 </span>
                 <Button
                   size="icon"
@@ -404,69 +442,73 @@ export function BatchComposer({
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <WorkspaceLibrary
-        draft={draft}
-        locked={busy || uncertain}
-        onLockChange={setWorkspaceLocked}
-        onLoaded={(loaded) => {
-          setDraft(loaded)
-          setAttempt((value) => value + 1)
-        }}
-      />
-      <FieldGroup className="grid min-w-0 grid-cols-2 gap-3">
-        <Field>
-          <FieldLabel htmlFor="agent-preset">任务预设</FieldLabel>
-          <LabeledSelect
-            id="agent-preset"
-            ariaLabel="任务预设"
-            value={draft.preset}
-            disabled={locked}
-            options={Object.entries(PRESET_LABELS).map(([value, label]) => ({
-              value,
-              label,
-            }))}
-            onValueChange={(preset) => {
-              if (
-                preset === 'post_listing' ||
-                preset === 'inspect_accounts' ||
-                preset === 'message'
-              )
-                setDraft((previous) => ({ ...previous, preset }))
+      <div className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+        <div className="flex flex-col gap-3">
+          <WorkspaceLibrary
+            draft={draft}
+            locked={busy || uncertain}
+            onLockChange={setWorkspaceLocked}
+            onLoaded={(loaded) => {
+              setDraft(loaded)
+              setAttempt((value) => value + 1)
             }}
           />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="agent-concurrency">同时执行Profile数</FieldLabel>
-          <Input
-            inputSize="xsmall"
-            id="agent-concurrency"
-            type="number"
-            min={1}
-            max={10}
-            value={draft.concurrency}
-            disabled={locked}
-            onChange={(event) =>
-              setDraft((previous) => ({
-                ...previous,
-                concurrency: event.target.valueAsNumber,
-              }))
-            }
-          />
-        </Field>
-        <Field className="col-span-full">
-          <FieldLabel htmlFor="agent-instruction">任务指令（选填）</FieldLabel>
-          <Textarea
-            id="agent-instruction"
-            value={draft.instruction}
-            maxLength={4000}
-            disabled={locked}
-            placeholder="补充本批次要求；商品与Profile归属以明确分配为准"
-            onChange={(event) =>
-              setDraft((previous) => ({ ...previous, instruction: event.target.value }))
-            }
-          />
-        </Field>
-      </FieldGroup>
+          <FieldGroup className="grid min-w-0 grid-cols-2 gap-3">
+            <Field>
+              <FieldLabel htmlFor="agent-preset">任务预设</FieldLabel>
+              <LabeledSelect
+                id="agent-preset"
+                ariaLabel="任务预设"
+                value={draft.preset}
+                disabled={locked}
+                options={Object.entries(PRESET_LABELS).map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+                onValueChange={(preset) => {
+                  if (
+                    preset === 'post_listing' ||
+                    preset === 'inspect_accounts' ||
+                    preset === 'message'
+                  )
+                    setDraft((previous) => ({ ...previous, preset }))
+                }}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="agent-concurrency">同时执行Profile数</FieldLabel>
+              <Input
+                inputSize="xsmall"
+                id="agent-concurrency"
+                type="number"
+                min={1}
+                max={10}
+                value={draft.concurrency}
+                disabled={locked}
+                onChange={(event) =>
+                  setDraft((previous) => ({
+                    ...previous,
+                    concurrency: event.target.valueAsNumber,
+                  }))
+                }
+              />
+            </Field>
+            <Field className="col-span-full">
+              <FieldLabel htmlFor="agent-instruction">任务指令（选填）</FieldLabel>
+              <Textarea
+                id="agent-instruction"
+                value={draft.instruction}
+                maxLength={4000}
+                disabled={locked}
+                placeholder="补充本批次要求；商品与Profile归属以明确分配为准"
+                onChange={(event) =>
+                  setDraft((previous) => ({ ...previous, instruction: event.target.value }))
+                }
+              />
+            </Field>
+          </FieldGroup>
+        </div>
+      </div>
       {dependencyError ? (
         <Alert variant="destructive">
           <AlertDescription>{dependencyError}</AlertDescription>
@@ -503,13 +545,13 @@ export function BatchComposer({
       ) : null}
       <div
         className={cn(
-          'grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] gap-3',
+          'grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] gap-panel',
           draft.preset !== 'post_listing' && 'grid-cols-1!',
         )}
       >
         {draft.preset === 'post_listing' ? (
           <section
-            className="flex h-[460px] min-w-0 flex-col overflow-hidden rounded-control border border-stroke-soft-200 bg-bg-white-0"
+            className="flex h-[480px] min-w-0 flex-col overflow-hidden rounded-surface bg-bg-raised shadow-(--shadow-xs)"
             aria-label="本批次商品"
             onDragOver={(event) => {
               if (!locked) event.preventDefault()
@@ -517,15 +559,26 @@ export function BatchComposer({
             onDrop={(event) => drop(event, null)}
           >
             <div className="flex min-w-0 items-center justify-between gap-2 p-3">
-              <strong>本批次商品 · {draft.products.length}</strong>
-              <Button
-                variant="outline"
-                disabled={locked || !!productsUnavailable}
-                onClick={() => setPicker(true)}
-              >
-                <Plus data-icon="inline-start" />
-                商品库选择
-              </Button>
+              <strong className="text-ui">本批次商品 / {draft.products.length}</strong>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="ghost"
+                  disabled={locked || !draft.products.length}
+                  onClick={() =>
+                    setEditing(draft.products.map((product) => product.id))
+                  }
+                >
+                  编辑全部资料
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={locked || !!productsUnavailable}
+                  onClick={() => setPicker(true)}
+                >
+                  <Plus data-icon="inline-start" />
+                  商品库选择
+                </Button>
+              </div>
             </div>
             <div className="flex min-w-0 items-center gap-2 px-3 pb-2 text-help [&>*]:min-w-0 [&>*]:flex-1">
               <Input
@@ -546,142 +599,164 @@ export function BatchComposer({
                 ]}
               />
             </div>
-            <div className="flex min-w-0 items-center gap-2 px-3 pb-2 text-help [&>*]:min-w-0 [&>*]:flex-1">
-              <Checkbox
-                checked={allSelected}
-                indeterminate={
-                  !allSelected &&
-                  productsVisible.some((product) => selectedProducts.has(product.id))
-                }
-                aria-label="全选当前筛选商品"
-                disabled={locked || !productsVisible.length}
-                onCheckedChange={(checked) =>
-                  setSelectedProducts((previous) => {
-                    const next = new Set(previous)
-                    for (const product of productsVisible) {
-                      if (checked === true) next.add(product.id)
-                      else next.delete(product.id)
-                    }
-                    return next
-                  })
-                }
-              />
-              <span>已勾选 {selectedProducts.size} 件</span>
-              <Button
-                variant="ghost"
-                disabled={locked || !draft.products.length}
-                onClick={() =>
-                  setEditing(
-                    selectedProducts.size
-                      ? [...selectedProducts]
-                      : draft.products.map((product) => product.id),
-                  )
-                }
-              >
-                批量编辑资料
-              </Button>
-              <Button
-                variant="ghost"
-                disabled={locked || !selectedProducts.size}
-                onClick={() => assign([...selectedProducts], null)}
-              >
-                取消分配
-              </Button>
-            </div>
-            <div className="min-h-0 flex-1 space-y-2 overflow-auto overscroll-contain border-t border-stroke-soft-200 p-2">
-              {productsVisible.map((product) => {
-                const problems = listingProblems(draft, product)
-                const assignedTo = draft.assignments[product.id]
-                return (
-                  <div
-                    key={product.id}
-                    className="flex min-w-0 items-center gap-2 border-b border-stroke-soft-200 p-2 text-help aria-selected:bg-bg-weak-50 [&[draggable=true]]:cursor-grab"
-                    draggable={!locked}
-                    onDragStart={(event) => drag(event, product.id)}
-                  >
-                    <Checkbox
-                      checked={selectedProducts.has(product.id)}
-                      disabled={locked}
-                      aria-label={`勾选 ${product.name}`}
-                      onCheckedChange={(checked) =>
-                        setSelectedProducts((previous) => {
-                          const next = new Set(previous)
-                          if (checked === true) next.add(product.id)
-                          else next.delete(product.id)
-                          return next
-                        })
+            <div className="flex min-w-0 items-center justify-between gap-2 px-3 pb-2 text-help">
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  checked={allSelected}
+                  indeterminate={
+                    !allSelected &&
+                    productsVisible.some((product) => selectedProducts.has(product.id))
+                  }
+                  aria-label="全选当前筛选商品"
+                  disabled={locked || !productsVisible.length}
+                  onCheckedChange={(checked) =>
+                    setSelectedProducts((previous) => {
+                      const next = new Set(previous)
+                      for (const product of productsVisible) {
+                        if (checked === true) next.add(product.id)
+                        else next.delete(product.id)
                       }
-                    />
-                    <GripVertical
-                      aria-hidden="true"
-                      className="w-3 shrink-0 text-icon-sub-600"
-                    />
-                    {product.images[0] ? (
-                      <AgentProductCover image={product.images[0]} />
-                    ) : (
-                      <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-control bg-bg-weak-50 text-micro text-text-soft-400">
-                        无图
-                      </span>
-                    )}
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere [&>span]:text-help [&>span]:text-text-sub-600">
-                      <strong>{product.name}</strong>
-                      <span>
-                        {assignedTo
-                          ? `→ ${byId.get(assignedTo)?.name ?? 'Profile不可见'}`
-                          : '未分配Profile'}
-                      </span>
-                      <span>
-                        {problems.length
-                          ? problems.join(' · ')
-                          : `${effectiveProduct(draft, product).currency} ${effectiveProduct(draft, product).price}`}
-                      </span>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      disabled={locked}
-                      aria-label={`编辑 ${product.name}`}
-                      onClick={() => setEditing([product.id])}
-                    >
-                      编辑
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      disabled={locked}
-                      aria-label={`移除商品 ${product.name}`}
-                      onClick={() => {
-                        setDraft((previous) => removeDraftProduct(previous, product.id))
-                        setSelectedProducts((previous) => {
-                          const next = new Set(previous)
-                          next.delete(product.id)
-                          return next
-                        })
-                      }}
-                    >
-                      <X />
-                    </Button>
-                  </div>
-                )
-              })}
-              {!productsVisible.length ? (
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyTitle>尚无匹配商品</EmptyTitle>
-                    <EmptyDescription>
-                      从商品库选择，勾选后使用右侧分配按钮；也可拖放或拖回此处取消分配。
-                    </EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              ) : null}
+                      return next
+                    })
+                  }
+                />
+                <span className="text-text-sub-600 tabular-nums">
+                  共 {productsVisible.length} 件匹配
+                </span>
+              </div>
+              {selectedProducts.size > 0 && (
+                <span className="text-text-sub-600 tabular-nums">
+                  已勾选 {selectedProducts.size} 件
+                </span>
+              )}
             </div>
+            <ListColumn className="border-t border-stroke-soft-200">
+              <PluginBulkBar
+                count={selectedProducts.size}
+                onClear={() => setSelectedProducts(new Set())}
+              >
+                {(narrow) => (
+                  <>
+                    <PluginBulkAction
+                      label="批量编辑资料"
+                      icon={<EditIcon className="size-3.5" />}
+                      narrow={narrow}
+                      keepLabel
+                      disabled={locked}
+                      onClick={() => setEditing([...selectedProducts])}
+                    />
+                    <PluginBulkAction
+                      label="取消分配"
+                      narrow={narrow}
+                      disabled={locked}
+                      onClick={() => assign([...selectedProducts], null)}
+                    />
+                    <PluginBulkAction
+                      label="移除商品"
+                      icon={<DeleteIcon className="size-3.5" />}
+                      narrow={narrow}
+                      danger
+                      disabled={locked}
+                      onClick={() => removeProducts([...selectedProducts])}
+                    />
+                  </>
+                )}
+              </PluginBulkBar>
+              <div
+                className={cn(
+                  'min-h-0 flex-1 space-y-2 overflow-auto overscroll-contain p-2',
+                  selectedProducts.size > 0 && 'pb-[64px]',
+                )}
+              >
+                {productsVisible.map((product) => {
+                  const itemProblems = listingProblems(draft, product)
+                  const assignedTo = draft.assignments[product.id]
+                  return (
+                    <div
+                      key={product.id}
+                      className="flex min-w-0 items-center gap-2 border-b border-stroke-soft-200 p-2 text-help aria-selected:bg-bg-active [&[draggable=true]]:cursor-grab"
+                      draggable={!locked}
+                      onDragStart={(event) => drag(event, product.id)}
+                    >
+                      <Checkbox
+                        checked={selectedProducts.has(product.id)}
+                        disabled={locked}
+                        aria-label={`勾选 ${product.name}`}
+                        onCheckedChange={(checked) =>
+                          setSelectedProducts((previous) => {
+                            const next = new Set(previous)
+                            if (checked === true) next.add(product.id)
+                            else next.delete(product.id)
+                            return next
+                          })
+                        }
+                      />
+                      <GripVertical
+                        aria-hidden="true"
+                        className="w-[12px] shrink-0 text-icon-sub-600"
+                      />
+                      {product.images[0] ? (
+                        <AgentProductCover image={product.images[0]} />
+                      ) : (
+                        <span className="inline-flex size-[40px] shrink-0 items-center justify-center rounded-control bg-bg-weak-50 text-micro text-text-soft-400">
+                          无图
+                        </span>
+                      )}
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
+                        <strong>{product.name}</strong>
+                        <span className="text-help text-text-sub-600">
+                          {assignedTo
+                            ? `→ ${byId.get(assignedTo)?.name ?? 'Profile不可见'}`
+                            : '未分配Profile'}
+                        </span>
+                        <span className="text-help text-text-sub-600">
+                          {itemProblems.length
+                            ? itemProblems.join(' / ')
+                            : `${effectiveProduct(draft, product).currency} ${effectiveProduct(draft, product).price}`}
+                        </span>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        disabled={locked}
+                        aria-label={`编辑 ${product.name}`}
+                        onClick={() => setEditing([product.id])}
+                      >
+                        编辑
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        disabled={locked}
+                        aria-label={`移除商品 ${product.name}`}
+                        onClick={() => removeProducts([product.id])}
+                      >
+                        <X />
+                      </Button>
+                    </div>
+                  )
+                })}
+                {!productsVisible.length ? (
+                  <Empty>
+                    <EmptyHeader>
+                      <EmptyTitle>尚无匹配商品</EmptyTitle>
+                      <EmptyDescription>
+                        从商品库选择，勾选后使用右侧分配按钮；也可拖放或拖回此处取消分配。
+                      </EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
+                ) : null}
+              </div>
+            </ListColumn>
           </section>
         ) : null}
         <section
-          className="flex h-[460px] min-w-0 flex-col overflow-hidden rounded-control border border-stroke-soft-200 bg-bg-white-0"
+          className="flex h-[480px] min-w-0 flex-col overflow-hidden rounded-surface bg-bg-raised shadow-(--shadow-xs)"
           aria-label="执行Profile"
         >
           <div className="flex min-w-0 items-center justify-between gap-2 p-3">
-            <strong>执行Profile · 已选 {draft.windowIds.length} / 100</strong>
+            <strong className="text-ui">
+              执行Profile — 已选 {draft.windowIds.length} / 100
+            </strong>
             <Button
               variant="outline"
               disabled={locked || targets.loading}
@@ -697,10 +772,7 @@ export function BatchComposer({
               aria-label="搜索执行Profile"
               placeholder="搜索Profile、账号或浏览器"
               value={windowQuery}
-              onChange={(event) => {
-                setWindowQuery(event.target.value)
-                setWindowPage(1)
-              }}
+              onChange={(event) => setWindowQuery(event.target.value)}
             />
             <LabeledSelect
               ariaLabel="执行Profile筛选"
@@ -709,10 +781,7 @@ export function BatchComposer({
                 { value: 'all', label: '全部Profile' },
                 { value: 'selected', label: '已选Profile' },
               ]}
-              onValueChange={(value) => {
-                setWindowFilter(value)
-                setWindowPage(1)
-              }}
+              onValueChange={setWindowFilter}
             />
             <LabeledSelect
               ariaLabel="执行Profile账号状态筛选"
@@ -725,46 +794,48 @@ export function BatchComposer({
                 })),
                 { value: 'unknown', label: '未关联 / 未知' },
               ]}
-              onValueChange={(value) => {
-                setWindowAccountFilter(value)
-                setWindowPage(1)
-              }}
+              onValueChange={setWindowAccountFilter}
             />
           </div>
-          <div className="flex min-w-0 items-center gap-2 px-3 pb-2 text-help [&>*]:min-w-0 [&>*]:flex-1">
-            <Button
-              variant="ghost"
-              disabled={locked || !windowRows.some((target) => !target.unavailable)}
-              onClick={() => {
-                const ids = [
-                  ...new Set([
-                    ...draft.windowIds,
-                    ...windowRows
-                      .filter((target) => !target.unavailable)
-                      .map((target) => target.id),
-                  ]),
-                ]
-                if (ids.length > 100) toast.error('每批最多 100 个Profile，请减少选择。')
-                else updateWindows(ids)
-              }}
-            >
-              选择本页可用Profile
-            </Button>
-            <Button
-              variant="ghost"
-              disabled={locked || !draft.windowIds.length}
-              onClick={() => updateWindows([])}
-            >
-              清空Profile选择
-            </Button>
+          <div className="flex min-w-0 items-center justify-between gap-2 px-3 pb-2 text-help">
+            <span className="text-text-sub-600 tabular-nums">
+              共 {windowsVisible.length} 个匹配 Profile
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="ghost"
+                disabled={locked || !windowsVisible.some((target) => !target.unavailable)}
+                onClick={() => {
+                  const ids = [
+                    ...new Set([
+                      ...draft.windowIds,
+                      ...windowsVisible
+                        .filter((target) => !target.unavailable)
+                        .map((target) => target.id),
+                    ]),
+                  ]
+                  if (ids.length > 100) toast.error('每批最多 100 个Profile，请减少选择。')
+                  else updateWindows(ids)
+                }}
+              >
+                选择可用Profile
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={locked || !draft.windowIds.length}
+                onClick={() => updateWindows([])}
+              >
+                清空Profile选择
+              </Button>
+            </div>
           </div>
           <div
             className="min-h-0 flex-1 space-y-2 overflow-auto overscroll-contain border-t border-stroke-soft-200 p-2"
             aria-busy={targets.loading}
           >
-            {targets.loading ? <Skeleton className="h-24 w-full" /> : null}
-            {windowRows.map(windowCard)}
-            {targets.data && !windowRows.length ? (
+            {targets.loading ? <Skeleton className="h-[96px] w-full" /> : null}
+            {windowsVisible.map(windowCard)}
+            {targets.data && !windowsVisible.length ? (
               <Empty>
                 <EmptyHeader>
                   <EmptyTitle>没有匹配Profile</EmptyTitle>
@@ -775,48 +846,13 @@ export function BatchComposer({
               </Empty>
             ) : null}
           </div>
-          <div className="flex min-w-0 shrink-0 items-center justify-end gap-2 overflow-x-auto border-t border-stroke-soft-200 py-2 text-help tabular-nums [&>*]:shrink-0">
-            <span>
-              共 {windowsVisible.length} 个 · {currentPage} / {pages}
-            </span>
-            <LabeledSelect
-              ariaLabel="每页执行Profile数"
-              value={String(pageSize)}
-              options={[20, 50, 100].map((value) => ({
-                value: String(value),
-                label: `${value} / 页`,
-              }))}
-              onValueChange={(value) => {
-                setPageSize(Number(value))
-                setWindowPage(1)
-              }}
-            />
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="上一页执行Profile"
-              disabled={currentPage <= 1}
-              onClick={() => setWindowPage(currentPage - 1)}
-            >
-              <ChevronLeft />
-            </Button>
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="下一页执行Profile"
-              disabled={currentPage >= pages}
-              onClick={() => setWindowPage(currentPage + 1)}
-            >
-              <ChevronRight />
-            </Button>
-          </div>
         </section>
       </div>
       {problems.length ? (
         <Alert>
           <AlertTitle>创建前还需处理 {problems.length} 项</AlertTitle>
           <AlertDescription>
-            <ul className="max-h-30 list-disc overflow-auto pl-4">
+            <ul className="max-h-[120px] list-disc overflow-auto pl-4">
               {problems.map((problem, index) => (
                 <li key={index}>{problem}</li>
               ))}
@@ -824,27 +860,31 @@ export function BatchComposer({
           </AlertDescription>
         </Alert>
       ) : null}
-      <div className="flex flex-wrap items-center justify-between gap-3 [&_p]:text-help [&_p]:text-text-sub-600">
-        <p>任务在后台执行。暂停停止后续派发；退出应用后重新打开须核对并恢复。</p>
-        <Button
-          variant="outline"
-          disabled={locked}
-          onClick={() => {
-            setPreflightReady(false)
-            setConfirming(true)
-          }}
-        >
-          运行前检查
-        </Button>
-        <Button
-          disabled={locked || !!dependencyError || problems.length > 0}
-          onClick={() => {
-            setPreflightReady(false)
-            setConfirming(true)
-          }}
-        >
-          检查并创建批次
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-surface bg-bg-raised p-3 shadow-(--shadow-xs)">
+        <p className="m-0 text-help text-text-sub-600">
+          任务在后台执行。暂停停止后续派发；退出应用后重新打开须核对并恢复。
+        </p>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            disabled={locked}
+            onClick={() => {
+              setPreflightReady(false)
+              setConfirming(true)
+            }}
+          >
+            运行前检查
+          </Button>
+          <Button
+            disabled={locked || !!dependencyError || problems.length > 0}
+            onClick={() => {
+              setPreflightReady(false)
+              setConfirming(true)
+            }}
+          >
+            检查并创建批次
+          </Button>
+        </div>
       </div>
       {picker ? (
         <ProductPicker
@@ -878,7 +918,7 @@ export function BatchComposer({
           <DialogHeader>
             <DialogTitle>确认创建任务</DialogTitle>
             <DialogDescription>
-              {PRESET_LABELS[draft.preset]} · {draft.windowIds.length} 个Profile · 并发{' '}
+              {PRESET_LABELS[draft.preset]} — {draft.windowIds.length} 个Profile — 并发{' '}
               {draft.concurrency}。
               {draft.preset === 'post_listing'
                 ? `共 ${draft.products.length} 件商品，确认后固定分配与资料快照。`
@@ -893,7 +933,7 @@ export function BatchComposer({
               <AlertTitle>运行前还需处理</AlertTitle>
               <AlertDescription>
                 {dependencyError}
-                <ul className="max-h-30 list-disc overflow-auto pl-4">
+                <ul className="max-h-[120px] list-disc overflow-auto pl-4">
                   {problems.map((problem, index) => (
                     <li key={index}>{problem}</li>
                   ))}

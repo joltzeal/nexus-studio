@@ -10,6 +10,7 @@ import {
   usePoolProxyLabel,
 } from '../../features/manage-profiles/ui/ProxyChoiceList'
 import { ChevronDownIcon } from '../../shared/icons'
+import { useT, type T } from '../../shared/i18n'
 import { FieldGroup } from '../../shared/ui/FieldGroup'
 import { ProxyFlag } from '../../shared/ui/ProxyFlag'
 import { SelectField } from '../../shared/ui/SelectField'
@@ -41,14 +42,23 @@ export type ProfileBatchDialogProps = {
   onResults?(items: readonly ProfileBatchItem[]): void | Promise<void>
 }
 
-const statuses: Record<ProfileBatchStatus, string> = {
-  pending: '待创建',
-  creating: '正在创建',
-  binding: '正在关联',
-  complete: '已完成',
-  create_failed: '创建未完成',
-  uncertain: '创建结果待核对',
-  binding_failed: '已创建，待关联',
+function statusText(status: ProfileBatchStatus, t: T): string {
+  switch (status) {
+    case 'pending':
+      return t('raccoon.batchDialog.statusPending')
+    case 'creating':
+      return t('raccoon.batchDialog.statusCreating')
+    case 'binding':
+      return t('raccoon.batchDialog.statusAssigning')
+    case 'complete':
+      return t('raccoon.batchDialog.statusComplete')
+    case 'create_failed':
+      return t('raccoon.batchDialog.statusCreateFailed')
+    case 'uncertain':
+      return t('raccoon.batchDialog.statusUncertain')
+    case 'binding_failed':
+      return t('raccoon.batchDialog.statusAssignFailed')
+  }
 }
 
 function BatchProxyField({
@@ -66,20 +76,21 @@ function BatchProxyField({
   pool: boolean
   onChange: (value: string) => void
 }) {
+  const t = useT()
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLButtonElement>(null)
   const poolLabel = usePoolProxyLabel(value)
-  const label = '所有 Profile 使用的代理'
+  const label = t('raccoon.batchDialog.proxyForAll')
   const selected = proxies.find((item) => item.id === value)
   const display =
     poolLabel ??
     (value === '__template'
-      ? '使用配置模板中的固定代理'
+      ? t('raccoon.batchDialog.usePresetProxy')
       : selected
         ? selected.name || `${selected.host}:${selected.port}`
         : value
-          ? '代理不可用'
-          : '选择代理')
+          ? t('raccoon.profileDetails.proxyUnavailable')
+          : t('raccoon.batchDialog.chooseProxy'))
   return (
     <FieldGroup label={label}>
       {(labelId) => (
@@ -115,7 +126,7 @@ function BatchProxyField({
                 value={value}
                 options={[
                   ...(template
-                    ? [{ value: '__template', label: '使用配置模板中的固定代理' }]
+                    ? [{ value: '__template', label: t('raccoon.batchDialog.usePresetProxy') }]
                     : []),
                   ...proxies.map((proxy) => ({
                     value: proxy.id,
@@ -146,6 +157,7 @@ export function ProfileBatchDialog(props: ProfileBatchDialogProps) {
 }
 
 function BatchSession(props: ProfileBatchDialogProps) {
+  const t = useT()
   const [targets] = useState(() => props.targets.map((target) => ({ ...target })))
   const [connections, setConnections] = useState<BrowserConnection[]>([])
   const [connectionId, setConnectionId] = useState(
@@ -199,7 +211,7 @@ function BatchSession(props: ProfileBatchDialogProps) {
         setLoading(false)
         if (!rows.length) {
           setLoading(false)
-          setError('尚未配置 Workspace，请先到设置添加浏览器接入')
+          setError(t('raccoon.batchDialog.noWorkspaceError'))
         }
       },
       (cause: unknown) => {
@@ -212,7 +224,7 @@ function BatchSession(props: ProfileBatchDialogProps) {
     return () => {
       current = false
     }
-  }, [attempt])
+  }, [attempt, t])
 
   useEffect(() => {
     const connection = connections.find((row) => row.id === connectionId)
@@ -250,7 +262,10 @@ function BatchSession(props: ProfileBatchDialogProps) {
   const completed = items?.filter((item) => item.status === 'complete').length ?? 0
   const problem =
     targets.length < 1 || targets.length > MAX_BATCH_PROFILES
-      ? `每批请选择 1–${MAX_BATCH_PROFILES} 个目标，当前选择 ${targets.length} 个`
+      ? t('raccoon.batchDialog.batchLimitError', {
+          max: MAX_BATCH_PROFILES,
+          n: targets.length,
+        })
       : context
         ? contextProblem(context)
         : null
@@ -263,7 +278,9 @@ function BatchSession(props: ProfileBatchDialogProps) {
         setRefreshError(null)
     } catch (cause) {
       if (mounted.current && currentAttempt === reportAttempt.current)
-        setRefreshError(`创建结果已保留，列表刷新失败。${batchError(cause)}`)
+        setRefreshError(
+          t('raccoon.batchDialog.refreshResultsFailed', { detail: batchError(cause) }),
+        )
     }
   }
 
@@ -290,6 +307,7 @@ function BatchSession(props: ProfileBatchDialogProps) {
             checkConnection: (connection, operationId) =>
               profileBatchApi.checkConnection(connection, operationId),
             create: (input) => profileBatchApi.create(input),
+            operationStatus: (id) => profileBatchApi.operationStatus(id),
             reconcile: (id) => profileBatchApi.reconcile(id),
             onBind: (targetId, profileId) =>
               callbacks.current.onBind(targetId, profileId),
@@ -349,12 +367,22 @@ function BatchSession(props: ProfileBatchDialogProps) {
   return (
     <DialogModal
       open
-      title="批量创建 Profile"
+      title={t('raccoon.batchDialog.title')}
       size="lg"
       subtitle={
         items
-          ? `已完成 ${completed}/${items.length}${stopping && busy ? ' · 正在完成当前项' : ''}`
-          : `为 ${targets.length} 个目标分别创建 Profile 并关联`
+          ? stopping && busy
+            ? t('raccoon.batchDialog.progressStopping', {
+                done: completed,
+                total: items.length,
+              })
+            : t('raccoon.batchDialog.progressCount', {
+                done: completed,
+                total: items.length,
+              })
+          : targets.length === 1
+            ? t('raccoon.batchDialog.subtitleOne')
+            : t('raccoon.batchDialog.subtitleMany', { n: targets.length })
       }
       showClose={!busy}
       onOpenChange={(open) => {
@@ -364,7 +392,9 @@ function BatchSession(props: ProfileBatchDialogProps) {
         busy ? (
           <>
             <span className="mr-auto text-help text-text-sub-600" role="status">
-              {stopping ? '正在完成当前项' : '批量任务执行中'}
+              {stopping
+                ? t('raccoon.batchDialog.finishingCurrent')
+                : t('raccoon.batchDialog.runningBatch')}
             </span>
             <Button
               size="xsmall"
@@ -376,7 +406,7 @@ function BatchSession(props: ProfileBatchDialogProps) {
                 setStopping(true)
               }}
             >
-              完成当前项后停止
+              {t('raccoon.batchDialog.stopAfterCurrent')}
             </Button>
           </>
         ) : (
@@ -387,7 +417,7 @@ function BatchSession(props: ProfileBatchDialogProps) {
               variant="neutral"
               onClick={() => props.onOpenChange(false)}
             >
-              关闭
+              {t('windowControls.close')}
             </Button>
             {refreshError && job.current ? (
               <Button
@@ -398,7 +428,7 @@ function BatchSession(props: ProfileBatchDialogProps) {
                   if (job.current) void report(job.current)
                 }}
               >
-                刷新结果
+                {t('raccoon.batchDialog.refreshResults')}
               </Button>
             ) : null}
             {!items || completed < items.length ? (
@@ -412,7 +442,11 @@ function BatchSession(props: ProfileBatchDialogProps) {
                 }
                 onClick={() => void run()}
               >
-                {items ? '重试所选未完成项' : `创建 ${targets.length} 个 Profile 并关联`}
+                {items
+                  ? t('raccoon.batchDialog.retrySelected')
+                  : targets.length === 1
+                    ? t('raccoon.batchDialog.createOne')
+                    : t('raccoon.batchDialog.createMany', { n: targets.length })}
               </Button>
             ) : null}
           </>
@@ -432,12 +466,12 @@ function BatchSession(props: ProfileBatchDialogProps) {
             variant="neutral"
             onClick={() => setAttempt((value) => value + 1)}
           >
-            重新读取创建配置
+            {t('raccoon.batchDialog.reloadContext')}
           </Button>
         ) : null}
         {loading && !items ? (
           <p className="m-0 text-help" role="status">
-            正在读取 Workspace 配置…
+            {t('raccoon.batchDialog.readingWorkspace')}
           </p>
         ) : null}
         {!items ? (
@@ -446,10 +480,10 @@ function BatchSession(props: ProfileBatchDialogProps) {
             className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0"
           >
             <p
-              className="m-0 max-h-24 overflow-auto text-help text-text-sub-600"
-              aria-label="本批目标"
+              className="m-0 max-h-[96px] overflow-auto text-help text-text-sub-600"
+              aria-label={t('raccoon.batchDialog.targetsAria')}
             >
-              {targets.map((target) => target.name).join('、')}
+              {targets.map((target) => target.name).join(', ')}
             </p>
             <SelectField
               label="Workspace"
@@ -467,10 +501,10 @@ function BatchSession(props: ProfileBatchDialogProps) {
             {context && fields ? (
               <>
                 <SelectField
-                  label="公共配置模板"
+                  label={t('raccoon.batchDialog.sharedPresetLabel')}
                   value={fields.templateId}
                   options={[
-                    { value: '', label: '新配置' },
+                    { value: '', label: t('raccoon.batchDialog.freshConfig') },
                     ...context.profiles.map((profile) => ({
                       value: profile.id,
                       label: profile.name,
@@ -479,10 +513,10 @@ function BatchSession(props: ProfileBatchDialogProps) {
                   onChange={chooseTemplate}
                 />
                 <Input
-                  label="名称前缀"
+                  label={t('raccoon.batchDialog.namePrefixLabel')}
                   inputSize="xsmall"
                   maxLength={36}
-                  placeholder="留空使用目标名称"
+                  placeholder={t('raccoon.batchDialog.namePrefixPlaceholder')}
                   value={fields.namePrefix}
                   onChange={(event) => patch({ namePrefix: event.target.value })}
                 />
@@ -491,7 +525,7 @@ function BatchSession(props: ProfileBatchDialogProps) {
                     label="Folder"
                     value={fields.groupId}
                     options={[
-                      { value: '', label: '无 Folder' },
+                      { value: '', label: t('peek.noFolder') },
                       ...context.folders.map((folder) => ({
                         value: folder.id,
                         label: folder.name,
@@ -517,11 +551,16 @@ function BatchSession(props: ProfileBatchDialogProps) {
                 </div>
                 {connection?.providerId === 'shardbrowser' ? (
                   <SelectField
-                    label="ShardBrowser 指纹"
+                    label={t('raccoon.batchDialog.browserFingerprint')}
                     value={fields.fingerprintId}
                     options={[
                       ...(fields.templateId
-                        ? [{ value: '', label: '使用配置模板中的指纹' }]
+                        ? [
+                            {
+                              value: '',
+                              label: t('raccoon.batchDialog.useSourceFingerprint'),
+                            },
+                          ]
                         : []),
                       ...context.fingerprints.map((entry) => ({
                         value: entry.id,
@@ -534,7 +573,7 @@ function BatchSession(props: ProfileBatchDialogProps) {
                 ) : null}
                 {connection?.providerId === 'aliasmode' ? (
                   <SelectField
-                    label="AliasMode 引擎"
+                    label={t('raccoon.batchDialog.aliasEngine')}
                     value={fields.aliasEngine}
                     options={[
                       { value: 'chromium', label: 'Chromium' },
@@ -549,11 +588,11 @@ function BatchSession(props: ProfileBatchDialogProps) {
                 connection?.providerId === 'shardbrowser' ||
                 connection?.providerId === 'aliasmode' ? (
                   <SelectField
-                    label="内核版本"
+                    label={t('raccoon.profileDetails.engineVersion')}
                     value={fields.kernelVersion}
                     options={[
                       ...(connection.providerId !== 'shardbrowser'
-                        ? [{ value: '__latest', label: '最新稳定版' }]
+                        ? [{ value: '__latest', label: t('raccoon.form.latestStable') }]
                         : []),
                       ...(connection.providerId === 'aliasmode'
                         ? context.aliasKernels[fields.aliasEngine]
@@ -565,9 +604,9 @@ function BatchSession(props: ProfileBatchDialogProps) {
                 ) : connection?.providerId === 'bitbrowser' &&
                   context.probe.capabilities.kernelSelection ? (
                   <Input
-                    label="厂商内核版本"
+                    label={t('raccoon.batchDialog.vendorEngineVersion')}
                     inputSize="xsmall"
-                    placeholder="留空由厂商选择"
+                    placeholder={t('raccoon.batchDialog.vendorEnginePlaceholder')}
                     value={fields.kernelVersion}
                     onChange={(event) => patch({ kernelVersion: event.target.value })}
                   />
@@ -576,7 +615,7 @@ function BatchSession(props: ProfileBatchDialogProps) {
                   <p className="m-0 text-help text-warning-text">{context.warning}</p>
                 ) : null}
                 <Input
-                  label="备注"
+                  label={t('peek.notes')}
                   inputSize="xsmall"
                   maxLength={120}
                   value={fields.note}
@@ -584,60 +623,62 @@ function BatchSession(props: ProfileBatchDialogProps) {
                 />
                 {connection?.capabilities.geoip && context.probe.capabilities.geoip ? (
                   <Checkbox
-                    label="根据代理出口匹配地区"
+                    label={t('raccoon.batchDialog.matchGeoFromProxy')}
                     checked={fields.geoip}
                     onCheckedChange={(geoip) => patch({ geoip })}
                   />
                 ) : null}
                 <div className="grid grid-cols-2 gap-3">
                   <Input
-                    label="时区"
+                    label={t('inlineEditor.timezoneLabel')}
                     inputSize="xsmall"
-                    placeholder="自动"
+                    placeholder={t('raccoon.bitForm.auto')}
                     value={fields.timezone}
                     onChange={(event) => patch({ timezone: event.target.value })}
                   />
                   <Input
-                    label="浏览器语言"
+                    label={t('inlineEditor.languageLabel')}
                     inputSize="xsmall"
-                    placeholder="自动"
+                    placeholder={t('raccoon.bitForm.auto')}
                     value={fields.locale}
                     onChange={(event) => patch({ locale: event.target.value })}
                   />
                 </div>
                 <SelectField
-                  label="窗口尺寸"
+                  label={t('raccoon.form.windowSize')}
                   value={fields.viewport}
                   options={[
-                    { value: 'default', label: '默认' },
+                    { value: 'default', label: t('raccoon.bitForm.default') },
                     { value: '1440x900', label: '1440 × 900' },
                     { value: '1920x1080', label: '1920 × 1080' },
                   ]}
                   onChange={(viewport) => patch({ viewport })}
                 />
                 <Input
-                  label="起始地址"
+                  label={t('raccoon.form.startUrl')}
                   inputSize="xsmall"
                   inputMode="url"
                   value={fields.startUrl}
                   onChange={(event) => patch({ startUrl: event.target.value })}
                 />
                 <p className="m-0 text-help text-text-sub-600">
-                  每个目标创建一个
-                  Profile，使用同一公共配置。已确认的创建与关联结果会逐项保留。
+                  {t('raccoon.batchDialog.batchSummaryNote')}
                 </p>
               </>
             ) : null}
           </fieldset>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-secondary" aria-label="批量创建结果">
+            <table
+              className="w-full text-left text-secondary"
+              aria-label={t('raccoon.batchDialog.resultsTableAria')}
+            >
               <thead>
                 <tr className="border-b border-stroke-soft-200">
-                  <th className="p-2">重试</th>
-                  <th className="p-2">目标</th>
+                  <th className="p-2">{t('sync.retry')}</th>
+                  <th className="p-2">{t('raccoon.batchDialog.colTarget')}</th>
                   <th className="p-2">Profile</th>
-                  <th className="p-2">状态</th>
+                  <th className="p-2">{t('team.colStatus')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -648,7 +689,9 @@ function BatchSession(props: ProfileBatchDialogProps) {
                   >
                     <td className="p-2">
                       <Checkbox
-                        aria-label={`选择 ${item.targetName} 的未完成项`}
+                        aria-label={t('raccoon.batchDialog.selectIncompleteAria', {
+                          name: item.targetName,
+                        })}
                         disabled={busy || item.status === 'complete'}
                         checked={selected.has(item.targetId)}
                         onCheckedChange={(checked) =>
@@ -661,8 +704,8 @@ function BatchSession(props: ProfileBatchDialogProps) {
                         }
                       />
                     </td>
-                    <td className="max-w-40 break-words p-2">{item.targetName}</td>
-                    <td className="max-w-48 break-words p-2">
+                    <td className="max-w-[160px] break-words p-2">{item.targetName}</td>
+                    <td className="max-w-[192px] break-words p-2">
                       {item.name}
                       {item.profileId ? (
                         <span className="block text-help text-text-soft-400">
@@ -670,8 +713,8 @@ function BatchSession(props: ProfileBatchDialogProps) {
                         </span>
                       ) : null}
                     </td>
-                    <td className="max-w-56 break-words p-2">
-                      <span>{statuses[item.status]}</span>
+                    <td className="max-w-[224px] break-words p-2">
+                      <span>{statusText(item.status, t)}</span>
                       {item.error ? (
                         <p className="m-0 mt-1 text-help text-error-text">{item.error}</p>
                       ) : null}

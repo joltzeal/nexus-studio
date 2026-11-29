@@ -1,85 +1,60 @@
-import { createElement, useMemo, type ReactNode } from 'react'
+import { useMemo } from 'react'
+import DOMPurify from 'dompurify'
+import { safeMailStyle } from '@nexus/plugin-contracts/mail-style'
 import { Textarea } from '@proxyshard/shardx-ui-kit'
 
-const heading = 'mt-4 mb-2 font-semibold text-text-strong-950'
-const cell = 'border border-stroke-soft-200 px-2 py-1 align-top'
-const presentation = new Map([
-  ['p', 'my-2'],
-  ['div', ''],
-  ['span', ''],
-  ['br', ''],
-  ['hr', 'my-3 border-stroke-soft-200'],
-  ['h1', `${heading} text-lg`],
-  ['h2', `${heading} text-base`],
-  ['h3', heading],
-  ['h4', heading],
-  ['h5', heading],
-  ['h6', heading],
-  ['strong', 'font-semibold'],
-  ['b', 'font-semibold'],
-  ['em', 'italic'],
-  ['i', 'italic'],
-  ['u', 'underline'],
-  ['s', 'line-through'],
-  ['small', 'text-micro'],
-  ['sub', ''],
-  ['sup', ''],
-  ['blockquote', 'my-2 border-s-2 border-stroke-soft-200 ps-3 text-text-sub-600'],
-  ['pre', 'my-2 overflow-x-auto rounded-control bg-bg-weak-50 p-2'],
-  ['code', 'font-mono'],
-  ['ul', 'my-2 list-disc ps-5'],
-  ['ol', 'my-2 list-decimal ps-5'],
-  ['li', ''],
-  ['dl', 'my-2'],
-  ['dt', 'font-semibold'],
-  ['dd', 'ps-4'],
-  ['table', 'my-2 max-w-full border-collapse'],
-  ['caption', 'mb-1 text-start font-medium'],
-  ['thead', ''],
-  ['tbody', ''],
-  ['tfoot', ''],
-  ['tr', ''],
-  ['td', cell],
-  ['th', `${cell} bg-bg-weak-50 text-start font-semibold`],
-])
-const discard = new Set([
-  'script',
-  'style',
-  'head',
-  'template',
-  'noscript',
-  'iframe',
-  'object',
-  'embed',
-  'form',
-  'textarea',
-  'select',
-  'button',
-])
+const ALLOWED_TAGS = [
+  'p',
+  'div',
+  'span',
+  'br',
+  'hr',
+  'b',
+  'strong',
+  'em',
+  'i',
+  'u',
+  's',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'blockquote',
+  'pre',
+  'code',
+  'ul',
+  'ol',
+  'li',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'tr',
+  'th',
+  'td',
+  'caption',
+  'sup',
+  'sub',
+  'small',
+]
 
-function safeNodes(parent: ParentNode, prefix = '', depth = 0): ReactNode[] {
-  if (depth >= 32) return []
-  return Array.from(parent.childNodes).flatMap((node, index): ReactNode[] => {
-    if (node.nodeType === Node.TEXT_NODE) return [node.nodeValue]
-    if (
-      !(node instanceof Element) ||
-      node.namespaceURI !== 'http://www.w3.org/1999/xhtml'
-    )
-      return []
-    const tag = node.localName
-    if (discard.has(tag)) return []
-    const key = `${prefix}.${index}`
-    const children = safeNodes(node, key, depth + 1)
-    const className = presentation.get(tag)
-    if (className === undefined) return children
-    const props = { key, className: className || undefined }
-    return [
-      tag === 'br' || tag === 'hr'
-        ? createElement(tag, props)
-        : createElement(tag, props, children),
-    ]
-  })
-}
+DOMPurify.addHook('uponSanitizeAttribute', (_node, data) => {
+  if (data.attrName !== 'style') return
+  const safe = data.attrValue
+    .split(';')
+    .flatMap((declaration) => {
+      const separator = declaration.indexOf(':')
+      if (separator <= 0) return []
+      const property = declaration.slice(0, separator).trim().toLowerCase()
+      const value = declaration.slice(separator + 1).trim()
+      return safeMailStyle(property, value) ? [`${property}: ${value}`] : []
+    })
+    .join('; ')
+  if (safe) data.attrValue = safe
+  else data.keepAttr = false
+})
 
 export function MailBody({
   html,
@@ -90,21 +65,27 @@ export function MailBody({
   body: string
   plainText: boolean
 }) {
-  const content = useMemo(() => {
-    if (!html?.trim() || plainText) return []
-    const template = document.createElement('template')
-    template.innerHTML = html
-    return safeNodes(template.content)
-  }, [html, plainText])
+  const safeHtml = useMemo(
+    () =>
+      html?.trim() && !plainText
+        ? DOMPurify.sanitize(html, {
+            ALLOWED_TAGS,
+            ALLOWED_ATTR: ['style'],
+            ALLOW_DATA_ATTR: false,
+            ALLOW_ARIA_ATTR: false,
+            FORBID_TAGS: ['a', 'img', 'iframe', 'object', 'embed', 'form', 'svg', 'math'],
+          })
+        : '',
+    [html, plainText],
+  )
 
-  return content.length ? (
+  return safeHtml ? (
     <div
       role="region"
       aria-label="邮件正文"
-      className="mt-3 min-w-0 overflow-x-auto rounded-control border border-stroke-soft-200 bg-bg-page px-3 py-2 text-secondary leading-relaxed wrap-anywhere text-text-strong-950"
-    >
-      {content}
-    </div>
+      className="mail-html mt-3 min-w-0 wrap-anywhere text-secondary text-text-strong-950"
+      dangerouslySetInnerHTML={{ __html: safeHtml }}
+    />
   ) : (
     <Textarea className="mt-3" label="邮件正文" rows={16} readOnly value={body} />
   )

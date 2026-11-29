@@ -53,6 +53,7 @@ export const target: AgentTarget = {
   name: 'UK window',
   provider: 'cloakbrowser',
   state: 'stopped',
+  direct: true,
   account: {
     id: ids.account,
     account: 'fixture@example.invalid',
@@ -65,6 +66,8 @@ export const target: AgentTarget = {
 export const nativeWindow: BrowserWindow = {
   id: ids.window,
   name: target.name,
+  protected: false,
+  temporary: false,
   providerId: 'cloakbrowser',
   connectionId: 'local',
   providerProfileId: 'profile-fixture',
@@ -92,6 +95,7 @@ export const nativeWindow: BrowserWindow = {
     operatingSystem: 'host',
     cpuCores: null,
     startUrl: 'https://www.vinted.co.uk',
+    extraLaunchArgs: '',
   },
 }
 export const batch: AgentBatchView = {

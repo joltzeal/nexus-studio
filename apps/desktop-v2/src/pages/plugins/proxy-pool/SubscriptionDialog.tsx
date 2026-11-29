@@ -190,7 +190,7 @@ export function ProxySubscriptionDialog({
                   {item.name}
                 </span>
                 <span className="text-secondary text-text-soft-400">
-                  {item.enabled ? '启用' : '停用'} · {item.memberCount} 个
+                  {item.enabled ? '启用' : '停用'} / {item.memberCount} 个
                   {item.sourceMode === 'groups' ? '分组' : '节点'}
                 </span>
               </div>
@@ -387,7 +387,7 @@ export function ProxySubscriptionDialog({
         <p className="mb-3 text-secondary text-text-sub-600">
           {preview?.nodeCount} 个节点，排除 {preview?.excludedCount} 个节点，密码已脱敏
         </p>
-        <pre className="max-h-96 overflow-auto whitespace-pre rounded-control bg-bg-weak-50 p-3 text-mono text-text-sub-600">
+        <pre className="max-h-[384px] overflow-auto whitespace-pre rounded-control bg-bg-weak-50 p-3 text-mono text-text-sub-600">
           {preview?.yaml}
         </pre>
       </Modal>

@@ -7,8 +7,8 @@
 @import "tailwindcss";
 @import "@proxyshard/shardx-ui-kit/tokens.css";
 
-/* Generate Tailwind utilities used inside the kit's prebuilt components. */
-@source "../../../node_modules/@proxyshard/shardx-ui-kit/dist";
+/* Generate Tailwind utilities used inside the kit's components. */
+@source "../../../ui-kit/src";
 
 /* The launcher's spacing scale (owner, 2026-09-28: nothing larger than before
    Phase B). Before the kit's 4 px `--spacing`, a step here was 0.25rem at the

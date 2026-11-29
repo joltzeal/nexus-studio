@@ -24,7 +24,7 @@ vi.mock('../../../raccoon/plugins/catalog', async () => {
 })
 
 describe('desktop-v2 Agent workspace', () => {
-  it('keeps preparation, durable runs and review reachable inside the application card', () => {
+  it('keeps preparation, durable runs and review reachable inside the aligned page shell', () => {
     const markup = renderToStaticMarkup(
       <SalesAgentPage connectionId="local" onManage={vi.fn()} />,
     )
@@ -40,7 +40,10 @@ describe('desktop-v2 Agent workspace', () => {
       '草稿',
     ])
       expect(markup.includes(label), label).toBe(true)
-    expect(markup).toContain('data-plugin-card')
+    expect(markup).toContain('data-list-column')
+    expect(markup).not.toContain('data-plugin-card')
+    expect(markup).not.toContain('上一页')
+    expect(markup).not.toContain('下一页')
     expect(markup).not.toContain('尚未接入')
     expect(markup).not.toContain('legacy-pages')
     expect(markup).not.toContain('text-muted-foreground')

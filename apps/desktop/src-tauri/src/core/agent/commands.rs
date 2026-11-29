@@ -49,13 +49,17 @@ pub async fn sales_agent_batch_list(
     state: State<'_, Arc<AgentService>>,
     page: Option<u32>,
     page_size: Option<u32>,
+    connection_id: Option<String>,
 ) -> Result<Value, PluginErrorPayload> {
     let service = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        service.list(PageInput {
-            page: page.unwrap_or(1),
-            page_size: page_size.unwrap_or(20),
-        })
+        service.list_for_connection(
+            PageInput {
+                page: page.unwrap_or(1),
+                page_size: page_size.unwrap_or(20),
+            },
+            connection_id,
+        )
     })
     .await
     .map_err(|_| interrupted())?
@@ -204,10 +208,15 @@ pub async fn sales_agent_workspace_list(
     kind: Option<String>,
     page: Option<u32>,
     page_size: Option<u32>,
+    connection_id: Option<String>,
 ) -> Result<Value, PluginErrorPayload> {
     run_agent(state, move |s| {
-        s.store
-            .workspace_list(kind.as_deref(), page.unwrap_or(1), page_size.unwrap_or(20))
+        s.store.workspace_list_for_connection(
+            kind.as_deref(),
+            connection_id.as_deref(),
+            page.unwrap_or(1),
+            page_size.unwrap_or(20),
+        )
     })
     .await
 }
@@ -283,10 +292,16 @@ pub async fn sales_agent_attention(
     state: State<'_, Arc<AgentService>>,
     page: Option<u32>,
     page_size: Option<u32>,
+    connection_id: Option<String>,
 ) -> Result<Value, PluginErrorPayload> {
     run_agent(state, move |s| {
-        s.store
-            .related("attention", "", page.unwrap_or(1), page_size.unwrap_or(20))
+        s.store.related_for_connection(
+            "attention",
+            "",
+            connection_id.as_deref(),
+            page.unwrap_or(1),
+            page_size.unwrap_or(20),
+        )
     })
     .await
 }

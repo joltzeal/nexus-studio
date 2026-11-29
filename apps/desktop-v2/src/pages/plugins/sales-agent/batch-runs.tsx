@@ -1,182 +1,354 @@
-import { useState } from 'react'
-import { ChevronLeft, ChevronRight, RefreshCw } from './icons'
+import { useMemo, useState } from 'react'
+import type { AgentBatchView } from '@nexus/plugin-sdk/agent'
 import {
   Alert,
-  AlertDescription,
   Badge,
   Button,
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyTitle,
-  LabeledSelect,
-  Skeleton,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from './controls'
+  DataList,
+  EmptyState,
+  Select,
+  type DataListColumn,
+} from '@proxyshard/shardx-ui-kit'
 
-import { listAgentBatches } from './api'
-import { BatchDetail } from './batch-detail'
-import { PeekIcon } from '../../../shared/icons'
-import { batchLabel, PRESET_LABELS, type EventStream } from './state'
+import { CopyIcon, EyeIcon, RefreshIcon } from '../../../shared/icons'
+import { useT } from '../../../shared/i18n'
+import { clip } from '../../../shared/lib/clipboard'
+import { toast } from '../../../shared/model/toast'
+import { ListColumn, useListEndRoom } from '../../../shared/ui/ListColumn'
+import { LoadingRows } from '../../../shared/ui/ListStates'
+import { PluginFilterRow, PluginSearch } from '../PluginFilterRow'
+import { PluginBulkAction, PluginBulkBar, focusPluginRow } from '../PluginControls'
+import { PluginRowAction } from '../PluginRowAction'
+import { agentError, controlAgentBatch, type AgentControl } from './api'
+import { fetchAllAgentBatches } from './fetch-all'
+import { BatchPeek } from './batch-detail'
+import { activeWorkspaceConnectionId } from './native-boundary'
+import { useAgentRequestScope } from './scope'
+import { batchLabel, controlReason, PRESET_LABELS, type EventStream } from './state'
 import { useAgentQuery } from './use-query'
+
 export { AgentEvents } from './agent-events'
-export { BatchDetail } from './batch-detail'
+export { BatchDetail, BatchPeek } from './batch-detail'
 
 export function BatchRuns({
+  connectionId = activeWorkspaceConnectionId(),
   selectedId,
   onSelect,
   revision,
   eventCache,
 }: {
+  connectionId?: string | null
   selectedId: string | null
   onSelect: (id: string | null) => void
   revision: number
   eventCache: Map<string, EventStream>
 }) {
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const t = useT()
   const [attempt, setAttempt] = useState(0)
+  const [keyword, setKeyword] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'ended'>('all')
+  const [selected, setSelected] = useState<Set<string>>(() => new Set())
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [bulkError, setBulkError] = useState<string | null>(null)
+  const scope = useAgentRequestScope()
+
   const list = useAgentQuery(
-    JSON.stringify([page, pageSize, attempt, revision]),
-    () => listAgentBatches(page, pageSize),
+    JSON.stringify([connectionId, attempt, revision]),
+    () => fetchAllAgentBatches(connectionId),
     3000,
   )
-  const data = list.data
-  const currentPage = data?.page ?? page
-  const pages = Math.max(1, Math.ceil((data?.total ?? 0) / pageSize))
+  const allItems = useMemo(() => list.data?.items ?? [], [list.data])
+
+  const filtered = useMemo(() => {
+    const query = keyword.trim().toLowerCase()
+    return allItems.filter((batch) => {
+      if (statusFilter === 'active') {
+        const ended =
+          (batch.state === 'completed' || batch.state === 'cancelled') &&
+          batch.attention === 0
+        if (ended) return false
+      } else if (statusFilter === 'ended') {
+        const ended =
+          (batch.state === 'completed' || batch.state === 'cancelled') &&
+          batch.attention === 0
+        if (!ended) return false
+      }
+      if (!query) return true
+      return `${batch.id} ${PRESET_LABELS[batch.preset]} ${batchLabel(batch)} ${batch.instruction}`
+        .toLowerCase()
+        .includes(query)
+    })
+  }, [allItems, keyword, statusFilter])
+
+  const selectedBatches = useMemo(
+    () => filtered.filter((batch) => selected.has(batch.id)),
+    [filtered, selected],
+  )
+  const activeSummary = useMemo(
+    () => allItems.find((batch) => batch.id === selectedId) ?? null,
+    [allItems, selectedId],
+  )
+  const bottomInset = useListEndRoom(selectedBatches.length > 0)
+
+  const pausableBatches = useMemo(
+    () =>
+      selectedBatches.filter((batch) => controlReason(batch, [], 'pause') === null),
+    [selectedBatches],
+  )
+
+  async function runBulkControl(targets: AgentBatchView[], action: AgentControl) {
+    if (bulkBusy || !targets.length) return
+    const current = scope.begin()
+    setBulkBusy(true)
+    setBulkError(null)
+    let confirmed = 0
+    const failed: string[] = []
+    try {
+      for (const target of targets) {
+        try {
+          await controlAgentBatch(target.id, action)
+          confirmed += 1
+        } catch (cause) {
+          failed.push(`${target.id.slice(0, 8)}：${agentError(cause)}`)
+        }
+      }
+      if (!current()) return
+      setAttempt((value) => value + 1)
+      if (failed.length > 0) {
+        setBulkError(
+          `已确认 ${confirmed} 个批次；${failed.length} 个未确认（${failed[0]}）`,
+        )
+      } else {
+        setSelected(new Set())
+        toast.ok(`已对 ${confirmed} 个批次执行操作`)
+      }
+    } finally {
+      if (current()) setBulkBusy(false)
+    }
+  }
+
+  const columns = useMemo<DataListColumn<AgentBatchView>[]>(
+    () => [
+      {
+        id: 'preset',
+        header: '任务预设 / 创建时间',
+        width: 'minmax(220px, 1.8fr)',
+        cell: (batch) => (
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="truncate font-medium text-text-strong-950">
+              {PRESET_LABELS[batch.preset]}
+            </span>
+            <span className="truncate text-micro text-text-soft-400 tabular-nums">
+              {new Date(batch.createdAt).toLocaleString()} / {batch.id.slice(0, 8)}
+            </span>
+          </div>
+        ),
+      },
+      {
+        id: 'state',
+        header: '状态',
+        width: '120px',
+        cell: (batch) => (
+          <Badge
+            size="small"
+            color={
+              batch.attention || batch.state === 'needs_attention'
+                ? 'error'
+                : batch.state === 'completed'
+                  ? 'success'
+                  : 'gray'
+            }
+          >
+            {batchLabel(batch)}
+          </Badge>
+        ),
+      },
+      {
+        id: 'progress',
+        header: '完成 Profile',
+        width: '112px',
+        align: 'right',
+        cell: (batch) => (
+          <span className="text-secondary text-text-sub-600 tabular-nums">
+            {batch.completed} / {batch.total}
+          </span>
+        ),
+      },
+      {
+        id: 'attention',
+        header: '待处理',
+        width: '88px',
+        align: 'right',
+        cell: (batch) => (
+          <span
+            className={
+              batch.attention > 0
+                ? 'font-medium text-error-text tabular-nums'
+                : 'text-secondary text-text-soft-400 tabular-nums'
+            }
+          >
+            {batch.attention}
+          </span>
+        ),
+      },
+    ],
+    [],
+  )
+
   return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
-        <span>共 {data?.total ?? '…'} 个批次</span>
-        <Button
-          variant="outline"
-          disabled={list.loading}
-          onClick={() => setAttempt((value) => value + 1)}
-        >
-          <RefreshCw data-icon="inline-start" />
-          刷新记录
-        </Button>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="mb-2.5">
+        <PluginFilterRow label="运行记录筛选">
+          <PluginSearch
+            aria-label="搜索批次记录"
+            placeholder="搜索预设、状态、指令或批次 ID"
+            value={keyword}
+            onChange={(event) => setKeyword(event.target.value)}
+            onClear={() => setKeyword('')}
+          />
+          <Select
+            size="xsmall"
+            className="w-[144px]!"
+            aria-label="批次状态筛选"
+            value={statusFilter}
+            options={[
+              { value: 'all', label: '全部批次' },
+              { value: 'active', label: '运行与待处理' },
+              { value: 'ended', label: '已结束批次' },
+            ]}
+            onChange={(value) => {
+              if (value === 'all' || value === 'active' || value === 'ended') {
+                setStatusFilter(value)
+                setSelected(new Set())
+              }
+            }}
+          />
+          <span className="text-secondary text-text-soft-400 tabular-nums">
+            共 {filtered.length} 个批次
+          </span>
+          <Button
+            size="xsmall"
+            mode="stroke"
+            variant="neutral"
+            leftIcon={<RefreshIcon className="size-3.5" />}
+            disabled={list.loading || bulkBusy}
+            onClick={() => setAttempt((value) => value + 1)}
+          >
+            刷新记录
+          </Button>
+        </PluginFilterRow>
       </div>
-      {list.error ? (
-        <Alert variant="destructive">
-          <AlertDescription>{list.error}</AlertDescription>
+
+      {(list.error || bulkError) && (
+        <Alert
+          status="error"
+          variant="lighter"
+          className="mb-2"
+          onClose={bulkError ? () => setBulkError(null) : undefined}
+        >
+          {bulkError ?? list.error}
         </Alert>
-      ) : null}
-      {list.loading ? <Skeleton className="h-24 w-full" /> : null}
-      {data ? (
-        <div className="min-w-0 overflow-x-auto">
-          <Table aria-label="Ecom Agent 批次">
-            <TableHeader>
-              <TableRow>
-                <TableHead>任务预设 / 创建时间</TableHead>
-                <TableHead>状态</TableHead>
-                <TableHead>完成Profile</TableHead>
-                <TableHead>需要处理</TableHead>
-                <TableHead>操作</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.items.map((batch) => (
-                <TableRow
-                  key={batch.id}
-                  data-state={selectedId === batch.id ? 'selected' : undefined}
-                >
-                  <TableCell>
-                    <strong>{PRESET_LABELS[batch.preset]}</strong>
-                    <p className="text-text-sub-600">
-                      {new Date(batch.createdAt).toLocaleString()}
-                    </p>
-                  </TableCell>
-                  <TableCell>
-                    <Badge
-                      variant={
-                        batch.attention || batch.state === 'needs_attention'
-                          ? 'destructive'
-                          : 'outline'
-                      }
-                    >
-                      {batchLabel(batch)}
-                    </Badge>
-                  </TableCell>
-                  <TableCell>
-                    {batch.completed} / {batch.total}
-                  </TableCell>
-                  <TableCell>{batch.attention}</TableCell>
-                  <TableCell>
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      onClick={() => onSelect(batch.id)}
-                      aria-label={`查看批次 ${batch.id}`}
-                    >
-                      <PeekIcon className="size-3.5" />
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-          {!data.items.length ? (
-            <Empty>
-              <EmptyHeader>
-                <EmptyTitle>尚无运行记录</EmptyTitle>
-                <EmptyDescription>
-                  创建成功的批次及其执行进度会显示在这里。
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : null}
-        </div>
-      ) : null}
-      <div className="flex min-w-0 shrink-0 items-center justify-end gap-2 overflow-x-auto border-t border-stroke-soft-200 py-2 text-help tabular-nums [&>*]:shrink-0">
-        <span>
-          第 {currentPage} / {pages} 页
-        </span>
-        <LabeledSelect
-          ariaLabel="每页批次数"
-          value={String(pageSize)}
-          options={[20, 50].map((value) => ({
-            value: String(value),
-            label: `${value} / 页`,
-          }))}
-          onValueChange={(value) => {
-            setPageSize(Number(value))
-            setPage(1)
-          }}
-        />
-        <Button
-          variant="outline"
-          size="icon"
-          aria-label="上一页批次"
-          disabled={list.loading || currentPage <= 1}
-          onClick={() => setPage(currentPage - 1)}
-        >
-          <ChevronLeft />
-        </Button>
-        <Button
-          variant="outline"
-          size="icon"
-          aria-label="下一页批次"
-          disabled={list.loading || currentPage >= pages}
-          onClick={() => setPage(currentPage + 1)}
-        >
-          <ChevronRight />
-        </Button>
-      </div>
-      {selectedId ? (
-        <BatchDetail
-          key={selectedId}
+      )}
+
+      <div className="relative flex min-h-0 flex-1 gap-panel">
+        <ListColumn>
+          <PluginBulkBar
+            count={selectedBatches.length}
+            onClear={() => setSelected(new Set())}
+            onClosedWithFocus={() => focusPluginRow()}
+          >
+            {(narrow) => (
+              <>
+                <PluginBulkAction
+                  label="批量核对结果"
+                  icon={<RefreshIcon className="size-3.5" />}
+                  narrow={narrow}
+                  keepLabel
+                  isLoading={bulkBusy}
+                  disabled={bulkBusy}
+                  onClick={() => void runBulkControl(selectedBatches, 'reconcile')}
+                />
+                <PluginBulkAction
+                  label="批量暂停"
+                  narrow={narrow}
+                  disabled={bulkBusy || pausableBatches.length === 0}
+                  onClick={() => void runBulkControl(pausableBatches, 'pause')}
+                />
+                <PluginBulkAction
+                  label="复制批次 ID"
+                  icon={<CopyIcon className="size-3.5" />}
+                  narrow={narrow}
+                  disabled={bulkBusy}
+                  onClick={() =>
+                    void clip.write(selectedBatches.map((item) => item.id).join('\n')).then(
+                      () => toast.ok(`已复制 ${selectedBatches.length} 个批次 ID`),
+                      () => toast.err('复制失败'),
+                    )
+                  }
+                />
+              </>
+            )}
+          </PluginBulkBar>
+
+          {list.loading && !list.data ? (
+            <div className="list-tile flex flex-1 flex-col overflow-hidden">
+              <LoadingRows rows={6} />
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="list-tile flex flex-1 items-center justify-center">
+              <EmptyState
+                title={allItems.length === 0 ? '尚无运行记录' : '没有匹配的批次记录'}
+                hint={
+                  allItems.length === 0
+                    ? '创建成功的批次及其执行进度会显示在这里。'
+                    : '请调整关键词或状态筛选条件。'
+                }
+              />
+            </div>
+          ) : (
+            <DataList<AgentBatchView>
+              aria-label="Ecom Agent 批次"
+              items={filtered}
+              columns={columns}
+              rowHeight={56}
+              getId={(batch) => batch.id}
+              getName={(batch) => PRESET_LABELS[batch.preset]}
+              labels={{
+                selectAll: '全选批次',
+                select: (name) => `选择 ${name}`,
+                more: '更多批次操作',
+                actions: '批次操作',
+                selectedCount: (n) => t('bulkActionsBar.selectedCount', { n }),
+                selectionCleared: '已取消选择',
+              }}
+              status="ready"
+              selected={selected}
+              currentId={selectedId ?? undefined}
+              bottomInset={bottomInset}
+              openOnClick
+              onOpen={(batch) => onSelect(batch.id)}
+              onSelectedChange={(next) => {
+                if (!bulkBusy) setSelected(next)
+              }}
+              rowActions={(batch) => (
+                <PluginRowAction
+                  label={`查看批次 ${batch.id}`}
+                  icon={<EyeIcon className="size-3.5" />}
+                  onClick={() => onSelect(batch.id)}
+                />
+              )}
+            />
+          )}
+        </ListColumn>
+
+        <BatchPeek
           id={selectedId}
+          summary={activeSummary}
           cache={eventCache}
           onChanged={() => setAttempt((value) => value + 1)}
           onClose={() => onSelect(null)}
         />
-      ) : null}
+      </div>
     </div>
   )
 }

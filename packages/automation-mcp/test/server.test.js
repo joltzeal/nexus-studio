@@ -15,10 +15,24 @@ test('MCP tools enforce connectionId and route the full automation surface', asy
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
   try {
     const { tools } = await client.listTools()
-    assert.equal(tools.length, 18)
+    assert.equal(tools.length, 64)
     for (const tool of tools) {
-      assert.ok(tool.inputSchema.required.includes('connectionId'), tool.name)
+      if (tool.name === 'list_connections') {
+        assert.ok(!tool.inputSchema.required?.includes('connectionId'), tool.name)
+      } else {
+        assert.ok(tool.inputSchema.required.includes('connectionId'), tool.name)
+      }
     }
+    const connectionsResult = await client.callTool({
+      name: 'list_connections',
+      arguments: {},
+    })
+    assert.equal(connectionsResult.isError, undefined)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].path, '/connections')
+    assert.equal(calls[0].connectionId, undefined)
+    calls.length = 0
+
     const missingScope = await client.callTool({
       name: 'list_automation_projects',
       arguments: {},
@@ -54,7 +68,7 @@ test('MCP tools enforce connectionId and route the full automation surface', asy
       ],
       [
         'run_automation_project',
-        { id, operationId: 'operation-1' },
+        { id, operationId: 'operation-1', confirmDirect: true },
         `/automation/projects/${id}/run`,
         'POST',
       ],
@@ -92,6 +106,143 @@ test('MCP tools enforce connectionId and route the full automation surface', asy
         '/automation/modules/module-a/grant',
         'POST',
       ],
+      ['list_fingerprints', {}, '/fingerprints', 'GET'],
+      ['new_fingerprint', {}, '/fingerprint/new', 'GET'],
+      ['new_fingerprint', { platform: 'windows' }, '/fingerprint/new/windows', 'GET'],
+      ['list_proxies', {}, '/proxies', 'GET'],
+      [
+        'add_proxy',
+        {
+          host: '127.0.0.1',
+          port: 1080,
+          kind: 'socks5',
+          name: 'Local',
+          changeIpUrl: 'https://proxy.example.test/rotate',
+        },
+        '/proxies',
+        'POST',
+      ],
+      ['delete_proxy', { id: 'proxy-a' }, '/proxies/proxy-a', 'DELETE'],
+      ['change_proxy_ip', { id: 'proxy-a' }, '/proxies/proxy-a/change-ip', 'POST'],
+      ['list_extensions', {}, '/extensions', 'GET'],
+      [
+        'add_extension',
+        { url: 'https://chromewebstore.google.com/detail/example/abcdefghijklmnop' },
+        '/extensions',
+        'POST',
+      ],
+      ['delete_extension', { id: 'extension-a' }, '/extensions/extension-a', 'DELETE'],
+      ['list_extension_updates', {}, '/extensions/updates', 'GET'],
+      ['check_extension_updates', {}, '/extensions/updates/check', 'POST'],
+      [
+        'apply_extension_updates',
+        { id: 'extension-a', confirmed: true },
+        '/extensions/updates/apply',
+        'POST',
+      ],
+      ['list_bookmarks', {}, '/bookmarks', 'GET'],
+      [
+        'save_bookmark',
+        { url: 'example.com', title: 'Example', folder: 'Work' },
+        '/bookmarks',
+        'POST',
+      ],
+      ['delete_bookmark', { id: 'bookmark-a' }, '/bookmarks/bookmark-a', 'DELETE'],
+      ['list_profiles', {}, '/profiles', 'GET'],
+      ['get_profile', { id }, `/profiles/${id}`, 'GET'],
+      [
+        'create_profile',
+        { operationId: 'create-operation', name: 'Profile A' },
+        '/profiles',
+        'POST',
+      ],
+      [
+        'create_profile_from_payload',
+        {
+          operationId: 'payload-operation',
+          fingerprint: { navigator: { platform: 'Windows' } },
+          name: 'Payload Profile',
+          notes: 'Official flat fields',
+          color: '#2fcb80',
+          extensions: ['extension-a'],
+          refresh_rate: 120,
+        },
+        '/profiles',
+        'POST',
+      ],
+      [
+        'create_temporary_profile',
+        {
+          operationId: 'temp-operation',
+          platform: 'windows',
+          noise: { canvas: true },
+          refreshRate: 120,
+        },
+        '/profiles/temporary',
+        'POST',
+      ],
+      ['update_profile', { id, name: 'Renamed' }, `/profiles/${id}`, 'PATCH'],
+      [
+        'update_profile_payload',
+        {
+          id,
+          name: 'Renamed with payload',
+          notes: 'Updated notes',
+          folder: '',
+          color: '',
+          extensions: [],
+          tags: ['Priority'],
+          refresh_rate: 90,
+        },
+        `/profiles/${id}`,
+        'PATCH',
+      ],
+      ['delete_profile', { id }, `/profiles/${id}`, 'DELETE'],
+      [
+        'start_profile',
+        { id, password: 'profile-secret', headless: true },
+        `/profiles/${id}/start`,
+        'POST',
+      ],
+      ['cancel_profile_launch', { id }, `/profiles/${id}/launch-cancel`, 'POST'],
+      [
+        'stop_profile',
+        { id, password: 'profile-secret' },
+        `/profiles/${id}/stop`,
+        'POST',
+      ],
+      ['list_running_profiles', {}, '/running', 'GET'],
+      ['list_trash', {}, '/trash', 'GET'],
+      ['restore_trash_profile', { id }, `/trash/${id}/restore`, 'POST'],
+      ['purge_trash_profile', { id }, `/trash/${id}`, 'DELETE'],
+      ['list_folders', {}, '/folders', 'GET'],
+      ['get_folder', { id }, `/folders/${id}`, 'GET'],
+      ['create_folder', { name: 'Work' }, '/folders', 'POST'],
+      ['update_folder', { id, name: 'Renamed' }, `/folders/${id}`, 'PATCH'],
+      ['delete_folder', { id, deleteProfiles: true }, `/folders/${id}`, 'DELETE'],
+      ['list_tags', {}, '/tags', 'GET'],
+      ['save_tag', { name: 'Priority', color: 'red' }, '/tags', 'POST'],
+      ['delete_tag', { tagId: 'tag-a' }, '/tags/tag-a', 'DELETE'],
+      ['set_profile_tags', { id, tags: ['tag-a'] }, `/profiles/${id}/tags`, 'PUT'],
+      ['list_templates', {}, '/templates', 'GET'],
+      ['save_template', { name: 'Base', isDefault: true }, '/templates', 'POST'],
+      ['delete_template', { id }, `/templates/${id}`, 'DELETE'],
+      [
+        'create_profile_from_template',
+        { templateId: id, operationId: 'template-operation', folderId: null },
+        `/templates/${id}/profiles`,
+        'POST',
+      ],
+      ['export_profile_cookies', { id }, `/profiles/${id}/cookies`, 'GET'],
+      [
+        'import_profile_cookies',
+        {
+          id,
+          cookies: [{ domain: '.example.com', name: 'session', value: 'x' }],
+        },
+        `/profiles/${id}/cookies`,
+        'POST',
+      ],
     ]
     for (const [name, args, path, method] of cases) {
       const result = await client.callTool({ name, arguments: { connectionId, ...args } })
@@ -103,9 +254,110 @@ test('MCP tools enforce connectionId and route the full automation surface', asy
     }
     assert.deepEqual(calls.find((call) => call.path.endsWith('/run')).body, {
       operationId: 'operation-1',
+      confirmDirect: true,
     })
     assert.deepEqual(calls.find((call) => call.path.endsWith('/reconcile')).body, {
       confirmed: false,
+    })
+    const created = calls.find(
+      (call) => call.path === '/profiles' && call.method === 'POST',
+    )
+    assert.equal(created.body.connectionId, connectionId)
+    assert.equal(created.body.operationId, 'create-operation')
+    assert.equal(created.body.proxyMode, 'direct')
+    assert.deepEqual(created.body.settings, {
+      platform: '其他',
+      note: '',
+      geoip: true,
+      timezone: '',
+      locale: '',
+      viewport: 'default',
+      operatingSystem: 'host',
+      startUrl: '',
+    })
+    assert.deepEqual(
+      calls.find((call) => call.path === `/profiles/${id}` && call.method === 'PATCH')
+        .body,
+      { name: 'Renamed' },
+    )
+    assert.deepEqual(
+      calls.find(
+        (call) =>
+          call.path === '/profiles' &&
+          call.method === 'POST' &&
+          call.body?.operationId === 'payload-operation',
+      ).body,
+      {
+        operationId: 'payload-operation',
+        fingerprint: { navigator: { platform: 'Windows' } },
+        name: 'Payload Profile',
+        notes: 'Official flat fields',
+        color: '#2fcb80',
+        extensions: ['extension-a'],
+        refresh_rate: 120,
+      },
+    )
+    assert.deepEqual(
+      calls.find(
+        (call) =>
+          call.path === `/profiles/${id}` &&
+          call.method === 'PATCH' &&
+          call.body?.name === 'Renamed with payload',
+      ).body,
+      {
+        name: 'Renamed with payload',
+        notes: 'Updated notes',
+        folder: '',
+        color: '',
+        extensions: [],
+        tags: ['Priority'],
+        refresh_rate: 90,
+      },
+    )
+    assert.deepEqual(
+      calls.find(
+        (call) => call.path === `/profiles/${id}/start` && call.method === 'POST',
+      ).body,
+      { password: 'profile-secret', headless: true },
+    )
+    assert.deepEqual(
+      calls.find((call) => call.path === `/folders/${id}` && call.method === 'DELETE')
+        .query,
+      { deleteProfiles: true },
+    )
+    assert.deepEqual(
+      calls.find((call) => call.path === '/profiles/temporary' && call.method === 'POST')
+        .body,
+      {
+        operationId: 'temp-operation',
+        platform: 'windows',
+        noise: { canvas: true },
+        refreshRate: 120,
+      },
+    )
+    assert.deepEqual(
+      calls.find(
+        (call) => call.path === `/templates/${id}/profiles` && call.method === 'POST',
+      ).body,
+      {
+        operationId: 'template-operation',
+        folderId: null,
+      },
+    )
+    const importedCookies = calls.find(
+      (call) => call.path === `/profiles/${id}/cookies` && call.method === 'POST',
+    )
+    assert.deepEqual(importedCookies.body, {
+      cookies: [
+        {
+          domain: '.example.com',
+          name: 'session',
+          value: 'x',
+          path: '/',
+          secure: false,
+          httpOnly: false,
+        },
+      ],
     })
     const missingOperation = await client.callTool({
       name: 'run_automation_project',
@@ -135,6 +387,132 @@ test('MCP tools enforce connectionId and route the full automation surface', asy
       arguments: { connectionId: 'connection-b' },
     })
     assert.equal(calls.at(-1).connectionId, 'connection-b')
+
+    const richCreate = await client.callTool({
+      name: 'create_profile',
+      arguments: {
+        connectionId,
+        operationId: 'rich-create-op',
+        name: 'Profile B',
+        proxyMode: 'manual',
+        proxyId: 'proxy-lib-1',
+        color: '#2fcb80',
+        pinned: true,
+        tagIds: ['tag-a', 'tag-b'],
+        settings: {
+          fingerprintSeed: 2_147_483_647,
+          cpuCores: 64,
+          extraLaunchArgs: '--mute-audio',
+          shardbrowserCamera: 'virtual',
+        },
+      },
+    })
+    assert.equal(richCreate.isError, undefined)
+    assert.equal(calls.at(-1).body.proxyId, 'proxy-lib-1')
+    assert.equal(calls.at(-1).body.color, '#2fcb80')
+    assert.equal(calls.at(-1).body.pinned, true)
+    assert.deepEqual(calls.at(-1).body.tagIds, ['tag-a', 'tag-b'])
+    assert.equal(calls.at(-1).body.settings.fingerprintSeed, 2_147_483_647)
+    assert.equal(calls.at(-1).body.settings.cpuCores, 64)
+    assert.equal(calls.at(-1).body.settings.extraLaunchArgs, '--mute-audio')
+    assert.equal(calls.at(-1).body.settings.shardbrowserCamera, 'virtual')
+
+    const richPatch = await client.callTool({
+      name: 'update_profile',
+      arguments: {
+        connectionId,
+        id,
+        proxyMode: 'direct',
+        proxyId: null,
+        color: null,
+        pinned: false,
+        tagIds: [],
+      },
+    })
+    assert.equal(richPatch.isError, undefined)
+    assert.deepEqual(calls.at(-1).body, {
+      proxyMode: 'direct',
+      proxyId: null,
+      color: null,
+      pinned: false,
+      tagIds: [],
+    })
+
+    for (const badFields of [
+      { color: '' },
+      { color: '#1234' },
+      { pinned: 'true' },
+      { tagIds: [''] },
+      { tagIds: ['bad\ntag'] },
+      { tagIds: Array.from({ length: 65 }, (_, index) => `tag-${index}`) },
+    ]) {
+      const invalidCreate = await client.callTool({
+        name: 'create_profile',
+        arguments: {
+          connectionId,
+          operationId: 'bad-fields-op',
+          name: 'Invalid',
+          ...badFields,
+        },
+      })
+      assert.equal(invalidCreate.isError, true)
+      const invalidPatch = await client.callTool({
+        name: 'update_profile',
+        arguments: {
+          connectionId,
+          id,
+          ...badFields,
+        },
+      })
+      assert.equal(invalidPatch.isError, true)
+    }
+
+    for (const badSettings of [
+      { fingerprintSeed: 0 },
+      { fingerprintSeed: 2_147_483_648 },
+      { cpuCores: 65 },
+      { shardbrowserCamera: 'invalid-camera' },
+      { extraLaunchArgs: 'x'.repeat(8193) },
+    ]) {
+      const invalidCreate = await client.callTool({
+        name: 'create_profile',
+        arguments: {
+          connectionId,
+          operationId: 'bad-settings-op',
+          name: 'Invalid',
+          settings: badSettings,
+        },
+      })
+      assert.equal(invalidCreate.isError, true)
+    }
+
+    for (const validRate of [1, 1000]) {
+      const okTemplate = await client.callTool({
+        name: 'save_template',
+        arguments: {
+          connectionId,
+          name: `Rate ${validRate}`,
+          settings: {
+            refreshRate: validRate,
+            proxyId: 'plugin:studio.proxy-pool:default',
+            shardbrowserCamera: validRate === 1 ? 'obs' : 'host',
+            extraLaunchArgs: '--disable-sync',
+          },
+        },
+      })
+      assert.equal(okTemplate.isError, undefined)
+    }
+    for (const invalidRate of [0, 1001]) {
+      const badTemplate = await client.callTool({
+        name: 'save_template',
+        arguments: {
+          connectionId,
+          name: 'Bad rate',
+          settings: { refreshRate: invalidRate },
+        },
+      })
+      assert.equal(badTemplate.isError, true)
+    }
   } finally {
     await client.close()
     await server.close()

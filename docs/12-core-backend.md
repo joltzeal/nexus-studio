@@ -112,14 +112,21 @@ Folder 若随后被明确删除，原有外键行为会将 Profile 留为未分�
 删除意图、Provider 执行、插件清理及结果核对流程。删除失败时标记继续保留。
 
 原版 `TrashPage` 通过 `raccoon/trash-api.ts` 和 `trash-adapter.ts` 接入。
-`expires_at`、`size_bytes` 在原生数据中为 `null`，界面显示手动清理及未统计大小。
-该实现没有到期自动删除任务。Workspace 切换清空选择、搜索和读缓存，
-迟到响应按连接及代次丢弃。
+`expires_at` 仅对 `provider_id='shardbrowser'` 返回 `deleted_at + 7 天`；其他
+Provider 返回 `null`，由各自产品策略管理，Raccoon 不自动过期。`size_bytes`
+仍为 `null`，界面显示未统计大小。回收站列表读取和应用启动只清扫 ShardBrowser
+过期条目，并通过完整 Profile 删除链路移除 Provider 环境、插件绑定和本地记录；
+失败时保留标记与绑定，留给下次重试。
+Workspace 切换清空选择、搜索和读缓存，迟到响应按连接及代次丢弃。
 
 此模块已在源码接入命令注册与数据库初始化。正常 Profile 列表在完成状态观察后
 过滤 Trash 标记，Folder 计数同步排除这些记录。启动、编辑、备注、Folder 移动、
 已有环境接入、Agent 预留及一般 Profile 访问入口会在持锁范围检查标记。
 停止和操作恢复仍可处理 Trash 记录。前端页面挂载与 MoveToTrash 入口由主线接入。
+ShardBrowser 条目移入时先持久化回收站标记，再 best-effort 删除 `Cache`、
+`Code Cache`、GPU/Shader/Dawn/Media cache、Service Worker 缓存和 Shared
+Dictionary；Cookie、登录数据、LocalStorage、IndexedDB、`profile.json` 与
+`fingerprint.json` 保留。其他 Provider 不执行这套缓存裁剪。
 本次仅执行局部 ESLint 与 rustfmt，Rust 编译、应用运行、持久化重启与真实
 浏览器集成验证待后续执行。
 

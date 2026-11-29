@@ -350,6 +350,56 @@ pub trait BrowserProvider: Send + Sync {
         record: &WindowRecord,
         proxy: &ResolvedProxy,
     ) -> BrowserResult<()>;
+    /// Dispatch a launch while allowing managed providers to abandon it at the
+    /// final pre-spawn boundary. External providers keep their existing paths.
+    fn start_profile_checked(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+        proxy: &ResolvedProxy,
+        sync_group: Option<&str>,
+        headless: bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> BrowserResult<()> {
+        let _ = cancelled;
+        match (headless, sync_group) {
+            (true, _) => self.start_profile_headless(connection, record, proxy),
+            (false, Some(group)) => self.start_profile_synced(connection, record, proxy, group),
+            (false, None) => self.start_profile(connection, record, proxy),
+        }
+    }
+    fn start_profile_headless(
+        &self,
+        _connection: &BrowserConnection,
+        _record: &WindowRecord,
+        _proxy: &ResolvedProxy,
+    ) -> BrowserResult<()> {
+        Err(BrowserError::unsupported(
+            "This browser does not expose headless launch",
+        ))
+    }
+    /// A synchronised launch is validated once for the whole group, before any
+    /// process starts. Providers without an input bus reject it.
+    fn validate_sync_group(
+        &self,
+        _connection: &BrowserConnection,
+        _records: &[WindowRecord],
+    ) -> BrowserResult<()> {
+        Err(BrowserError::unsupported(
+            "This browser does not support input-sync groups",
+        ))
+    }
+    fn start_profile_synced(
+        &self,
+        _connection: &BrowserConnection,
+        _record: &WindowRecord,
+        _proxy: &ResolvedProxy,
+        _sync_group: &str,
+    ) -> BrowserResult<()> {
+        Err(BrowserError::unsupported(
+            "This browser does not support input-sync groups",
+        ))
+    }
     fn stop_profile(
         &self,
         connection: &BrowserConnection,

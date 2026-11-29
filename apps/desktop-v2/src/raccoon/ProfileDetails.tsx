@@ -1,5 +1,6 @@
 import { Button, usePresence } from '@proxyshard/shardx-ui-kit'
 import { useProfileUi } from '../entities/profile/lib/useProfileUi'
+import { useT } from '../shared/i18n'
 import { PeekBody, PeekHeader, PeekPanel, PeekSection } from '../shared/ui/peek'
 import { openNativeEditor, useWorkspace } from './store'
 import { useProxy } from '../entities/proxy/lib/useProxy'
@@ -7,6 +8,7 @@ import { usePoolProxyLabel } from '../features/manage-profiles/ui/ProxyChoiceLis
 import { profileProxyChoice } from './profile-proxy'
 
 export function NativeProfileDetails() {
+  const t = useT()
   const state = useWorkspace()
   const id = useProfileUi((s) => s.peekId)
   const close = useProfileUi((s) => s.closePeek)
@@ -19,7 +21,7 @@ export function NativeProfileDetails() {
   const fingerprint = profile.settings.shardbrowser
   const bit = profile.settings.bitbrowser
   const navigator = fingerprint?.navigator
-  const text = (value: unknown, fallback = '自动') =>
+  const text = (value: unknown, fallback = t('raccoon.bitForm.auto')) =>
     typeof value === 'string' && value && value !== 'auto' ? value : fallback
   const language =
     navigator && typeof navigator === 'object' && !Array.isArray(navigator)
@@ -32,46 +34,62 @@ export function NativeProfileDetails() {
       state.connections.find((row) => row.id === profile.connectionId)?.name ??
         profile.connectionId,
     ],
-    ['保存状态', '已持久化'],
+    [t('raccoon.profileDetails.saveStatus'), t('raccoon.profileDetails.persisted')],
     [
-      '运行状态',
+      t('raccoon.profileDetails.runStatus'),
       {
-        stopped: '已停止',
-        running: '运行中',
-        starting: '启动中',
-        stopping: '停止中',
-        unknown: '状态未知',
-        missing: '环境暂不可见',
+        stopped: t('raccoon.profileDetails.stateStopped'),
+        running: t('raccoon.profileDetails.stateRunning'),
+        starting: t('raccoon.profileDetails.stateStarting'),
+        stopping: t('raccoon.profileDetails.stateStopping'),
+        unknown: t('raccoon.profileDetails.stateUnknown'),
+        missing: t('raccoon.profileDetails.stateMissing'),
       }[profile.state],
     ],
-    ['Folder', folder?.name ?? '无'],
-    ['内核版本', profile.kernelVersion ?? '—'],
-    ['指纹种子', String(profile.settings.fingerprintSeed ?? '—')],
+    ['Folder', folder?.name ?? t('proxyPeek.none')],
+    [t('raccoon.profileDetails.engineVersion'), profile.kernelVersion ?? '—'],
+    [t('raccoon.form.fingerprintSeed'), String(profile.settings.fingerprintSeed ?? '—')],
     [
-      '代理来源',
-      { direct: '直连', manual: '手动代理', plugin: '插件代理', provider: '厂商管理' }[
-        profile.proxyMode
-      ],
+      t('raccoon.profileDetails.proxySource'),
+      {
+        direct: t('raccoon.profileDetails.proxyDirect'),
+        manual: t('raccoon.profileDetails.proxyManual'),
+        plugin: t('raccoon.profileDetails.proxyPlugin'),
+        provider: t('raccoon.profileDetails.proxyProvider'),
+      }[profile.proxyMode],
     ],
     ...(profile.proxyId
       ? [
           [
-            '全局代理',
-            proxies.find((entry) => entry.id === profile.proxyId)?.name || '代理暂不可用',
+            t('raccoon.profileDetails.globalProxy'),
+            proxies.find((entry) => entry.id === profile.proxyId)?.name ||
+              t('raccoon.profileDetails.proxyUnavailable'),
           ],
         ]
       : []),
-    ...(poolLabel ? [['代理池端点', poolLabel]] : []),
-    ['时区', text(fingerprint?.timezone ?? profile.settings.timezone)],
-    ['语言', text(language ?? profile.settings.locale)],
+    ...(poolLabel ? [[t('raccoon.profileDetails.poolEndpoint'), poolLabel]] : []),
+    [
+      t('inlineEditor.timezoneLabel'),
+      text(fingerprint?.timezone ?? profile.settings.timezone),
+    ],
+    [t('inlineEditor.languageLabel'), text(language ?? profile.settings.locale)],
     ...(bit
       ? [
-          ['平台身份', text(bit.os, '自动')],
-          ['GPU', text(bit.webglRender ?? bit.webglManufacturer, '自动')],
+          [
+            t('raccoon.profileDetails.platformIdentity'),
+            text(bit.os, t('raccoon.bitForm.auto')),
+          ],
+          [
+            'GPU',
+            text(bit.webglRender ?? bit.webglManufacturer, t('raccoon.bitForm.auto')),
+          ],
         ]
       : []),
-    ['起始地址', profile.settings.startUrl || '默认'],
-    ['备注', profile.settings.note || '—'],
+    [
+      t('raccoon.form.startUrl'),
+      profile.settings.startUrl || t('raccoon.bitForm.default'),
+    ],
+    [t('peek.notes'), profile.settings.note || '—'],
   ]
   return (
     <PeekPanel kind="profile" label={profile.name} presence={presence}>
@@ -90,15 +108,15 @@ export function NativeProfileDetails() {
             disabled={profile.state !== 'stopped' || state.busy.has(profile.id)}
             onClick={() => openNativeEditor(profile.id)}
           >
-            编辑
+            {t('peek.edit')}
           </Button>
         }
         onClose={close}
-        closeLabel="关闭详情"
-        menuLabel="更多操作"
+        closeLabel={t('peek.close')}
+        menuLabel={t('pageHeader.more')}
       />
       <PeekBody>
-        <PeekSection id="native-profile" title="Profile 资料">
+        <PeekSection id="native-profile" title={t('raccoon.profileDetails.sectionTitle')}>
           <dl className="m-0 flex flex-col gap-3">
             {properties.map(([label, value]) => (
               <div
