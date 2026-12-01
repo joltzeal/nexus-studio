@@ -111,10 +111,6 @@ impl PropertySchema {
         Ok(Self { properties })
     }
 
-    pub fn contains(&self, key: &str) -> bool {
-        self.properties.contains_key(key)
-    }
-
     fn insert_checked(
         &self,
         map: &mut Map<String, Value>,

@@ -1,8 +1,8 @@
 # 桌面发行与应用内更新
 
-## 0.2.15 通用账号池、虚拟卡插件与实验室门禁（2026-12-01）
+## 0.2.16 通用账号池、虚拟卡插件与实验室门禁（2026-12-01）
 
-桌面主程序统一升级至 `0.2.15`：新增免费官方基础插件「账号池」（`studio.account-pool`，`requiresLicense: false`，支持零硬编码自定义平台/字段、跨插件统一实体引用 `entity-ref`、代理池关联与 2FA 实时 6 位 OTP 展示）；新增付费卡密门禁插件「虚拟卡」（`studio.virtual-cards`，`requiresLicense: true`，全明文保存展示、点击有值单元格直拷、行首 Emoji 业务状态、列显隐与排序、常显内嵌横向滑条、卡 BIN 筛选及窗口配置/账号池双向连接）；接入实验室受管内核 `Camoufox` 与物理隔离的独立实验室门禁（`RLAB-` 验证码），并升级 CloakBrowser / 比特浏览器连接体验。本机不构建应用安装包，三平台安装包（macOS Apple Silicon / Intel、Windows x64）及 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.15` 标签全部门禁通过后构建与发布。插件包继续独立发布至 R2。
+桌面主程序升级至 `0.2.16`（首次 `v0.2.15` 在原生回归编译阶段因测试夹具 `FakeRemoteGroupProvider` 漏实现新增 `BrowserProvider` 方法失败，保留 `v0.2.15` 标签并以 `0.2.16` 修复重发；已发布至 R2 的新插件包最低主程序为 `0.2.15`，无需重打包）：新增免费官方基础插件「账号池」（`studio.account-pool`，`requiresLicense: false`，支持零硬编码自定义平台/字段、跨插件统一实体引用 `entity-ref`、代理池关联与 2FA 实时 6 位 OTP 展示）；新增付费卡密门禁插件「虚拟卡」（`studio.virtual-cards`，`requiresLicense: true`，全明文保存展示、点击有值单元格直拷、行首 Emoji 业务状态、列显隐与排序、常显内嵌横向滑条、卡 BIN 筛选及窗口配置/账号池双向连接）；接入实验室受管内核 `Camoufox` 与物理隔离的独立实验室门禁（`RLAB-` 验证码），并升级 CloakBrowser / 比特浏览器连接体验。本机不构建应用安装包，三平台安装包（macOS Apple Silicon / Intel、Windows x64）及 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.16` 标签全部门禁通过后构建与发布。插件包继续独立发布至 R2。
 
 ## 0.2.14 全工作区体验对齐与跨平台发行修复（2026-11-30）
 

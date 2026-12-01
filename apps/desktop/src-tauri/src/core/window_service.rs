@@ -4292,6 +4292,7 @@ impl WindowService {
     pub(crate) fn cancel_launch(&self, id: &str) -> BrowserResult<()> {
         self.launch_cancellations.cancel(id)
     }
+    #[cfg(test)]
     pub(crate) fn start_window_with_password(
         &self,
         id: &str,

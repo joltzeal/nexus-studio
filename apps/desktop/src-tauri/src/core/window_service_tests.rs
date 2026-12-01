@@ -2995,6 +2995,30 @@ impl BrowserProvider for FakeRemoteGroupProvider {
     ) -> BrowserResult<()> {
         Ok(())
     }
+    fn prepare_update_evidence(
+        &self,
+        _: &WindowRecord,
+        updated: &WindowRecord,
+    ) -> BrowserResult<UpdateEvidence> {
+        UpdateEvidence::from_fields(self.id(), &json!({"name": updated.name}))
+    }
+    fn reconcile_create(
+        &self,
+        _: &BrowserConnection,
+        _: &str,
+    ) -> BrowserResult<Option<RemoteProfile>> {
+        Ok(None)
+    }
+    fn reconcile_update(
+        &self,
+        _: &BrowserConnection,
+        _: &WindowRecord,
+        _: &WindowRecord,
+        evidence: &UpdateEvidence,
+    ) -> BrowserResult<bool> {
+        evidence.validate(self.id())?;
+        Ok(true)
+    }
     fn delete_profile(&self, _: &BrowserConnection, _: &WindowRecord) -> BrowserResult<()> {
         Ok(())
     }
