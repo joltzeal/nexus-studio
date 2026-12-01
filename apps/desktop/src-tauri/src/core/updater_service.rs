@@ -1,17 +1,179 @@
 use super::network_proxy::{NetworkProxy, NetworkProxyStore};
 use super::transfer_service::TransferService;
 use super::window_service::AppOperationGuard;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, ResourceId, State, Webview};
-use tauri_plugin_updater::{Error, UpdaterExt};
+use tauri::{AppHandle, Emitter, Manager, ResourceId, State, Webview};
+use tauri_plugin_updater::{Error, Update, Updater, UpdaterExt};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const CACHE_DIR_NAME: &str = "updater-cache";
+const CACHE_MANIFEST_FILE: &str = "manifest.json";
+const CACHE_PACKAGE_FILE: &str = "package.bin";
+const PROGRESS_EVENT: &str = "raccoon://app-update-progress";
 
 impl tauri::Resource for AppOperationGuard {}
+
+struct PreparedUpdate {
+    update: Update,
+    bytes: Mutex<Option<Arc<Vec<u8>>>>,
+}
+
+impl tauri::Resource for PreparedUpdate {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CachedUpdateManifest {
+    version: String,
+    signature: String,
+    raw_json: Value,
+}
+
+#[derive(Clone)]
+struct UpdateCache {
+    dir: PathBuf,
+}
+
+impl UpdateCache {
+    fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn from_app(app: &AppHandle) -> Option<Self> {
+        app.path()
+            .app_data_dir()
+            .ok()
+            .map(|root| Self::new(root.join(CACHE_DIR_NAME)))
+    }
+
+    fn manifest_path(&self) -> PathBuf {
+        self.dir.join(CACHE_MANIFEST_FILE)
+    }
+
+    fn package_path(&self) -> PathBuf {
+        self.dir.join(CACHE_PACKAGE_FILE)
+    }
+
+    fn write_atomic(&self, file_name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        fs::create_dir_all(&self.dir)?;
+        let target = self.dir.join(file_name);
+        let temp = self.dir.join(format!("{file_name}.tmp"));
+        {
+            let mut file = fs::File::create(&temp)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        if fs::rename(&temp, &target).is_err() {
+            let _ = fs::remove_file(&target);
+            fs::rename(&temp, &target)?;
+        }
+        Ok(())
+    }
+
+    fn save(
+        &self,
+        version: &str,
+        signature: &str,
+        raw_json: &Value,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
+        let manifest_bytes = serde_json::to_vec(&CachedUpdateManifest {
+            version: version.to_owned(),
+            signature: signature.to_owned(),
+            raw_json: raw_json.clone(),
+        })
+        .map_err(std::io::Error::other)?;
+        // Persist package bytes first so a partial write never leaves a valid manifest pointer.
+        self.write_atomic(CACHE_PACKAGE_FILE, bytes)?;
+        self.write_atomic(CACHE_MANIFEST_FILE, &manifest_bytes)
+    }
+
+    fn clear(&self) {
+        for name in [
+            CACHE_MANIFEST_FILE,
+            CACHE_PACKAGE_FILE,
+            "manifest.json.tmp",
+            "package.bin.tmp",
+        ] {
+            let _ = fs::remove_file(self.dir.join(name));
+        }
+        let _ = fs::remove_dir(&self.dir);
+    }
+
+    fn read_raw(&self) -> Option<(CachedUpdateManifest, Vec<u8>)> {
+        let manifest_bytes = match fs::read(self.manifest_path()) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => {
+                self.clear();
+                return None;
+            }
+        };
+        let Ok(manifest) = serde_json::from_slice::<CachedUpdateManifest>(&manifest_bytes) else {
+            self.clear();
+            return None;
+        };
+        let Ok(package_bytes) = fs::read(self.package_path()) else {
+            self.clear();
+            return None;
+        };
+        if package_bytes.is_empty() {
+            self.clear();
+            return None;
+        }
+        Some((manifest, package_bytes))
+    }
+
+    fn load_verified_with<F>(
+        &self,
+        expected_version: &str,
+        expected_signature: &str,
+        verify: F,
+    ) -> Option<Vec<u8>>
+    where
+        F: FnOnce(&[u8]) -> bool,
+    {
+        let (manifest, bytes) = self.read_raw()?;
+        if manifest.version != expected_version
+            || manifest.signature != expected_signature
+            || !verify(&bytes)
+        {
+            self.clear();
+            return None;
+        }
+        Some(bytes)
+    }
+
+    fn load_verified_for(&self, update: &Update) -> Option<Vec<u8>> {
+        self.load_verified_with(&update.version, &update.signature, |bytes| {
+            update.verify(bytes).is_ok()
+        })
+    }
+
+    fn restore_offline(&self, updater: &Updater) -> Option<(Update, Vec<u8>)> {
+        let (manifest, bytes) = self.read_raw()?;
+        match updater.restore_update(manifest.raw_json) {
+            Ok(Some(mut restored))
+                if restored.version == manifest.version
+                    && restored.signature == manifest.signature
+                    && restored.verify(&bytes).is_ok() =>
+            {
+                restored.timeout = Some(DOWNLOAD_TIMEOUT);
+                Some((restored, bytes))
+            }
+            _ => {
+                self.clear();
+                None
+            }
+        }
+    }
+}
 
 #[tauri::command]
 pub async fn app_update_begin_install(
@@ -50,6 +212,21 @@ fn updater_error(error: Error) -> UpdateFailure {
         | Error::TargetsNotFound(_)
         | Error::UnsupportedArch
         | Error::UnsupportedOs => "platform",
+        Error::Minisign(_)
+        | Error::Base64(_)
+        | Error::SignatureUtf8(_)
+        | Error::SignedVersionMismatch { .. }
+        | Error::MissingSignedVersion => "signature",
+        Error::Io(_)
+        | Error::TempDirNotOnSameMountPoint
+        | Error::PreviousAppNotRestored(_)
+        | Error::BinaryNotFoundInArchive
+        | Error::TempDirNotFound
+        | Error::AuthenticationFailed
+        | Error::DebInstallFailed
+        | Error::PackageInstallFailed
+        | Error::InvalidUpdaterFormat
+        | Error::FailedToDetermineExtractPath => "install_failed",
         Error::Reqwest(error) if error.is_timeout() => "timeout",
         Error::Reqwest(error) if error.is_decode() => "manifest",
         Error::Reqwest(_) | Error::Network(_) => "network",
@@ -103,49 +280,274 @@ pub struct UpdateMetadata {
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
     raw_json: Value,
+    cached: bool,
+    unchanged: bool,
 }
 
-#[tauri::command]
-pub async fn app_update_check(
-    webview: Webview,
-    network: State<'_, NetworkProxyStore>,
-) -> Result<Option<UpdateMetadata>, UpdateFailure> {
-    // The updater plugin is registered only in release builds.
+impl UpdateMetadata {
+    fn from_update(rid: ResourceId, update: &Update, cached: bool, unchanged: bool) -> Self {
+        Self {
+            rid,
+            current_version: update.current_version.clone(),
+            version: update.version.clone(),
+            date: update
+                .raw_json
+                .get("pub_date")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            body: update.body.clone(),
+            raw_json: update.raw_json.clone(),
+            cached,
+            unchanged,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateProgressPayload {
+    rid: ResourceId,
+    event: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_length: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chunk_length: Option<usize>,
+}
+
+fn build_updater(webview: &Webview, network: &NetworkProxyStore) -> Result<Updater, UpdateFailure> {
     if cfg!(debug_assertions) {
         return Err(UpdateFailure::new("updater_config"));
     }
-    let network = UpdateNetwork::load(&network)?;
-    let updater = webview
+    let network = UpdateNetwork::load(network)?;
+    webview
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
         .configure_client(move |client| network.configure(client))
         .build()
-        .map_err(updater_error)?;
-    let Some(mut update) = updater.check().await.map_err(updater_error)? else {
+        .map_err(updater_error)
+}
+
+fn register_prepared(
+    webview: &Webview,
+    update: Update,
+    cached_bytes: Option<Vec<u8>>,
+) -> UpdateMetadata {
+    let cached = cached_bytes.is_some();
+    let mut metadata = UpdateMetadata::from_update(0, &update, cached, false);
+    let prepared = PreparedUpdate {
+        update,
+        bytes: Mutex::new(cached_bytes.map(Arc::new)),
+    };
+    metadata.rid = webview.resources_table().add(prepared);
+    metadata
+}
+
+#[tauri::command]
+pub async fn app_update_restore_cached(
+    app: AppHandle,
+    webview: Webview,
+    network: State<'_, NetworkProxyStore>,
+) -> Result<Option<UpdateMetadata>, UpdateFailure> {
+    if cfg!(debug_assertions) {
+        return Ok(None);
+    }
+    let Some(cache) = UpdateCache::from_app(&app) else {
         return Ok(None);
     };
+    let updater = build_updater(&webview, &network)?;
+    let restored = tauri::async_runtime::spawn_blocking(move || cache.restore_offline(&updater))
+        .await
+        .map_err(|_| UpdateFailure::new("check_failed"))?;
+    Ok(restored.map(|(update, bytes)| register_prepared(&webview, update, Some(bytes))))
+}
+
+#[tauri::command]
+pub async fn app_update_check(
+    app: AppHandle,
+    webview: Webview,
+    network: State<'_, NetworkProxyStore>,
+    known_version: Option<String>,
+) -> Result<Option<UpdateMetadata>, UpdateFailure> {
+    let updater = build_updater(&webview, &network)?;
+    let cache = UpdateCache::from_app(&app);
+    match updater.check().await {
+        Ok(Some(mut update)) => {
+            update.timeout = Some(DOWNLOAD_TIMEOUT);
+            if known_version.as_deref() == Some(update.version.as_str()) {
+                return Ok(Some(UpdateMetadata::from_update(0, &update, true, true)));
+            }
+            let cached_bytes = if let Some(cache) = cache {
+                let probe = update.clone();
+                tauri::async_runtime::spawn_blocking(move || cache.load_verified_for(&probe))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            Ok(Some(register_prepared(&webview, update, cached_bytes)))
+        }
+        Ok(None) => {
+            if let Some(cache) = cache {
+                let _ = tauri::async_runtime::spawn_blocking(move || cache.clear()).await;
+            }
+            Ok(None)
+        }
+        Err(error) => {
+            if known_version.is_none()
+                && let Some(cache) = cache
+                && let Ok(Some((restored, bytes))) =
+                    tauri::async_runtime::spawn_blocking(move || cache.restore_offline(&updater))
+                        .await
+            {
+                return Ok(Some(register_prepared(&webview, restored, Some(bytes))));
+            }
+            Err(updater_error(error))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn app_update_download(
+    app: AppHandle,
+    webview: Webview,
+    rid: ResourceId,
+) -> Result<(), UpdateFailure> {
+    let prepared = webview
+        .resources_table()
+        .get::<PreparedUpdate>(rid)
+        .map_err(|_| UpdateFailure::new("invalid_update"))?;
+    {
+        let existing = prepared
+            .bytes
+            .lock()
+            .map_err(|_| UpdateFailure::new("download_failed"))?;
+        if existing.is_some() {
+            return Ok(());
+        }
+    }
+    let mut update = prepared.update.clone();
     update.timeout = Some(DOWNLOAD_TIMEOUT);
-    let mut metadata = UpdateMetadata {
-        rid: 0,
-        current_version: update.current_version.clone(),
-        version: update.version.clone(),
-        date: update
-            .raw_json
-            .get("pub_date")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        body: update.body.clone(),
-        raw_json: update.raw_json.clone(),
-    };
-    metadata.rid = webview.resources_table().add(update);
-    Ok(Some(metadata))
+    let mut started = false;
+    let progress_app = app.clone();
+    let finish_app = app.clone();
+    let downloaded = update
+        .download(
+            |chunk_length, content_length| {
+                if !started {
+                    started = true;
+                    let _ = progress_app.emit(
+                        PROGRESS_EVENT,
+                        UpdateProgressPayload {
+                            rid,
+                            event: "started",
+                            content_length,
+                            chunk_length: None,
+                        },
+                    );
+                }
+                let _ = progress_app.emit(
+                    PROGRESS_EVENT,
+                    UpdateProgressPayload {
+                        rid,
+                        event: "progress",
+                        content_length: None,
+                        chunk_length: Some(chunk_length),
+                    },
+                );
+            },
+            || {
+                let _ = finish_app.emit(
+                    PROGRESS_EVENT,
+                    UpdateProgressPayload {
+                        rid,
+                        event: "finished",
+                        content_length: None,
+                        chunk_length: None,
+                    },
+                );
+            },
+        )
+        .await
+        .map_err(updater_error)?;
+    let bytes = Arc::new(downloaded);
+    if let Some(cache) = UpdateCache::from_app(&app) {
+        let cache_bytes = Arc::clone(&bytes);
+        let version = update.version.clone();
+        let signature = update.signature.clone();
+        let raw_json = update.raw_json.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            cache.save(&version, &signature, &raw_json, cache_bytes.as_slice())
+        })
+        .await;
+    }
+    *prepared
+        .bytes
+        .lock()
+        .map_err(|_| UpdateFailure::new("download_failed"))? = Some(bytes);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn app_update_install(
+    app: AppHandle,
+    webview: Webview,
+    state: State<'_, Arc<TransferService>>,
+    rid: ResourceId,
+) -> Result<(), UpdateFailure> {
+    let prepared = webview
+        .resources_table()
+        .get::<PreparedUpdate>(rid)
+        .map_err(|_| UpdateFailure::new("invalid_update"))?;
+    let bytes = prepared
+        .bytes
+        .lock()
+        .map_err(|_| UpdateFailure::new("install_failed"))?
+        .clone()
+        .ok_or_else(|| UpdateFailure::new("not_downloaded"))?;
+    let transfer = Arc::clone(&state);
+    let guard = tauri::async_runtime::spawn_blocking(move || transfer.prepare_app_install())
+        .await
+        .map_err(|_| UpdateFailure::new("profiles_failed"))?
+        .map_err(UpdateFailure::new)?;
+    let guard_rid = app.resources_table().add(guard);
+    let update = prepared.update.clone();
+    let install_result =
+        tauri::async_runtime::spawn_blocking(move || update.install(bytes.as_slice()))
+            .await
+            .map_err(|_| UpdateFailure::new("install_failed"));
+    match install_result {
+        Ok(Ok(())) => {
+            if let Some(cache) = UpdateCache::from_app(&app) {
+                let _ = tauri::async_runtime::spawn_blocking(move || cache.clear()).await;
+            }
+            Ok(())
+        }
+        Ok(Err(error)) => {
+            let _ = app.resources_table().close(guard_rid);
+            let failure = updater_error(error);
+            if failure.code == "signature" {
+                if let Ok(mut slot) = prepared.bytes.lock() {
+                    *slot = None;
+                }
+                if let Some(cache) = UpdateCache::from_app(&app) {
+                    let _ = tauri::async_runtime::spawn_blocking(move || cache.clear()).await;
+                }
+            }
+            Err(failure)
+        }
+        Err(failure) => {
+            let _ = app.resources_table().close(guard_rid);
+            Err(failure)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::network_proxy::ProxyMode;
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::net::{TcpListener, TcpStream};
     use std::thread;
 
@@ -262,6 +664,11 @@ mod tests {
             updater_error(Error::TargetNotFound("darwin-aarch64".into())).code,
             "platform"
         );
+        assert_eq!(updater_error(Error::MissingSignedVersion).code, "signature");
+        assert_eq!(
+            updater_error(Error::BinaryNotFoundInArchive).code,
+            "install_failed"
+        );
     }
 
     #[test]
@@ -294,23 +701,67 @@ mod tests {
     }
 
     #[test]
-    fn resource_metadata_matches_the_official_typescript_update_constructor() {
+    fn resource_metadata_includes_cache_and_unchanged_flags() {
         let metadata = UpdateMetadata {
             rid: 42,
-            current_version: "0.1.1".into(),
-            version: "0.1.2".into(),
+            current_version: "0.2.20".into(),
+            version: "0.2.21".into(),
             date: None,
             body: None,
-            raw_json: serde_json::json!({ "version": "0.1.2" }),
+            raw_json: serde_json::json!({ "version": "0.2.21" }),
+            cached: true,
+            unchanged: false,
         };
         assert_eq!(
             serde_json::to_value(metadata).unwrap(),
             serde_json::json!({
                 "rid": 42,
-                "currentVersion": "0.1.1",
-                "version": "0.1.2",
-                "rawJson": { "version": "0.1.2" },
+                "currentVersion": "0.2.20",
+                "version": "0.2.21",
+                "rawJson": { "version": "0.2.21" },
+                "cached": true,
+                "unchanged": false,
             })
         );
+    }
+
+    #[test]
+    fn disk_cache_persists_reloads_and_purges_stale_or_corrupted_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = UpdateCache::new(dir.path().join(CACHE_DIR_NAME));
+        let manifest_json = serde_json::json!({ "version": "0.2.21" });
+        let payload = b"verified-archive-payload";
+
+        cache
+            .save("0.2.21", "sig-0221", &manifest_json, payload)
+            .unwrap();
+        assert_eq!(
+            cache
+                .load_verified_with("0.2.21", "sig-0221", |bytes| bytes == payload)
+                .as_deref(),
+            Some(payload.as_slice())
+        );
+
+        // A newer remote release invalidates and removes the older cached archive.
+        assert!(
+            cache
+                .load_verified_with("0.2.22", "sig-0222", |_| true)
+                .is_none()
+        );
+        assert!(!cache.manifest_path().exists());
+        assert!(!cache.package_path().exists());
+
+        // Tampered or unverified package bytes are discarded and purged immediately.
+        cache
+            .save("0.2.22", "sig-0222", &manifest_json, payload)
+            .unwrap();
+        std::fs::write(cache.package_path(), b"tampered").unwrap();
+        assert!(
+            cache
+                .load_verified_with("0.2.22", "sig-0222", |bytes| bytes == payload)
+                .is_none()
+        );
+        assert!(!cache.manifest_path().exists());
+        assert!(!cache.package_path().exists());
     }
 }

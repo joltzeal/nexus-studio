@@ -568,6 +568,8 @@ export function PreviewSidebar({
   const updateVersion = useAppUpdate((state) => state.version)
   const updateProgress = useAppUpdate((state) => state.progress)
   const updateSpeed = useAppUpdate((state) => state.speedBytesPerSecond)
+  const updateError = useAppUpdate((state) => state.error)
+  const checkUpdate = useAppUpdate((state) => state.check)
   const installUpdate = useAppUpdate((state) => state.install)
   const tapVersion = useLabUnlock((state) => state.tap)
   const version = useAppVersion((state) => state.version)
@@ -1150,6 +1152,23 @@ export function PreviewSidebar({
                         ? t('sidebar.updateInstalling')
                         : t('sidebar.updateInstallVersion', { v: updateVersion ?? '' })}
                     </Button>
+                  )}
+                  {updatePhase === 'error' && (
+                    <Tooltip
+                      content={updateError ?? t('sidebar.updateRetryLabel')}
+                      side="top"
+                    >
+                      <Button
+                        size="3xsmall"
+                        mode="lighter"
+                        variant="error"
+                        aria-label={t('sidebar.updateRetryLabel')}
+                        className="rounded-full"
+                        onClick={() => void checkUpdate()}
+                      >
+                        {t('sidebar.updateRetry')}
+                      </Button>
+                    </Tooltip>
                   )}
                 </span>
               </div>

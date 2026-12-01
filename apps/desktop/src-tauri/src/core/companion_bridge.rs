@@ -324,10 +324,10 @@ pub(crate) fn chromium_extension_origins(extension_root: &Path) -> Vec<String> {
             let raw = candidate.to_string_lossy();
             let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
             let mut normalized = stripped.to_owned();
-            if normalized.as_bytes().get(1) == Some(&b':') {
-                if let Some(first) = normalized.get_mut(0..1) {
-                    first.make_ascii_uppercase();
-                }
+            if normalized.as_bytes().get(1) == Some(&b':')
+                && let Some(first) = normalized.get_mut(0..1)
+            {
+                first.make_ascii_uppercase();
             }
             for variant in [raw.as_ref(), stripped, normalized.as_str()] {
                 let utf16: Vec<u8> = variant

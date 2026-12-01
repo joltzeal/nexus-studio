@@ -1,8 +1,12 @@
 # 桌面发行与应用内更新
 
+## 0.2.22 修复 Windows Clippy 门禁与完善应用内自动更新缓存（2026-12-02）
+
+`v0.2.21` 在 GitHub Actions 中通过了 macOS（Apple Silicon / Intel）构建与全部三端原生测试，仅因 Windows 分支 `companion_bridge.rs` 的 `#[cfg(windows)]` 嵌套 `if` 触发 `clippy::collapsible_if`（`-D warnings`）未进入最终发布；`v0.2.21` 标签保持原样，主程序升级至 `0.2.22` 修复重发：折叠 Windows 路径归一化条件判断消除 Clippy 告警，同时合入应用内自动更新持久化缓存（`updater-cache` 跨进程原子落盘与验签恢复、升级后自动清理）、10 秒首检加每分钟后台轮询，以及「设置 → 关于」和侧边栏底部的手动检查更新、失败重试与安装重启入口。三平台正式安装包与 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.22` 标签全部门禁通过后构建与发布。
+
 ## 0.2.21 插件市场与门禁自定义域名迁移、移除应用网络代理与商店表格对齐（2026-12-02）
 
-桌面主程序升级至 `0.2.21`：官方 R2 插件商店（`nexus-studio-market`）全量迁移至 `bravesfly@hotmail.com` 账户并统一绑定 `ca-cqt.cfd` 自定义子域名——插件商店 `https://market.ca-cqt.cfd/catalog-v2.json`、插件卡密门禁 `https://gate.ca-cqt.cfd`、实验室通行门禁 `https://lab.ca-cqt.cfd`，替代中国大陆网络下访问不稳定的 `*.r2.dev` / `*.workers.dev` 地址；Rust 宿主兼容新旧官方目录签名身份并自动将已保存的旧官方地址迁移至新域名，保留既有设备密钥、已激活租约与插件私有数据目录不变；移除「设置 → 其他」中的应用网络代理配置（保留浏览器代理探测端点设置），`NetworkProxyStore` 统一强制直连并自动清理历史遗留的 `manual` / `system` 代理记录，Node 插件运行时继续注入 `network-preload.js` 的 65 分钟长连接超时策略；重构插件中心与插件商店表格网格轨道，固定操作列、能力列与版本列宽度并将商店「说明」与「大小」拆分为独立对齐列；同时合入 `CloakBrowser ↔ ShardBrowser` 跨工作区双向 Profile 复制、Profile Peek 账号池 2FA 动态验证码预览与配置表单交互优化。本机先构建校验 macOS arm64 DMG，三平台正式安装包与更新清单由 GitHub Actions 在 `v0.2.21` 标签全部门禁通过后构建与发布。
+桌面主程序升级至 `0.2.21`：官方 R2 插件商店（`nexus-studio-market`）全量迁移至 `bravesfly@hotmail.com` 账户并统一绑定 `ca-cqt.cfd` 自定义子域名——插件商店 `https://market.ca-cqt.cfd/catalog-v2.json`、插件卡密门禁 `https://gate.ca-cqt.cfd`、实验室通行门禁 `https://lab.ca-cqt.cfd`，替代中国大陆网络下访问不稳定的 `*.r2.dev` / `*.workers.dev` 地址；Rust 宿主兼容新旧官方目录签名身份并自动将已保存的旧官方地址迁移至新域名，保留既有设备密钥、已激活租约与插件私有数据目录不变；移除「设置 → 其他」中的应用网络代理配置（保留浏览器代理探测端点设置），`NetworkProxyStore` 统一强制直连并自动清理历史遗留的 `manual` / `system` 代理记录，Node 插件运行时继续注入 `network-preload.js` 的 65 分钟长连接超时策略；升级应用内自动更新策略为启动立即恢复本地已验签缓存（`updater-cache` 跨进程原子持久化，升级后自动清理）、10 秒首检加**每分钟后台轮询**，并在「设置 → 关于」与侧边栏底部补齐手动检查更新、失败重试与安装重启入口；重构插件中心与插件商店表格网格轨道，固定操作列、能力列与版本列宽度并将商店「说明」与「大小」拆分为独立对齐列；同时合入 `CloakBrowser ↔ ShardBrowser` 跨工作区双向 Profile 复制、Profile Peek 账号池 2FA 动态验证码预览与配置表单交互优化。本机先构建校验 macOS arm64 DMG，三平台正式安装包与更新清单由 GitHub Actions 在 `v0.2.21` 标签全部门禁通过后构建与发布。
 
 ## 0.2.20 级联代理选择、表格交互优化与 Companion 扩展桥接（2026-12-01）
 

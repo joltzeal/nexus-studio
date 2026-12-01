@@ -1,16 +1,22 @@
 import { useEffect, useState } from 'react'
 import { exit } from '@tauri-apps/plugin-process'
-import { Button, Input, Switch, Textarea } from '@proxyshard/shardx-ui-kit'
+import { Button, Input, ProgressBar, Switch, Textarea } from '@proxyshard/shardx-ui-kit'
 import { SettingRow, SettingsGroup } from '../pages/settings/SettingRow'
 import { SelectField } from '../shared/ui/SelectField'
 import { ColorRadios } from '../shared/ui/ColorRadios'
 import { DetailsCard, DetailRow } from '../shared/ui/DetailsCard'
 import { LANG_OPTIONS, useLang, useT } from '../shared/i18n'
 import { TIMEZONES, LOCALES } from '../shared/constants'
+import { confirmModal } from '../shared/lib/confirm'
 import { useKeyPrefs } from '../shared/model/keyPrefs'
 import { confirmLeave } from '../shared/model/unsaved'
 import { toast } from '../shared/model/toast'
 import { HOST_OS } from '../shared/lib/utils'
+import {
+  formatDownloadRate,
+  isAppUpdateSupported,
+  useAppUpdate,
+} from './update'
 import {
   useViews,
   viewNameTaken,
@@ -784,6 +790,128 @@ export function NativeViews() {
   )
 }
 
+function NativeAboutAppUpdate() {
+  const t = useT()
+  const supported = isAppUpdateSupported()
+  const phase = useAppUpdate((state) => state.phase)
+  const checking = useAppUpdate((state) => state.checking)
+  const version = useAppUpdate((state) => state.version)
+  const upToDate = useAppUpdate((state) => state.upToDate)
+  const progress = useAppUpdate((state) => state.progress)
+  const speed = useAppUpdate((state) => state.speedBytesPerSecond)
+  const updateError = useAppUpdate((state) => state.error)
+  const checkUpdate = useAppUpdate((state) => state.check)
+  const installUpdate = useAppUpdate((state) => state.install)
+
+  const upgrade = async () => {
+    if (phase !== 'ready') return
+    const confirmed = await confirmModal({
+      title: t('sidebar.updateRestartTitle'),
+      message: t('sidebar.updateRestartMessage', { v: version ?? '' }),
+      confirmLabel: t('sidebar.updateRestartConfirm'),
+    })
+    if (!confirmed) return
+    await installUpdate().catch((detail) =>
+      toast.fail({ title: t('sidebar.updateInstallFailed'), detail }),
+    )
+  }
+
+  const downloadDetail = `${progress === null ? '' : `${Math.round(progress * 100)}% / `}${formatDownloadRate(speed)}`
+  const help = !supported
+    ? t('raccoon.settings.appUpdateDevDisabled')
+    : phase === 'checking' || checking
+      ? t('raccoon.settings.updateCheckingBg')
+      : phase === 'downloading'
+        ? t('raccoon.settings.appUpdateDownloadingHelp', {
+            version: version ?? '',
+            detail: downloadDetail,
+          })
+        : phase === 'ready' || phase === 'installing'
+          ? t('raccoon.settings.appUpdateReadyHelp', { version: version ?? '' })
+          : upToDate
+            ? t('raccoon.settings.appUpdateUpToDateHelp')
+            : t('raccoon.settings.appUpdateHelp')
+
+  return (
+    <SettingRow
+      id="native-about-update"
+      title={t('raccoon.settings.appUpdateTitle')}
+      help={help}
+      control={() =>
+        phase === 'ready' || phase === 'installing' ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="xsmall"
+              isLoading={phase === 'installing'}
+              disabled={checking}
+              onClick={() => void upgrade()}
+            >
+              {phase === 'installing'
+                ? t('sidebar.updateInstalling')
+                : t('sidebar.updateInstallVersion', { v: version ?? '' })}
+            </Button>
+            <Button
+              size="xsmall"
+              mode="stroke"
+              variant="neutral"
+              isLoading={checking}
+              disabled={!supported || checking || phase === 'installing'}
+              onClick={() => void checkUpdate()}
+            >
+              {t('raccoon.settings.appUpdateRecheck')}
+            </Button>
+          </div>
+        ) : phase === 'error' ? (
+          <Button
+            size="xsmall"
+            mode="stroke"
+            variant="neutral"
+            isLoading={checking}
+            disabled={!supported || checking}
+            onClick={() => void checkUpdate()}
+          >
+            {t('raccoon.settings.appUpdateRetry')}
+          </Button>
+        ) : (
+          <Button
+            size="xsmall"
+            mode="stroke"
+            variant="neutral"
+            isLoading={checking || phase === 'checking'}
+            disabled={
+              !supported ||
+              checking ||
+              phase === 'checking' ||
+              phase === 'downloading'
+            }
+            onClick={() => void checkUpdate()}
+          >
+            {t('raccoon.settings.appUpdateCheckNow')}
+          </Button>
+        )
+      }
+      below={
+        phase === 'downloading' || updateError ? (
+          <div className="flex flex-col gap-1.5" aria-live="polite">
+            {phase === 'downloading' && progress !== null && (
+              <ProgressBar
+                aria-label={t('raccoon.settings.appUpdateProgressLabel')}
+                value={Math.round(progress * 100)}
+                showValue
+              />
+            )}
+            {updateError && (
+              <p role="alert" className="m-0 text-help text-error-text">
+                {updateError}
+              </p>
+            )}
+          </div>
+        ) : undefined
+      }
+    />
+  )
+}
+
 export function NativeInfo({ storage }: { storage: boolean }) {
   const t = useT()
   const [info, setInfo] = useState<WorkbenchInfo | null>(null)
@@ -872,11 +1000,7 @@ export function NativeInfo({ storage }: { storage: boolean }) {
             title={t('raccoon.settings.openSourceTitle')}
             help={t('raccoon.settings.openSourceHelp')}
           />
-          <SettingRow
-            id="native-about-update"
-            title={t('raccoon.settings.appUpdateTitle')}
-            help={t('raccoon.settings.appUpdateHelp')}
-          />
+          <NativeAboutAppUpdate />
         </SettingsGroup>
       )}
       {storage && (
