@@ -27,8 +27,8 @@ test('loads isolated operator configs and persists optional 0600 proxy files', a
 
     const lab = await loadGateConfig('laboratory', home)
     const plugin = await loadGateConfig('plugin', home)
-    assert.equal(lab.origin, 'https://raccoon-lab-license.maridar.workers.dev')
-    assert.equal(plugin.origin, 'https://raccoon-plugin-license.maridar.workers.dev')
+    assert.equal(lab.origin, 'https://lab.ca-cqt.cfd')
+    assert.equal(plugin.origin, 'https://gate.ca-cqt.cfd')
     assert.equal(lab.hasAdminToken, true)
     assert.equal(plugin.hasAdminToken, true)
 
@@ -50,7 +50,7 @@ test('issues and revokes RLAB- and RAC- codes independently and writes 0600 ledg
     const calls: Array<{ url: string; body?: string }> = []
     const fakeTransport: HttpTransport = async ({ url, body }) => {
       calls.push({ url, body })
-      if (url.endsWith('/v1/admin/cards') && url.includes('lab-license')) {
+      if (url.endsWith('/v1/admin/cards') && url.includes('lab.ca-cqt.cfd')) {
         return {
           status: 201,
           durationMs: 12,
@@ -60,7 +60,7 @@ test('issues and revokes RLAB- and RAC- codes independently and writes 0600 ledg
           }),
         }
       }
-      if (url.endsWith('/v1/admin/cards') && url.includes('plugin-license')) {
+      if (url.endsWith('/v1/admin/cards') && url.includes('gate.ca-cqt.cfd')) {
         return {
           status: 201,
           durationMs: 15,
@@ -84,7 +84,7 @@ test('issues and revokes RLAB- and RAC- codes independently and writes 0600 ledg
       gate: 'laboratory' as const,
       title: 'Lab',
       configDir: '/tmp',
-      origin: 'https://raccoon-lab-license.maridar.workers.dev',
+      origin: 'https://lab.ca-cqt.cfd',
       adminToken: 'lab-tok',
       proxy: null,
       hasAdminToken: true,
@@ -93,7 +93,7 @@ test('issues and revokes RLAB- and RAC- codes independently and writes 0600 ledg
       gate: 'plugin' as const,
       title: 'Plugin',
       configDir: '/tmp',
-      origin: 'https://raccoon-plugin-license.maridar.workers.dev',
+      origin: 'https://gate.ca-cqt.cfd',
       adminToken: 'plug-tok',
       proxy: null,
       hasAdminToken: true,

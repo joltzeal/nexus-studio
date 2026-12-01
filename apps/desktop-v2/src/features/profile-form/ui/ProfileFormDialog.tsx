@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react'
-import { Button, DialogModal, TabPanel, Tabs } from '@proxyshard/shardx-ui-kit'
-import { InfoIcon, TemplateIcon } from '../../../shared/icons'
+import { useEffect, useRef, useState } from 'react'
+import { Button, DialogModal, Popover, TabPanel, Tabs, Textarea } from '@proxyshard/shardx-ui-kit'
+import { InfoIcon, LaunchArgsIcon, TemplateIcon } from '../../../shared/icons'
 import { isMod } from '../../../shared/lib/keyboard'
 import { commitFocusedField } from '../../../shared/lib/commitField'
 import { useUnsaved } from '../../../shared/model/unsaved'
@@ -16,6 +16,8 @@ import {
   formTabs,
   formDirty,
   openProfileForm,
+  patchBit,
+  patchCloak,
   passwordProblemOf,
   problemsOf,
   readOnlyWhy,
@@ -32,8 +34,13 @@ import { FingerprintTab } from './FingerprintTab'
 import { ExtensionsTab } from './ExtensionsTab'
 import { isNativeRaccoon } from '../../../raccoon/runtime'
 import { nativeFormProblem } from '../../../raccoon/profile-form-adapter'
-import { NativeFormStatus } from '../../../raccoon/ProfileFormFields'
-import { openNativeSaveTemplateFromForm } from '../../../raccoon/SaveTemplateDialog'
+import {
+  NativeExtraLaunchArgsField,
+  NativeFormStatus,
+  NativeProfileTemplateControls,
+} from '../../../raccoon/ProfileFormFields'
+import { launchArgsProblem } from '../../../raccoon/launch-args'
+import { useNativeSettings } from '../../../raccoon/settings-store'
 import {
   nativeExtraLaunchArgsDirty,
   nativeStartUrlDirty,
@@ -100,9 +107,21 @@ function TabState({ text, error }: { text: string; error?: boolean }) {
 export function ProfileFormDialog() {
   const t = useT()
   const s = useProfileForm()
-  useNativeForm()
+  const nativeContext = useNativeForm()
+  const nativeAllowlist = useNativeSettings(
+    (state) => state.value?.shardbrowserLaunchArgAllowlist ?? '',
+  )
   useCamoufoxForm()
   const { open, mode, tab, draft, status, error, session } = s
+  const [argsOpen, setArgsOpen] = useState(false)
+  const [templateOpen, setTemplateOpen] = useState(false)
+  const argsAnchorRef = useRef<HTMLButtonElement>(null)
+  const templateAnchorRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    setArgsOpen(false)
+    setTemplateOpen(false)
+  }, [open, session])
   const isCloak = s.provider === 'cloakbrowser'
   const isBit = s.provider === 'bitbrowser'
   const isAdspower = s.provider === 'adspower'
@@ -308,19 +327,138 @@ export function ProfileFormDialog() {
                 onChange={(v) => setProfileFormTab(v as ProfileFormTab)}
               />
             </div>
+            {(() => {
+              const showShardArgs = isNativeRaccoon() && !isProvider
+              const showExtraArgs =
+                !readOnly && !hidden && !!draft && (showShardArgs || isCloak || isBit)
+              const extraArgsError = showShardArgs
+                ? launchArgsProblem(nativeContext.extraLaunchArgs, nativeAllowlist)
+                : isCloak
+                  ? problems.cloak?.extraLaunchArgs ?? null
+                  : isBit
+                    ? problems.bit?.launchArgs ?? null
+                    : null
+              const extraArgsFilled = showShardArgs
+                ? nativeContext.extraLaunchArgs.trim().length > 0
+                : isCloak
+                  ? Boolean(draft?.cloak?.extraLaunchArgs.trim())
+                  : isBit
+                    ? Boolean(draft?.bit?.launchArgs.trim())
+                    : false
+              return showExtraArgs ? (
+                <>
+                  <Button
+                    ref={argsAnchorRef}
+                    type="button"
+                    variant="neutral"
+                    mode="link"
+                    size="3xsmall"
+                    className={
+                      extraArgsError ? 'shrink-0 text-error-text!' : 'shrink-0'
+                    }
+                    data-extra-launch-args
+                    disabled={saving}
+                    leftIcon={<LaunchArgsIcon className="size-3.5" />}
+                    onClick={() => setArgsOpen((prev) => !prev)}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>{t('settings.extraArgsTitle')}</span>
+                      {(extraArgsError || extraArgsFilled) && (
+                        <span
+                          aria-hidden="true"
+                          className={
+                            extraArgsError
+                              ? 'size-[5px] rounded-full bg-error-base'
+                              : 'size-[5px] rounded-full bg-primary-base'
+                          }
+                        />
+                      )}
+                    </span>
+                  </Button>
+                  <Popover
+                    open={argsOpen}
+                    onOpenChange={setArgsOpen}
+                    anchorRef={argsAnchorRef}
+                    side="bottom"
+                    align="end"
+                    className="w-[360px] p-3.5"
+                    aria-label={t('settings.extraArgsTitle')}
+                  >
+                    {showShardArgs ? (
+                      <NativeExtraLaunchArgsField />
+                    ) : isCloak && draft?.cloak ? (
+                      <Textarea
+                        aria-label={t('raccoon.cloakForm.extraArgsLabel')}
+                        label={t('raccoon.cloakForm.extraArgsLabel')}
+                        rows={3}
+                        className="mono"
+                        spellCheck={false}
+                        maxLength={8192}
+                        placeholder={t('raccoon.cloakForm.extraArgsHint')}
+                        value={draft.cloak.extraLaunchArgs}
+                        error={problems.cloak?.extraLaunchArgs}
+                        onChange={(event) =>
+                          patchCloak({ extraLaunchArgs: event.target.value })
+                        }
+                      />
+                    ) : isBit && draft?.bit ? (
+                      <Textarea
+                        aria-label={t('raccoon.bitForm.startArgs')}
+                        label={t('raccoon.bitForm.startArgs')}
+                        rows={3}
+                        className="mono"
+                        spellCheck={false}
+                        maxLength={1024}
+                        placeholder={t('raccoon.bitForm.startArgsHint')}
+                        value={draft.bit.launchArgs}
+                        error={problems.bit?.launchArgs}
+                        onChange={(event) =>
+                          patchBit({ launchArgs: event.target.value })
+                        }
+                      />
+                    ) : null}
+                  </Popover>
+                </>
+              ) : null
+            })()}
             {isNativeRaccoon() && !isProvider && !readOnly && !hidden && draft && (
-              <Button
-                variant="neutral"
-                mode="link"
-                size="3xsmall"
-                className="shrink-0"
-                data-save-as-template
-                disabled={saving}
-                leftIcon={<TemplateIcon className="size-3.5" />}
-                onClick={() => void openNativeSaveTemplateFromForm()}
-              >
-                {t('commands.saveAsTemplate')}
-              </Button>
+              <>
+                <Button
+                  ref={templateAnchorRef}
+                  type="button"
+                  variant="neutral"
+                  mode="link"
+                  size="3xsmall"
+                  className="shrink-0"
+                  data-save-as-template
+                  disabled={saving}
+                  leftIcon={<TemplateIcon className="size-3.5" />}
+                  onClick={() => setTemplateOpen((prev) => !prev)}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>{t('raccoon.presets.sectionLabel')}</span>
+                    {mode === 'create' && Boolean(nativeContext.selectedTemplateId) && (
+                      <span
+                        aria-hidden="true"
+                        className="size-[5px] rounded-full bg-primary-base"
+                      />
+                    )}
+                  </span>
+                </Button>
+                <Popover
+                  open={templateOpen}
+                  onOpenChange={setTemplateOpen}
+                  anchorRef={templateAnchorRef}
+                  side="bottom"
+                  align="end"
+                  className="w-[360px] p-3.5"
+                  aria-label={t('raccoon.presets.sectionLabel')}
+                >
+                  <NativeProfileTemplateControls
+                    onSaved={() => setTemplateOpen(false)}
+                  />
+                </Popover>
+              </>
             )}
             {mode === 'create' && !isProvider && !isNativeRaccoon() && (
               // The walk is about making a profile, so only its form has it. A

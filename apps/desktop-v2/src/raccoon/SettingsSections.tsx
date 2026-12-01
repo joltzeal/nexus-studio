@@ -35,7 +35,6 @@ import {
   isValidStunServer,
   workbenchSettingsApi,
   type WorkbenchSettings,
-  type NetworkSettings,
   type WorkbenchInfo,
 } from './settings-api'
 
@@ -479,64 +478,6 @@ function LaunchArgsNote({ raw, allowlist = '' }: { raw: string; allowlist?: stri
         </p>
       ))}
     </div>
-  )
-}
-
-export function NativeNetwork({
-  value,
-  change,
-}: {
-  value: NetworkSettings
-  change: (value: NetworkSettings) => void
-}) {
-  const t = useT()
-  return (
-    <SettingsGroup title={t('raccoon.settings.appNetworkTitle')}>
-      <SettingRow
-        id="native-network-mode"
-        title={t('raccoon.settings.networkModeTitle')}
-        help={t('raccoon.settings.networkModeHelp')}
-        control={({ labelId }) => (
-          <div className="w-[200px]">
-            <SelectField
-              aria-labelledby={labelId}
-              value={value.mode}
-              options={[
-                { value: 'direct', label: t('raccoon.settings.networkDirect') },
-                { value: 'system', label: t('raccoon.settings.networkSystem') },
-                { value: 'manual', label: t('raccoon.profileDetails.proxyManual') },
-              ]}
-              onChange={(mode) =>
-                change({ mode, url: mode === 'manual' ? (value.url ?? '') : null })
-              }
-            />
-          </div>
-        )}
-      />
-      {value.mode === 'manual' && (
-        <SettingRow
-          id="native-network-url"
-          title={t('raccoon.settings.networkUrlTitle')}
-          help={t('raccoon.settings.networkUrlHelp')}
-          below={
-            <Input
-              inputSize="xsmall"
-              aria-label={t('raccoon.settings.appProxyUrlAria')}
-              placeholder="socks5://127.0.0.1:7890"
-              value={value.url ?? ''}
-              onChange={(event) => change({ ...value, url: event.target.value })}
-            />
-          }
-        />
-      )}
-      {value.mode === 'system' && (
-        <SettingRow
-          id="native-system-network"
-          title={t('raccoon.settings.networkSystem')}
-          help={t('raccoon.settings.systemProxyHelp')}
-        />
-      )}
-    </SettingsGroup>
   )
 }
 

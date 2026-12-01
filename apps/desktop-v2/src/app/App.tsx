@@ -328,11 +328,11 @@ function Shell() {
   return (
     <div
       data-shell
-      className={cn("relative grid h-full grid-cols-[auto_minmax(0,1fr)] gap-panel overflow-hidden bg-bg-canvas", shellPadClass())}
+      className={cn("relative isolate grid h-full grid-cols-[auto_minmax(0,1fr)] gap-panel overflow-hidden bg-bg-canvas", shellPadClass())}
       onMouseDown={(e) => { if (e.target === e.currentTarget) titleBarOnMouseDown(e); }}
     >
       <Sidebar />
-      <main data-section={section} className="page-ground flex min-w-0 flex-col overflow-hidden rounded-panel bg-bg-page">
+      <main data-section={section} className="page-ground relative isolate flex min-w-0 flex-col overflow-hidden rounded-panel bg-bg-page">
         <TeamStatusBanner />
         <EngineUpdateBanner />
         {section === "profiles" && <ProfilesPage />}

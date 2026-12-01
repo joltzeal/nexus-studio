@@ -634,9 +634,7 @@ async function flowIssueLab(keys: KeyReader, state: DashboardState): Promise<voi
   ])
   if (!confirm) return
 
-  keys.write(
-    `${renderHeader(state, '正在连接 raccoon-lab-license 签发验证码…')}`,
-  )
+  keys.write(`${renderHeader(state, '正在连接 raccoon-lab-license 签发验证码…')}`)
   const writer = await BatchWriter.create({
     gate: 'laboratory',
     skuSummary: summarySku,

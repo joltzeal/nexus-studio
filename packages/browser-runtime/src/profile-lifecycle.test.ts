@@ -683,7 +683,7 @@ describe('portable snapshot lifecycle', () => {
     expect(output).toBe('')
   })
 
-    it('closes the snapshot browser even when IndexedDB serialization fails', async () => {
+  it('closes the snapshot browser even when IndexedDB serialization fails', async () => {
     context.storageFailure = new Error('Unable to serialize IndexedDB')
     await expect(
       runtime.snapshotProfile(join(directory, 'user-data'), profile),

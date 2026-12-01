@@ -220,7 +220,9 @@ export function nativeCommandReason(command: Command, subject: Subject): string 
     if (workspace.state.busy.has(source.id)) return t('raccoon.rowActions.busy')
     if (
       !workspace.state.connections.some(
-        (row) => row.providerId === 'shardbrowser' && row.enabled,
+        (row) =>
+          (row.providerId === 'shardbrowser' || row.providerId === 'cloakbrowser') &&
+          row.enabled,
       )
     )
       return t('raccoon.copyDialog.errEnableManagedWorkspace')

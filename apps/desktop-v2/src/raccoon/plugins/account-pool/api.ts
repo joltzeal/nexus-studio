@@ -2,6 +2,7 @@ import {
   ACCOUNT_POOL_CAPABILITY,
   AccountBatchUpdateResultSchema,
   AccountBindingsListResultSchema,
+  AccountEntityRecordSchema,
   AccountFilePayloadSchema,
   AccountImportReportSchema,
   AccountListResultSchema,
@@ -11,9 +12,11 @@ import {
   AccountSaveResultSchema,
   AccountTotpBatchResultSchema,
   AccountTotpResultSchema,
+  PlatformDefinitionSchema,
   PlatformListResultSchema,
   PlatformRemoveResultSchema,
   PlatformSaveResultSchema,
+  ProfileBindingRecordSchema,
   type AccountBatchUpdateInput,
   type AccountEntityRecord,
   type AccountExportInput,
@@ -51,6 +54,31 @@ export function supportsGenericAccountPool(plugin: PluginView | undefined): bool
     return false
   }
   return CORE_ACCOUNT_POOL_METHODS.every((method) => plugin.methods.includes(method))
+}
+
+function parseAccountGetResult(raw: unknown): {
+  platform: PlatformDefinition
+  account: AccountEntityRecord
+  bindings: ProfileBindingRecord[]
+  storageDurable: boolean
+} {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid account detail response')
+  }
+  const obj = raw as Record<string, unknown>
+  if (
+    !Array.isArray(obj.bindings) ||
+    obj.bindings.length > 2000 ||
+    typeof obj.storageDurable !== 'boolean'
+  ) {
+    throw new Error('Invalid account detail response')
+  }
+  return {
+    platform: PlatformDefinitionSchema.parse(obj.platform),
+    account: AccountEntityRecordSchema.parse(obj.account),
+    bindings: obj.bindings.map((entry) => ProfileBindingRecordSchema.parse(entry)),
+    storageDurable: obj.storageDurable,
+  }
 }
 
 export function createAccountPoolClient(pluginId: string, expectedIdentity?: string) {
@@ -159,6 +187,23 @@ export function createAccountPoolClient(pluginId: string, expectedIdentity?: str
         revision: first.revision,
         storageDurable: first.storageDurable,
       }
+    },
+
+    getAccount(accountId: string): Promise<{
+      platform: PlatformDefinition
+      account: AccountEntityRecord
+      bindings: ProfileBindingRecord[]
+      storageDurable: boolean
+    }> {
+      return callPlugin(
+        pluginId,
+        ACCOUNT_POOL_CAPABILITY,
+        'accountPool.accounts.get',
+        { accountId },
+        parseAccountGetResult,
+        15_000,
+        expectedIdentity,
+      )
     },
 
     saveAccount(input: AccountSaveInput): Promise<AccountSaveResult> {

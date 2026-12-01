@@ -370,7 +370,7 @@ export function PluginsPage({
   }
 
   function openStore() {
-    setStoreDraft(market?.storeUrl ?? '')
+    setStoreDraft(market?.storeUrl || 'https://market.ca-cqt.cfd/catalog-v2.json')
     setStoreError(null)
     setStoreOpen(true)
   }
@@ -779,7 +779,7 @@ export function PluginsPage({
       {
         id: 'plugin',
         header: t('raccoon.plugins.fallbackTitle'),
-        width: 'minmax(250px,1.35fr)',
+        width: 'minmax(220px,1.35fr)',
         className: 'text-left',
         cell: (row) => (
           <div className="flex min-w-0 items-center gap-3">
@@ -798,10 +798,10 @@ export function PluginsPage({
       {
         id: 'capabilities',
         header: t('raccoon.plugins.colCapabilities'),
-        width: 'minmax(170px,1fr)',
+        width: '180px',
         className: 'text-left',
         cell: (row) => (
-          <span className="line-clamp-2 text-secondary text-text-sub-600">
+          <span className="block truncate text-secondary text-text-sub-600">
             {capabilityText(row.capabilities)}
           </span>
         ),
@@ -809,7 +809,7 @@ export function PluginsPage({
       {
         id: 'version',
         header: t('raccoon.plugins.colVersion'),
-        width: 'minmax(110px,.55fr)',
+        width: '112px',
         className: 'text-left',
         cell: (row) => (
           <span className="flex flex-wrap items-center gap-1.5 text-secondary tabular-nums">
@@ -824,43 +824,56 @@ export function PluginsPage({
           </span>
         ),
       },
-      {
-        id: 'status',
-        header:
-          tab === 'installed'
-            ? t('raccoon.plugins.colStatus')
-            : t('raccoon.plugins.colDescription'),
-        width: 'minmax(210px,1.2fr)',
-        className: 'text-left',
-        cell: (row) =>
-          row.kind === 'installed' && row.plugin ? (
-            <div className="flex min-w-0 flex-col items-start gap-1">
-              <Badge
-                size="small"
-                color={STATE_COLORS[row.plugin.state]}
-                dot={row.plugin.state === 'running'}
-              >
-                {stateLabel(t, row.plugin.state)}
-              </Badge>
-              {row.plugin.licenseRequired && (
-                <span className="truncate text-micro text-text-soft-400">
-                  {licenseText(licenses[row.id])}
+      ...(tab === 'installed'
+        ? ([
+            {
+              id: 'status',
+              header: t('raccoon.plugins.colStatus'),
+              width: 'minmax(200px,1.5fr)',
+              className: 'text-left',
+              cell: (row: PluginRow) =>
+                row.plugin ? (
+                  <div className="flex min-w-0 flex-col items-start gap-1">
+                    <Badge
+                      size="small"
+                      color={STATE_COLORS[row.plugin.state]}
+                      dot={row.plugin.state === 'running'}
+                    >
+                      {stateLabel(t, row.plugin.state)}
+                    </Badge>
+                    {row.plugin.licenseRequired && (
+                      <span className="truncate text-micro text-text-soft-400">
+                        {licenseText(licenses[row.id])}
+                      </span>
+                    )}
+                  </div>
+                ) : null,
+            },
+          ] satisfies DataListColumn<PluginRow>[])
+        : ([
+            {
+              id: 'description',
+              header: t('raccoon.plugins.colDescription'),
+              width: 'minmax(240px,1.8fr)',
+              className: 'text-left',
+              cell: (row: PluginRow) => (
+                <span className="block line-clamp-2 text-secondary text-text-sub-600">
+                  {row.description}
                 </span>
-              )}
-            </div>
-          ) : (
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="line-clamp-2 text-secondary text-text-sub-600">
-                {row.description}
-              </span>
-              {row.market && (
-                <span className="shrink-0 text-micro text-text-soft-400">
-                  {sizeText(row.market.size)}
+              ),
+            },
+            {
+              id: 'size',
+              header: t('raccoon.plugins.colSize'),
+              width: '84px',
+              className: 'text-right',
+              cell: (row: PluginRow) => (
+                <span className="block truncate text-right text-micro tabular-nums text-text-soft-400">
+                  {row.market ? sizeText(row.market.size) : ''}
                 </span>
-              )}
-            </div>
-          ),
-      },
+              ),
+            },
+          ] satisfies DataListColumn<PluginRow>[])),
     ],
     [licenses, t, tab],
   )
@@ -1135,6 +1148,7 @@ export function PluginsPage({
               }
               items={rows}
               columns={columns}
+              actionsWidth="104px"
               rowHeight={58}
               getId={rowKey}
               getName={(row) => row.name}
@@ -1271,7 +1285,7 @@ export function PluginsPage({
           <Input
             label={t('raccoon.plugins.storeUrlInputLabel')}
             technical
-            placeholder="https://market.example.com/raccoon-market"
+            placeholder="https://market.ca-cqt.cfd/catalog-v2.json"
             value={storeDraft}
             disabled={busy === 'store'}
             error={storeError ?? undefined}

@@ -20,9 +20,7 @@ import { teamRefusal, useInTeam, useRightsChange } from '../../../entities/space
 import { TagsField } from './TagsField'
 import { isNativeRaccoon } from '../../../raccoon/runtime'
 import {
-  NativeExtraLaunchArgsField,
   NativeKernelField,
-  NativeProfileTemplateControls,
   NativeStartUrlField,
 } from '../../../raccoon/ProfileFormFields'
 
@@ -97,8 +95,6 @@ export function BasicsTab({
       </PropertySheet>
       {isNativeRaccoon() && creating && <NativeKernelField />}
       {isNativeRaccoon() && <NativeStartUrlField />}
-      {isNativeRaccoon() && <NativeExtraLaunchArgsField />}
-      {isNativeRaccoon() && <NativeProfileTemplateControls />}
       {isNativeRaccoon() && provider !== 'shardbrowser' && (
         <p className="m-0 text-help text-text-soft-400">
           {t('raccoon.formFields.extensionsNotConnected')}

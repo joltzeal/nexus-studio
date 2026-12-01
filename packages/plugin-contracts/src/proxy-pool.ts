@@ -50,12 +50,7 @@ export const ProviderAccountSchema = z.strictObject({
 })
 export type ProviderAccount = z.infer<typeof ProviderAccountSchema>
 
-export const ProviderProxySchemeSchema = z.enum([
-  'http',
-  'https',
-  'socks5',
-  'socks5h',
-])
+export const ProviderProxySchemeSchema = z.enum(['http', 'https', 'socks5', 'socks5h'])
 export type ProviderProxyScheme = z.infer<typeof ProviderProxySchemeSchema>
 
 export const ProviderSubscriptionSchema = z.strictObject({

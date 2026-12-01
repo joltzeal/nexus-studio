@@ -65,9 +65,9 @@ offlineUntil, refreshAfter, revision, keyId, issuerId
 | `studio.virtual-cards`     | `virtual-cards`     |
 | `studio.window-sync`       | `window-sync`       |
 
-套餐 SKU 由 `<slug>-month`、`<slug>-quarter`、`<slug>-year` 组成（`0004_account_pool_product.sql` 待刷新 Wrangler 登录态后推送远端 D1）。
+套餐 SKU 由 `<slug>-month`、`<slug>-quarter`、`<slug>-year` 组成（共 39 个启用 SKU，已全量同步至远端 D1）。
 插件门禁服务部署于 Cloudflare 账户 `bravesfly@hotmail.com`（`aad2ea366b599f9857806bc75d220e5f`）下的
-`raccoon-plugin-license`（`https://raccoon-plugin-license.maridar.workers.dev`，D1 `raccoon-plugin-license`）。
+`raccoon-plugin-license`，绑定自定义域名 `https://gate.ca-cqt.cfd`（D1 `raccoon-plugin-license`）。
 操作员发卡可使用本地交互式终端程序 `pnpm run gate:tui`（`tools/gate-issuer-tui/`，自动合并线上 `/v1/admin/products` 与本地新插件清单）或
 `apps/license-worker/scripts/issue-cards.mjs`；凭据与安全说明保存在仓库外的
 `~/.config/raccoon/license-worker/`。
@@ -177,7 +177,7 @@ Ed25519 设备签名密钥不能用于加密；若要封装给设备，需额外
 
 - **独立服务端与密钥**：源码位于 `apps/lab-license-worker/`，部署于同一 `bravesfly@hotmail.com`
   （`aad2ea366b599f9857806bc75d220e5f`）账户下的独立 Worker `raccoon-lab-license`
-  （`https://raccoon-lab-license.maridar.workers.dev`）与独立 D1 `raccoon-lab-license`，本机运维凭据存放于
+  （绑定自定义域名 `https://lab.ca-cqt.cfd`）与独立 D1 `raccoon-lab-license`，本机运维凭据存放于
   `~/.config/raccoon/lab-license-worker/`。验证码统一使用 `RLAB-` 前缀（与插件激活码 `RAC-` 隔离），预设支持
   `lab-trial-7d`、`lab-month`、`lab-quarter`、`lab-year` 以及本地 TUI（`tools/gate-issuer-tui`）按 `1–3650` 天签发自定义时长验证码。
 - **桌面端直连验签（零插件商店依赖）**：Rust 宿主独立模块 `core/laboratory_gate.rs` 编译期内置实验室门禁的服务地址、`issuer_id = "raccoon-lab"`、`key_id` 与 Ed25519 验签公钥，并在 `v2/raccoon.sqlite` 的独立表 `laboratory_gate_state` 中持久化实验室专属设备密钥对与签名租约（72 小时离线宽限、后台自动续租），无需配置或连接插件商店即可激活和离线启动核验。

@@ -43,9 +43,17 @@ desktop-v2 从 0.2.10 起只读取签名 v2 仓库。在插件中心填入 HTTPS
 插件私有数据目录。替换时停止旧进程，保留旧来源的私有数据。
 没有记录来源的既有安装首次从商店覆盖时也需要确认。
 
+## 代理池插件 `1.3.2` 发布（2026-12-02）
+
+`studio.proxy-pool` 升级至 `1.3.2`（最低主程序仍为 `0.1.35`）：`socks5` 与 `socks5h` 默认统一通过远端代理解析目标域名（`ATYP = 0x03`，对齐主程序 `geo.rs` 与 Chromium），修复双栈网络下本机解析 `api64.ipify.org` 返回 IPv6 导致检测报错的问题；补齐 SOCKS5 IPv6 目标地址编码（`ATYP = 0x04`）、按 `Content-Length` / `chunked` 即时收敛响应读取及 `my.ippure.com` 备用出口探测。新包 `plugins/studio.proxy-pool/1.3.2.nexuspkg`（298,647 字节，SHA-256 `12dde53d2139b3029267c96295103d1974bc6e8c4ba878d146be1f658e59b45a`）与完整 13 项签名目录 `catalog-v2.json`（21,164 字节，R2 与公开 HTTPS `https://market.ca-cqt.cfd/catalog-v2.json` 回读 SHA-256 一致为 `6c6715eb63d5b5181e40068f8cd59cce4f350eb257e10312cda6886736f06c32`）已发布至 `nexus-studio-market`，其余 12 个插件条目与全部历史版本对象保持原字节不变。
+
+## 官方 R2 市场迁移与 `ca-cqt.cfd` 域名绑定（2026-12-02）
+
+官方插件仓库全量迁移至 Cloudflare 账户 `bravesfly@hotmail.com`（`aad2ea366b599f9857806bc75d220e5f`）下的 R2 桶 `nexus-studio-market`，并绑定自定义域名 `https://market.ca-cqt.cfd/catalog-v2.json`（插件授权服务同步绑定 `https://gate.ca-cqt.cfd`）。全部 13 个第一方插件包（含 `studio.proxy-pool@1.3.2` 与已纳入付费门禁的 `studio.account-pool@1.0.0`）及签名目录 `catalog-v2.json`（21,164 字节，公开 HTTPS 回读 SHA-256 `6c6715eb63d5b5181e40068f8cd59cce4f350eb257e10312cda6886736f06c32`）已完成远端上传与回读校验。主程序 `0.2.21` 自动将历史配置的旧 `r2.dev` 官方地址切换至 `https://market.ca-cqt.cfd/catalog-v2.json`，并同时信任新旧官方目录签名身份以保留既有设备密钥、租约与私有数据。
+
 ## 账号池插件纳入付费卡密门禁（2026-12-01）
 
-`studio.account-pool` 调整为第一方付费门禁插件（`licensedPluginIds` 新增 `studio.account-pool`，对应 Worker D1 迁移 `0004_account_pool_product.sql` 增加 `account-pool-{month,quarter,year}`）。本地 `market/catalog-v2.json` 已重新签名；待刷新 Wrangler 登录态后执行远端 D1 迁移并发布更新后的签名目录至 R2。
+`studio.account-pool` 调整为第一方付费门禁插件（`licensedPluginIds` 新增 `studio.account-pool`，对应 Worker D1 迁移 `0004_account_pool_product.sql` 增加 `account-pool-{month,quarter,year}`，远端 D1 共 39 个启用 SKU 已同步就绪）。
 
 ## Raccoon 0.2.16 配套账号池、虚拟卡与代理池插件（2026-12-01）
 

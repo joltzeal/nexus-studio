@@ -1,5 +1,9 @@
 # 桌面发行与应用内更新
 
+## 0.2.21 插件市场与门禁自定义域名迁移、移除应用网络代理与商店表格对齐（2026-12-02）
+
+桌面主程序升级至 `0.2.21`：官方 R2 插件商店（`nexus-studio-market`）全量迁移至 `bravesfly@hotmail.com` 账户并统一绑定 `ca-cqt.cfd` 自定义子域名——插件商店 `https://market.ca-cqt.cfd/catalog-v2.json`、插件卡密门禁 `https://gate.ca-cqt.cfd`、实验室通行门禁 `https://lab.ca-cqt.cfd`，替代中国大陆网络下访问不稳定的 `*.r2.dev` / `*.workers.dev` 地址；Rust 宿主兼容新旧官方目录签名身份并自动将已保存的旧官方地址迁移至新域名，保留既有设备密钥、已激活租约与插件私有数据目录不变；移除「设置 → 其他」中的应用网络代理配置（保留浏览器代理探测端点设置），`NetworkProxyStore` 统一强制直连并自动清理历史遗留的 `manual` / `system` 代理记录，Node 插件运行时继续注入 `network-preload.js` 的 65 分钟长连接超时策略；重构插件中心与插件商店表格网格轨道，固定操作列、能力列与版本列宽度并将商店「说明」与「大小」拆分为独立对齐列；同时合入 `CloakBrowser ↔ ShardBrowser` 跨工作区双向 Profile 复制、Profile Peek 账号池 2FA 动态验证码预览与配置表单交互优化。本机先构建校验 macOS arm64 DMG，三平台正式安装包与更新清单由 GitHub Actions 在 `v0.2.21` 标签全部门禁通过后构建与发布。
+
 ## 0.2.20 级联代理选择、表格交互优化与 Companion 扩展桥接（2026-12-01）
 
 桌面主程序升级至 `0.2.20`：全部配置页代理选择器升级为「代理池 -> 服务商 -> 订阅 -> 代理列表」级联选择器并显式展示占用标记；代理列统一为国旗加名称/`host:port` 单行展示并提供悬停详情 Tooltip；代理池删除代理、服务商接入或订阅时支持跨 Workspace 关联配置二次确认与自动解绑；手动订阅支持无文件切换代理协议与 ShardX 日历时间选择器；全部配置插件列改为无横向滚动条的动态自适应宽度并居中对齐，Peek 面板插件操作栏移入内容区顶部，补齐账号池与虚拟卡标准图标；新增通用文件/图片上传组件、ShardBrowser Companion 扩展桥接，并将 `studio.account-pool` 纳入第一方卡密门禁体系。三平台安装包（macOS Apple Silicon / Intel、Windows x64）及 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.20` 标签全部门禁通过后构建与发布，插件包独立发布至 R2。

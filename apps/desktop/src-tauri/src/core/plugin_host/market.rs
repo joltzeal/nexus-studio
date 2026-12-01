@@ -12,13 +12,18 @@ use std::time::Duration;
 const SIGNED_MARKET_SCHEMA_VERSION: u32 = 2;
 pub const SETTINGS_FILE: &str = "store.json";
 pub const CATALOG_NAME: &str = "catalog-v2.json";
+const LEGACY_OFFICIAL_CATALOG_URL: &str =
+    "https://pub-7a28fdded53a4aa1874d914af7aa06ad.r2.dev/catalog-v2.json";
+pub const OFFICIAL_CATALOG_URL: &str = "https://market.ca-cqt.cfd/catalog-v2.json";
 // Directory signing identity allowed to publish reserved first-party plugin IDs.
 #[cfg(not(test))]
 const FIRST_PARTY_CATALOG_IDENTITY: &str =
-    "8ad81c1f5352f20528e29db2ea63c0f4656c29b32f3a9424dc8193dbda1dbf17";
+    "47489b4faa4eddde4582a1fb4373674c38b84f8f1e4c5a2fae150b8be4a6ac2f";
 #[cfg(test)]
 const FIRST_PARTY_CATALOG_IDENTITY: &str =
     "cb7b6143bd198e89e256d7cece3338d5fc6af3959b372dbee1e6801222be2a5c";
+const LEGACY_FIRST_PARTY_CATALOG_IDENTITY: &str =
+    "8ad81c1f5352f20528e29db2ea63c0f4656c29b32f3a9424dc8193dbda1dbf17";
 pub const MAX_CATALOG_BYTES: u64 = 1024 * 1024;
 pub const MAX_PACKAGE_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 256;
@@ -130,6 +135,27 @@ impl MarketBinding {
 
     pub(super) fn official(&self) -> bool {
         self.identity == FIRST_PARTY_CATALOG_IDENTITY
+            || self.identity == LEGACY_FIRST_PARTY_CATALOG_IDENTITY
+    }
+
+    pub(super) fn normalized(&self) -> Self {
+        if self.catalog_url == LEGACY_OFFICIAL_CATALOG_URL
+            && self.identity == LEGACY_FIRST_PARTY_CATALOG_IDENTITY
+        {
+            let mut authority = self.authority.clone();
+            if let Some(auth) = authority.as_mut()
+                && auth.base_url.trim_end_matches('/')
+                    == "https://raccoon-plugin-license.maridar.workers.dev"
+            {
+                auth.base_url = "https://gate.ca-cqt.cfd".into();
+            }
+            return Self {
+                catalog_url: OFFICIAL_CATALOG_URL.into(),
+                identity: FIRST_PARTY_CATALOG_IDENTITY.into(),
+                authority,
+            };
+        }
+        self.clone()
     }
 
     pub fn valid(&self) -> bool {
@@ -286,7 +312,9 @@ impl Catalog {
                 continue;
             }
             if super::license::FIRST_PARTY_PLUGIN_IDS.contains(&entry.manifest.id.as_str()) {
-                if identity != FIRST_PARTY_CATALOG_IDENTITY {
+                if identity != FIRST_PARTY_CATALOG_IDENTITY
+                    && identity != LEGACY_FIRST_PARTY_CATALOG_IDENTITY
+                {
                     continue;
                 }
                 if !entry.requires_license {
@@ -371,7 +399,12 @@ impl MarketStore {
         if bytes.len() > 64 * 1024 {
             return Err(MarketError::TooLarge);
         }
-        serde_json::from_slice(&bytes).map_err(|_| MarketError::Io)
+        let mut settings: StoreSettings =
+            serde_json::from_slice(&bytes).map_err(|_| MarketError::Io)?;
+        if settings.store_url.as_deref() == Some(LEGACY_OFFICIAL_CATALOG_URL) {
+            settings.store_url = Some(OFFICIAL_CATALOG_URL.into());
+        }
+        Ok(settings)
     }
 
     pub fn save(&self, settings: &StoreSettings) -> Result<(), MarketError> {

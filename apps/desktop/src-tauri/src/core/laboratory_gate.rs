@@ -16,7 +16,7 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub const LAB_GATE_BASE_URL: &str = "https://raccoon-lab-license.maridar.workers.dev";
+pub const LAB_GATE_BASE_URL: &str = "https://lab.ca-cqt.cfd";
 pub const LAB_GATE_ISSUER_ID: &str = "raccoon-lab";
 pub const LAB_GATE_KEY_ID: &str = "lab-2026-12-01";
 pub const LAB_GATE_PUBLIC_KEY: &str = "XgdHZyjjNixmOP0Vf5ZVVXyJ+Tp5TeVNHXprfjnDElM=";
@@ -51,7 +51,7 @@ impl LaboratoryGateError {
             }
             Self::Expired => "实验室通行授权已到期，请在「设置 → 实验室」续期验证码",
             Self::Denied => "实验室验证码不可用，或该设备授权已被吊销",
-            Self::Unavailable => "暂时无法连接实验室门禁核验服务，请检查网络或应用代理后重试",
+            Self::Unavailable => "暂时无法连接实验室门禁核验服务，请检查网络连接后重试",
             Self::Storage => "实验室门禁授权资料无法读取或保存",
         }
     }

@@ -699,10 +699,7 @@ export async function openManualProfile(
       } catch {
         // Ignore ESRCH if child exited concurrently.
       }
-      await Promise.race([
-        closedPromise,
-        new Promise<void>((r) => setTimeout(r, 2_000)),
-      ])
+      await Promise.race([closedPromise, new Promise<void>((r) => setTimeout(r, 2_000))])
     }
   }
 
@@ -734,7 +731,9 @@ export async function openManualProfile(
           built.proxy && !builtArgs.some((arg) => arg.startsWith('--proxy-server='))
             ? [
                 `--proxy-server=${built.proxy.server}`,
-                ...(built.proxy.bypass ? [`--proxy-bypass-list=${built.proxy.bypass}`] : []),
+                ...(built.proxy.bypass
+                  ? [`--proxy-bypass-list=${built.proxy.bypass}`]
+                  : []),
               ]
             : []
 

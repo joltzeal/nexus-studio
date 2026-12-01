@@ -171,18 +171,6 @@ export function CloakBasicsTab({
           <p className="m-0 text-help text-error-text">{problems.cloak.extensionPaths}</p>
         )}
       </div>
-      <Input
-        label={t('raccoon.cloakForm.extraArgsLabel')}
-        inputSize="xsmall"
-        wrapperClassName="gap-[6px]"
-        technical
-        maxLength={8192}
-        placeholder={t('raccoon.cloakForm.extraArgsHint')}
-        aria-invalid={!!problems.cloak?.extraLaunchArgs || undefined}
-        value={cloak.extraLaunchArgs}
-        error={tried ? problems.cloak?.extraLaunchArgs : undefined}
-        onChange={(event) => patchCloak({ extraLaunchArgs: event.target.value })}
-      />
     </div>
   )
 }

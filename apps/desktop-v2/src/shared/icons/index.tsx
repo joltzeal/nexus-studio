@@ -201,6 +201,7 @@ export const TrendFlatIcon = make(ArrowRight02Icon, 'trend-flat')
 export const AddIcon = make(PlusSignIcon)
 export const SaveViewIcon = make(BookmarkAdd01Icon)
 export const TemplateIcon = make(BookmarkAdd01Icon, 'template')
+export const LaunchArgsIcon = make(TerminalIcon, 'launch-args')
 /** Zoom out, beside AddIcon's zoom in. */
 export const MinusIcon = make(MinusSignIcon)
 /** Opens a short list of tips (the flow canvas's "?"). */

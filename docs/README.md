@@ -86,8 +86,8 @@ Workspace 状态通过 `browser_workspace_poll` 周期同步并监听 `raccoon:/
   模板组，后端拒绝跨 Provider 使用模板。HTTP/MCP 已提供模板管理、从模板创建、
   按 OS 回退和标签失败重试补偿；真实运行验收仍待完成，
   详见[浏览器接入](05-browser-integration.md)。
-- 跨 Workspace Profile 复制（2026-11-24，第一阶段）：仅 CloakBrowser → ShardBrowser，
-  代理、Folder 与标签跟随；目标指纹按已安装内核重新选择，Cookie、扩展和站点存储延后。
+- 跨 Workspace Profile 复制（源码接入）：支持 **CloakBrowser ↔ ShardBrowser** 双向及同引擎复制，
+  代理、Folder 与标签跟随；目标按各自能力转换指纹或生成新种子，可选离线复制便携 Cookie，扩展和站点存储延后。
   详见[浏览器接入](05-browser-integration.md)的对应章节。源码接入不等于真实联调已通过。
 - [Raccoon 内部自动化与多 Browser Provider 实现方案](superpowers/specs/2026-11-18-raccoon-internal-automation-design.md)：
   已确认并完成本轮源码接入，沿用 ShardBrowser 自动化界面、Rust runner、CDP 和 WASM 机制。

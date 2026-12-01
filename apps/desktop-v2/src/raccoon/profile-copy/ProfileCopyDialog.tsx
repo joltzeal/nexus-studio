@@ -12,7 +12,12 @@ import type {
   BrowserWindow,
   CopyPlan,
 } from '@nexus/contracts/browser'
-import { nativeApi, type KernelStatus, type NativeFolder } from '../api'
+import {
+  nativeApi,
+  type CloakKernelStatus,
+  type KernelStatus,
+  type NativeFolder,
+} from '../api'
 import { useWorkspace, workspace } from '../store'
 import { SelectField } from '../../shared/ui/SelectField'
 import { useT, type T } from '../../shared/i18n'
@@ -71,6 +76,7 @@ function targetProblem(
   loading: boolean,
   error: string | null,
   kernels: string[],
+  cloakActivationMissing: boolean,
 ): string | null {
   if (!target) return t('raccoon.copyDialog.errEnableManagedWorkspace')
   if (!target.scopeConfirmed) return t('raccoon.copyDialog.errConfirmScope')
@@ -82,6 +88,8 @@ function targetProblem(
     return t('raccoon.copyDialog.errScopeChanged')
   if (probe && !probe.capabilities.create)
     return t('raccoon.copyDialog.errTargetNoCreate')
+  if (cloakActivationMissing)
+    return t('raccoon.copyDialog.errCloakActivationRequired')
   if (kernels.length === 0) return t('raccoon.otherForm.downloadInLabFirst')
   return null
 }
@@ -103,20 +111,27 @@ function ProfileCopyDialogBody({ sourceId, open }: { sourceId: string; open: boo
   const source = state.profiles.find((row) => row.id === sourceId)
   const targets = useMemo(
     () =>
-      state.connections.filter((row) => row.providerId === 'shardbrowser' && row.enabled),
+      state.connections.filter(
+        (row) =>
+          (row.providerId === 'shardbrowser' || row.providerId === 'cloakbrowser') &&
+          row.enabled,
+      ),
     [state.connections],
-  )
-  const currentShard = state.connections.find(
-    (row) => row.id === state.connectionId && row.providerId === 'shardbrowser',
   )
   const sourceFolder = source
     ? state.folders.find((folder) => folder.id === source.groupId)
     : undefined
-  const [targetId, setTargetId] = useState(() => currentShard?.id ?? targets[0]?.id ?? '')
+  const [targetId, setTargetId] = useState(() => {
+    const sourceConnectionId = source?.connectionId ?? state.connectionId
+    const other = targets.find((row) => row.id !== sourceConnectionId)
+    const same = targets.find((row) => row.id === state.connectionId)
+    return other?.id ?? same?.id ?? targets[0]?.id ?? ''
+  })
   const [folders, setFolders] = useState<NativeFolder[]>([])
   const [kernels, setKernels] = useState<string[]>([])
   const [kernelVersion, setKernelVersion] = useState('')
   const [probe, setProbe] = useState<BrowserConnectionProbe | null>(null)
+  const [cloakActivationMissing, setCloakActivationMissing] = useState(false)
   const [contextLoading, setContextLoading] = useState(false)
   const [contextError, setContextError] = useState<string | null>(null)
   const [folderChoice, setFolderChoice] = useState(sourceFolder ? 'recreate' : 'root')
@@ -127,11 +142,15 @@ function ProfileCopyDialogBody({ sourceId, open }: { sourceId: string; open: boo
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const target = targets.find((row) => row.id === targetId)
+  const targetProvider = target?.providerId
+
   useEffect(() => {
-    if (!targetId) {
+    if (!targetId || !targetProvider) {
       setFolders([])
       setKernels([])
       setProbe(null)
+      setCloakActivationMissing(false)
       setKernelVersion('')
       return
     }
@@ -139,16 +158,28 @@ function ProfileCopyDialogBody({ sourceId, open }: { sourceId: string; open: boo
     setContextLoading(true)
     setContextError(null)
     setProbe(null)
+    setCloakActivationMissing(false)
+    const kernelCall =
+      targetProvider === 'cloakbrowser'
+        ? nativeApi.call('kernel_status')
+        : nativeApi.call('shardbrowser_kernel_status')
     void Promise.all([
       nativeApi.call('browser_folder_list', { connectionId: targetId }),
-      nativeApi.call('shardbrowser_kernel_status'),
+      kernelCall,
       nativeApi.call('browser_connection_probe', { id: targetId }),
     ])
       .then(([folderRows, statusValue, probeValue]) => {
         if (!active) return
         const rows = folderRows as NativeFolder[]
-        const status = statusValue as KernelStatus
-        const versions = status.installed.map((item) => item.version)
+        const versions =
+          targetProvider === 'cloakbrowser'
+            ? (statusValue as CloakKernelStatus).installed.map((item) => item.version)
+            : (statusValue as KernelStatus).installed.map((item) => item.version)
+        if (targetProvider === 'cloakbrowser') {
+          setCloakActivationMissing(
+            !(statusValue as CloakKernelStatus).activationConfigured,
+          )
+        }
         setFolders(rows)
         setKernels(versions)
         setProbe(probeValue as BrowserConnectionProbe)
@@ -161,6 +192,7 @@ function ProfileCopyDialogBody({ sourceId, open }: { sourceId: string; open: boo
         setFolders([])
         setKernels([])
         setProbe(null)
+        setCloakActivationMissing(false)
         setKernelVersion('')
         setContextError(messageOf(cause, t('raccoon.copyDialog.errCopyFailed')))
       })
@@ -170,12 +202,19 @@ function ProfileCopyDialogBody({ sourceId, open }: { sourceId: string; open: boo
     return () => {
       active = false
     }
-  }, [t, targetId])
+  }, [t, targetId, targetProvider])
 
-  const target = targets.find((row) => row.id === targetId)
   const problem =
     sourceProblem(t, source) ??
-    targetProblem(t, target, probe, contextLoading, contextError, kernels)
+    targetProblem(
+      t,
+      target,
+      probe,
+      contextLoading,
+      contextError,
+      kernels,
+      cloakActivationMissing,
+    )
   const locked = busy || plan != null || created != null
 
   const resetPlan = () => {
@@ -357,6 +396,9 @@ function ProfileCopyDialogBody({ sourceId, open }: { sourceId: string; open: boo
               onChange={(value) => {
                 resetPlan()
                 setTargetId(value)
+                setFolderChoice((prev) =>
+                  prev.startsWith('folder:') ? (sourceFolder ? 'recreate' : 'root') : prev,
+                )
               }}
               disabled={locked || targets.length === 0}
               isSearchable={targets.length > 6}

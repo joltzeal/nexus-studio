@@ -393,7 +393,7 @@ export function DynamicAccountModal({
                       </span>
                       <Badge
                         size="small"
-                        color={liveOtp.remainingSeconds <= 5 ? 'warning' : 'information'}
+                        color={liveOtp.remainingSeconds <= 5 ? 'error' : 'information'}
                       >
                         {`${liveOtp.remainingSeconds}s`}
                       </Badge>

@@ -476,15 +476,6 @@ export function BitFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             })
           }
         />
-        <Input
-          label={t('raccoon.bitForm.startArgs')}
-          inputSize="xsmall"
-          wrapperClassName="gap-[6px]"
-          placeholder={t('raccoon.bitForm.startArgsHint')}
-          value={bit.launchArgs}
-          error={tried ? problems.launchArgs : undefined}
-          onChange={(event) => patchBit({ launchArgs: event.target.value })}
-        />
       </Group>
       <Group title={t('raccoon.bitForm.groupDeviceInfo')}>
         <div className="grid grid-cols-2 gap-[12px]">

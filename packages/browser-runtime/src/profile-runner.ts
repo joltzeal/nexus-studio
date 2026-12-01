@@ -185,9 +185,8 @@ async function main(): Promise<void> {
         throw new Error('PROFILE_RECORD_INVALID')
       }
       const record = parseRuntimeWindow(payload)
-      const { snapshotProfile, openProfile, openManualProfile } = await import(
-        './profile-runtime.js'
-      )
+      const { snapshotProfile, openProfile, openManualProfile } =
+        await import('./profile-runtime.js')
       if (action === 'snapshot') {
         const state = await snapshotProfile(userDataDir, record)
         process.stdout.write(`${JSON.stringify(state)}\n`)

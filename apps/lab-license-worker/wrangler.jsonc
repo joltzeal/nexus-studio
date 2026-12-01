@@ -5,6 +5,12 @@
   "compatibility_date": "2026-11-15",
   "workers_dev": true,
   "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "lab.ca-cqt.cfd",
+      "custom_domain": true,
+    },
+  ],
   "d1_databases": [
     {
       "binding": "DB",

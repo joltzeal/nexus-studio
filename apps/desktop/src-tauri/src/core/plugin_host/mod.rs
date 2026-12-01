@@ -1937,7 +1937,7 @@ fn installation_generation(plugin: &InstalledPlugin) -> String {
 }
 
 fn same_install_source(plugin: &InstalledPlugin, binding: Option<&MarketBinding>) -> bool {
-    plugin.market.as_ref() == binding
+    plugin.market.as_ref().map(MarketBinding::normalized) == binding.map(MarketBinding::normalized)
 }
 
 #[cfg(test)]

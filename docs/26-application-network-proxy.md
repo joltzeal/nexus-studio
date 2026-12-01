@@ -1,5 +1,9 @@
 # 应用代理
 
+## 0.2.21 移除应用网络代理设置（2026-12-02）
+
+自 `0.2.21` 起，「设置 → 其他」移除「应用网络代理」（不代理 / 系统代理 / 手动代理）界面入口，仅保留供浏览器环境使用的「代理探测端点」（自定义 GeoIP URL 与 STUN 服务器）。此前系统 PAC 自动代理模式及失效本地代理端口会直接阻断插件商店目录拉取、插件安装包下载、插件/实验室卡密门禁核验与插件子进程启动；现配合 `market.ca-cqt.cfd`、`gate.ca-cqt.cfd`、`lab.ca-cqt.cfd` 自定义域名绑定，Rust `NetworkProxyStore` 统一强制返回直连（`ProxyMode::Direct`）并在读取时自动清理 `v2/raccoon.sqlite` 中历史遗留的 `manual` / `system` 记录。Node 插件运行时仍通过 `--import network-preload.js` 注入 `NEXUS_NETWORK_MODE=direct` 与 65 分钟 Undici 响应头/响应体/总时限策略，同时剥离外部环境中的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 变量；Profile 自身的浏览器代理与全局浏览器代理库不受影响。下文关于应用代理切换模式的描述仅作 `0.2.20` 及更早版本的历史记录保留。
+
 ## 0.2 全局浏览器代理库
 
 desktop-v2 的代理页使用全局 SQLite 代理库，与 Workspace 的 connectionId 无关。

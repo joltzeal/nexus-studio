@@ -763,20 +763,21 @@ Workspace，和官方团队 Spaces 的服务端参数 allowlist 不是同一机�
 desktop-v2 新增 `launch-args.test.ts` 覆盖同样的前端校验及风险提示。
 未执行 Cargo 编译/测试、真实内核启动或实际参数效果验证。
 
-## 2026-11-24 跨 Workspace Profile 复制（第一阶段）
+## 跨 Workspace Profile 复制（源码接入）
 
-本阶段仅开放 **CloakBrowser → ShardBrowser**，入口为 Profile 行菜单、Peek 菜单
-和命令面板的“复制到其他 Workspace”。反向复制、AdsPower、比特浏览器和
-AliasMode 之间的复制尚未实现；不能把本入口描述成通用厂商迁移。
+当前开放 **CloakBrowser ↔ ShardBrowser** 双向复制（以及未设密码的同引擎复制），入口为
+Profile 行菜单、Peek 菜单和命令面板的“复制到其他 Workspace”。AdsPower、比特浏览器、
+AliasMode 和 Camoufox 之间的跨引擎复制尚未实现；不能把本入口描述成通用厂商迁移。
 
 Rust 持有完整流程，前端只读取预览并触发执行：
 
 - `browser_window_copy_prepare` 读取源 Raccoon 记录、源 Workspace 连接名、
-  源 Folder 和标签、代理来源及运行状态；源必须为 `stopped`。源使用
+  源 Folder 和标签、代理来源及运行状态；源必须未密封且处于 `stopped`。源使用
   Provider 代理时直接拒绝，避免静默改直连。
 - 目标必须是已启用、作用域已确认、探测可达且 `capabilities.create` 的
-  ShardBrowser 连接，探测返回的 `scopeId` 必须与连接已确认的 `scopeId` 一致，
-  并至少有一个已安装内核。目标内核只从本机已安装列表选择，不触发下载。
+  ShardBrowser 或 CloakBrowser 连接，探测返回的 `scopeId` 必须与连接已确认的 `scopeId`
+  一致，并至少有一个已安装内核；目标为 CloakBrowser 时还须已配置激活码。目标内核只从
+  本机已安装列表选择，不触发下载。
 - 复制计划保存在 Rust 内存中，10 分钟过期；应用重启后计划失效，必须重新生成。
   计划包含字段处理清单、目标 Folder/标签/代理摘要、延后对象和警告。
 - `browser_window_copy` 重新校验源记录摘要、源停止状态、目标连接 revision、
@@ -785,24 +786,26 @@ Rust 持有完整流程，前端只读取预览并触发执行：
 
 字段规则：
 
-- 名称、备注、业务平台、起始地址、CPU 核心、内存、时区、语言、屏幕尺寸、
+- 名称、备注、业务平台、起始地址、额外启动参数、CPU 核心、内存、时区、语言、屏幕尺寸、
   平台版本和噪声开关按目标能力转换；名称默认生成不重名的“源名称 副本”。
-- 源指纹的 UA、Client Hints、WebGL/WebGPU、WebGPU 适配器、硬件选择器和指纹种子
-  不直接复制。目标按源操作系统与 GPU 厂商重新选择已安装内核的指纹模板，
-  每次生成方案在匹配候选中重新抽取，降低同一源多次复制共用模板的概率；
-  ShardBrowser 的 seed 由 Raccoon 为新 Profile 重新生成。
+- 目标为 ShardBrowser 时：源指纹的 UA、Client Hints、WebGL/WebGPU 和指纹种子不直接复制，
+  按源操作系统与 GPU 厂商重新选择已安装内核的指纹模板并重新生成噪声种子。
+- 目标为 CloakBrowser 时：从源 ShardBrowser 配置提取桌面系统身份、NVIDIA/Intel GPU 厂商、
+  CPU 核数、设备内存、桌面分辨率、系统版本、时区、语言和全关噪声状态，并为新 Profile
+  生成独立 CloakBrowser 数字种子（`10000–99999`）；源为 Android 指纹时回退宿主机桌面系统并提示。
 - 代理全量跟随：直连、手动代理、代理插件及代理库 ID/端点引用原样写入目标；
   不复制明文凭据到预览或日志。
-- 界面默认按源 Folder 名称在目标重建；目标已有同名 Folder 时复用并提示。标签按
-  名称在目标重建，同名标签沿用目标颜色；Profile 标签关系只写入新 Profile。
-- 固定 WebRTC IP 本阶段降级为 `auto` 并给出警告；源 `nativeFingerprint` 不能
-  原样复用，也按目标模板重新生成。
+- 界面默认优先选中另一已启用受管 Workspace，并按源 Folder 名称在目标重建；目标已有同名
+  Folder 时复用并提示。标签按名称在目标重建，同名标签沿用目标颜色；Profile 标签关系只写入新 Profile。
+- 固定 WebRTC IP 或 ShardBrowser 非 `auto` WebRTC 策略在跨引擎复制时映射为 `auto` 并给出警告；
+  源 `nativeFingerprint` 或本机真实 GPU 不能跨引擎原样复用，按目标模型重新生成。
 
-可选支持跨引擎便携 Cookie 复制（`includeCookies: true`）：ShardBrowser 源读取环境
-Cookie，CloakBrowser 源在停止状态下通过离线 `snapshot`（`export_cloak_cookies_offline`，
-需已配置有效激活码）导出便携 Cookie 并写入目标环境。本阶段明确不复制：浏览器扩展、
-站点存储（localStorage/IndexedDB/OPFS/站点会话）、Raccoon 插件业务关联，以及
-CloakBrowser 的存储配额、第三方 Cookie、SAPI、触控点、搜索引擎和透明代理等无等价目标字段。
+可选支持跨引擎便携 Cookie 复制（`includeCookies: true`）：ShardBrowser 源离线解密环境 Cookie，
+CloakBrowser 源在停止状态下通过离线 `snapshot`（`export_cloak_cookies_offline`，需已配置有效激活码）
+导出便携 Cookie；写入 ShardBrowser 目标时直接加密落库，写入 CloakBrowser 目标时原子生成并经
+`validate-state` 校验 `<profile_dir>/portable-state.json`，由目标首次启动时离线恢复并消费，
+写入失败自动回滚新建 Profile。本阶段明确不复制：浏览器扩展、站点存储（localStorage/IndexedDB/OPFS/站点会话）、
+Raccoon 插件业务关联、ShardBrowser 专属摄像头来源，以及另一引擎无等价项的专有字段。
 
 执行失败时，目标 Folder 或标签可能已经创建；它们可以保留复用或手工删除，
 但不会因此重复创建 Profile。复制计划过期、源变化、目标连接变化和内核删除都会

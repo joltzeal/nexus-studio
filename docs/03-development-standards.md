@@ -149,7 +149,7 @@ SettingsGroup、SaveBar 和 UI Kit 控件。Raccoon 设置的 IPC 与响应校�
 | 标签             | 当前 connectionId 下的标签改名、改色、使用数量和确认删除，调用 `browser_tag_*`      |
 | 视图             | 当前 connectionId 下的自定义视图改名、侧栏显示和确认删除                            |
 | 存储             | Rust 返回 0.2 目录、SQLite 文件大小及 Profile/Folder/代理数量，可复制和打开数据目录 |
-| 其他             | 应用网络直连、系统静态代理、手动 HTTP(S)/SOCKS5 代理，调用 `network_proxy_get/set`  |
+| 其他             | 浏览器代理探测端点（自定义 GeoIP URL 与 STUN 服务器）；`0.2.21` 起移除应用网络代理  |
 | 实验室           | 已有 ShardBrowser 开关、内核清单、下载进度和删除                                    |
 | 关于             | 实际原生包版本、系统与架构、开发运行标志和开源组件来源                              |
 

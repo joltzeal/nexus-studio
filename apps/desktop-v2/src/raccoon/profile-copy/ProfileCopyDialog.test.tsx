@@ -20,6 +20,7 @@ vi.mock('../runtime', async (importOriginal) => {
 })
 
 const SHARD_ID = '11111111-1111-4111-8111-111111111111'
+const CLOAK_ID = '44444444-4444-4444-8444-444444444444'
 const SOURCE_ID = '22222222-2222-4222-8222-222222222222'
 const PLAN_ID = '33333333-3333-4333-8333-333333333333'
 
@@ -49,6 +50,21 @@ const SHARD_CONNECTION: BrowserConnection = {
   enabled: true,
   revision: 1,
   capabilities: CAPABILITIES,
+}
+
+const CLOAK_CONNECTION: BrowserConnection = {
+  id: CLOAK_ID,
+  providerId: 'cloakbrowser',
+  name: 'CloakBrowser',
+  endpoint: '',
+  apiKey: null,
+  defaultGroupId: null,
+  scopeLabel: 'local',
+  scopeId: CLOAK_ID,
+  scopeConfirmed: true,
+  enabled: true,
+  revision: 1,
+  capabilities: { ...CAPABILITIES, transfer: true },
 }
 
 const SHARD_PROFILE: BrowserWindow = {
@@ -266,5 +282,120 @@ describe('NativeProfileCopyDialog & PROFILE_COPY_COMMAND', () => {
     expect(nativeCommandReason(PROFILE_COPY_COMMAND, { ids: [SOURCE_ID] })).toContain(
       '密码',
     )
+  })
+
+  it('defaults to CloakBrowser target when copying from ShardBrowser and queries kernel_status', async () => {
+    const { nativeApi } = await import('../api')
+    const mockedCall = vi.mocked(nativeApi.call)
+    workspace.state = {
+      ...workspace.state,
+      connections: [SHARD_CONNECTION, CLOAK_CONNECTION],
+      connectionId: SHARD_ID,
+      profiles: [SHARD_PROFILE],
+    }
+
+    mockedCall.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'browser_folder_list') {
+        expect(args).toEqual({ connectionId: CLOAK_ID })
+        return []
+      }
+      if (command === 'kernel_status') {
+        return {
+          cacheDir: '/tmp/cloak',
+          platform: 'darwin-arm64',
+          installed: [
+            { version: '158.0.8127.36.1', binaryPath: '/tmp/cloak/chromium' },
+          ],
+          activationConfigured: true,
+          download: {
+            phase: 'idle',
+            percent: null,
+            downloadedMb: null,
+            totalMb: null,
+            attempt: null,
+            version: null,
+            requestedVersion: null,
+            error: null,
+          },
+        }
+      }
+      if (command === 'browser_connection_probe') {
+        expect(args).toEqual({ id: CLOAK_ID })
+        return {
+          connected: true,
+          message: 'ok',
+          scopeId: CLOAK_ID,
+          capabilities: { ...CAPABILITIES, transfer: true },
+        }
+      }
+      if (command === 'browser_window_copy_prepare') {
+        return {
+          planId: PLAN_ID,
+          expiresAt: 9999999999,
+          source: {
+            id: SOURCE_ID,
+            name: 'Shard Source',
+            providerId: 'shardbrowser',
+            connectionId: SHARD_ID,
+            connectionName: 'ShardBrowser',
+            state: 'stopped',
+            kernelVersion: '141.0.0.1',
+          },
+          target: {
+            connectionId: CLOAK_ID,
+            providerId: 'cloakbrowser',
+            connectionName: 'CloakBrowser',
+            kernelVersion: '158.0.8127.36.1',
+            fingerprintId: 'cloak-seed-regenerated',
+            fingerprintLabel: 'CloakBrowser 种子指纹',
+            fingerprintPlatform: 'macos',
+            fingerprintGpu: '',
+          },
+          name: 'Shard Source 副本',
+          notes: '',
+          folder: { mode: 'root' },
+          tags: [],
+          proxy: { mode: 'direct', label: '直连' },
+          includeCookies: true,
+          fields: [],
+          deferred: [],
+          warnings: [],
+        }
+      }
+      throw new Error(`unexpected ${command}`)
+    })
+
+    useProfileCopy.getState().open(SOURCE_ID)
+    await act(async () => {
+      root.render(<NativeProfileCopyDialog />)
+    })
+    await flush()
+
+    const cookieCheckbox = document.body.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    )
+    await act(async () => {
+      cookieCheckbox!.click()
+    })
+
+    const buttons = [...document.body.querySelectorAll<HTMLButtonElement>('button')]
+    const prepareBtn = buttons[buttons.length - 1]!
+    expect(prepareBtn.disabled).toBe(false)
+
+    await act(async () => {
+      prepareBtn.click()
+    })
+    await flush()
+
+    expect(mockedCall).toHaveBeenCalledWith('browser_window_copy_prepare', {
+      input: expect.objectContaining({
+        sourceId: SOURCE_ID,
+        targetConnectionId: CLOAK_ID,
+        options: expect.objectContaining({
+          includeCookies: true,
+          kernelVersion: '158.0.8127.36.1',
+        }),
+      }),
+    })
   })
 })

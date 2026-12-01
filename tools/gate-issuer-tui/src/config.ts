@@ -15,8 +15,8 @@ export interface GateOperatorConfig {
 }
 
 export const DEFAULT_ORIGINS: Record<GateKind, string> = {
-  laboratory: 'https://raccoon-lab-license.maridar.workers.dev',
-  plugin: 'https://raccoon-plugin-license.maridar.workers.dev',
+  laboratory: 'https://lab.ca-cqt.cfd',
+  plugin: 'https://gate.ca-cqt.cfd',
 }
 
 const SUBDIRS: Record<GateKind, { dir: string; title: string }> = {

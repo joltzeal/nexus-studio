@@ -92,6 +92,8 @@ type TableProps<T> = {
   columns: DataListColumn<T>[]
   rowHeight?: number
   headerHeight?: number
+  /** Fixed CSS grid track for the trailing actions column (defaults to 'auto'). */
+  actionsWidth?: string
   /** The saved, person-made layout (`DataListLayout`); without it the columns keep their `width`s. */
   layout?: DataListLayout
 }
@@ -610,9 +612,10 @@ export default function DataList<T>(props: DataListProps<T>) {
   // With a saved layout, its order and template; else the columns as given.
   const byId = new Map(table!.columns.map((c) => [c.id, c]))
   const columns = layout ? layout.order.flatMap((id) => byId.get(id) ?? []) : table!.columns
+  const actionsTrack = table!.actionsWidth ?? 'auto'
   const template = layout
     ? layout.template
-    : [selectable ? 'var(--list-select)' : null, ...columns.map((c) => c.width), hasActions ? 'auto' : null].filter(Boolean).join(' ')
+    : [selectable ? 'var(--list-select)' : null, ...columns.map((c) => c.width), hasActions ? actionsTrack : null].filter(Boolean).join(' ')
   const endCell = hasActions || !!layout
   const allSelected = ordered.length > 0 && ids.every((id) => sel.has(id))
   const lead = selectable ? (
@@ -672,7 +675,7 @@ export default function DataList<T>(props: DataListProps<T>) {
               style={{ height: headerHeight, gridTemplateColumns: template }}
             >
               {lead && <div role="columnheader" className="relative self-stretch"><span className="list-select-box">{lead}</span></div>}
-              {columns.map((c) => <div key={c.id} role="columnheader" className="min-w-0 truncate">{c.header}</div>)}
+              {columns.map((c) => <div key={c.id} role="columnheader" className={cn('min-w-0 truncate', c.className)}>{c.header}</div>)}
               {hasActions && <div role="columnheader"><span className="sr-only">{labels.actions}</span></div>}
             </div>
           )}

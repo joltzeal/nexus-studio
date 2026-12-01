@@ -27,15 +27,12 @@ import {
 import {
   isValidGeoCustomUrl,
   isValidStunServer,
-  workbenchSettingsApi,
   type WorkbenchSettings,
-  type NetworkSettings,
 } from './settings-api'
 import {
   NativeGeneral,
   NativeProfileDefaults,
   NativeShardBrowserDefaults,
-  NativeNetwork,
   NativeProxyProbes,
   NativeTags,
   NativeViews,
@@ -192,9 +189,6 @@ export function NativeSettingsPage() {
   const settings = useNativeSettings((state) => state.value)
   const settingsError = useNativeSettings((state) => state.error)
   const [draftSettings, setDraftSettings] = useState<WorkbenchSettings | null>(null)
-  const [network, setNetwork] = useState<NetworkSettings | null>(null)
-  const [draftNetwork, setDraftNetwork] = useState<NetworkSettings | null>(null)
-  const [networkError, setNetworkError] = useState<string | null>(null)
   const connection = state.connections.find((row) => row.providerId === 'shardbrowser')
   const activeProvider = state.connections.find(
     (row) => row.id === state.connectionId,
@@ -283,8 +277,6 @@ export function NativeSettingsPage() {
   // fails. Keep the draft and Save bar until a complete save succeeds.
   const settingsDirty =
     draftSettings !== null && JSON.stringify(draftSettings) !== JSON.stringify(settings)
-  const networkDirty =
-    draftNetwork !== null && JSON.stringify(draftNetwork) !== JSON.stringify(network)
   const cloakDirty =
     draftCloakEnabled !== null &&
     (cloakEnabled !== savedCloakEnabled || saveError !== null || saving)
@@ -293,7 +285,6 @@ export function NativeSettingsPage() {
     (camoufoxEnabled !== savedCamoufoxEnabled || saveError !== null || saving)
   const dirty =
     settingsDirty ||
-    networkDirty ||
     (draftEnabled !== null &&
       (enabled !== savedEnabled || saveError !== null || saving)) ||
     (draftAliasEnabled !== null &&
@@ -301,7 +292,6 @@ export function NativeSettingsPage() {
     cloakDirty ||
     camoufoxDirty
   const currentSettings = draftSettings ?? settings
-  const currentNetwork = draftNetwork ?? network
   const probeProblem = currentSettings
     ? !isValidGeoCustomUrl(currentSettings.geoCustomUrl ?? '')
       ? t('settings.probeBadUrl')
@@ -354,24 +344,6 @@ export function NativeSettingsPage() {
                 : state.kernels
                   ? t('raccoon.lab.platformLabel', { platform: state.kernels.platform })
                   : t('raccoon.settings.waitingBgCheck')
-
-  useEffect(() => {
-    let active = true
-    void workbenchSettingsApi.network().then(
-      (value) => {
-        if (active) {
-          setNetwork(value)
-          setNetworkError(null)
-        }
-      },
-      (error) => {
-        if (active) setNetworkError(nativeError(error).message)
-      },
-    )
-    return () => {
-      active = false
-    }
-  }, [])
 
   useEffect(() => {
     setBitProbe(workspaceBitProbe)
@@ -559,12 +531,6 @@ export function NativeSettingsPage() {
         await saveNativeSettings(draftSettings)
         setDraftSettings(null)
       }
-      if (networkDirty && draftNetwork) {
-        const saved = await workbenchSettingsApi.saveNetwork(draftNetwork)
-        setNetwork(saved)
-        setDraftNetwork(null)
-        setNetworkError(null)
-      }
       if (draftCloakEnabled !== null) {
         await workspace.enable('cloakbrowser', cloakEnabled)
         setDraftCloakEnabled(null)
@@ -609,7 +575,6 @@ export function NativeSettingsPage() {
     setDraftAliasEnabled(null)
     setDraftCamoufoxEnabled(null)
     setDraftSettings(null)
-    setDraftNetwork(null)
     setSaveError(null)
     useLang.getState().previewLang(savedLang())
   }
@@ -924,46 +889,13 @@ export function NativeSettingsPage() {
                 </SettingsGroup>
               ) : null
             })()}
-            {tab === 'other' && (
-              <>
-                {currentNetwork && (
-                  <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
-                    <NativeNetwork value={currentNetwork} change={setDraftNetwork} />
-                  </fieldset>
-                )}
-                {currentSettings && (
-                  <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
-                    <NativeProxyProbes
-                      value={currentSettings}
-                      change={setDraftSettings}
-                    />
-                  </fieldset>
-                )}
-                {networkError && (
-                  <div
-                    role="alert"
-                    className="flex items-center gap-2 text-help text-error-text"
-                  >
-                    <span>{networkError}</span>
-                    <Button
-                      size="3xsmall"
-                      variant="neutral"
-                      mode="stroke"
-                      onClick={() =>
-                        void workbenchSettingsApi.network().then(
-                          (value) => {
-                            setNetwork(value)
-                            setNetworkError(null)
-                          },
-                          (error) => setNetworkError(nativeError(error).message),
-                        )
-                      }
-                    >
-                      {t('raccoon.settings.retryRead')}
-                    </Button>
-                  </div>
-                )}
-              </>
+            {tab === 'other' && currentSettings && (
+              <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
+                <NativeProxyProbes
+                  value={currentSettings}
+                  change={setDraftSettings}
+                />
+              </fieldset>
             )}
             {tab === 'appearance' && <NativeAppearance />}
             {tab === 'laboratory' && (

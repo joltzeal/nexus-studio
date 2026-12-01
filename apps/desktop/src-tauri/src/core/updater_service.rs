@@ -208,81 +208,28 @@ mod tests {
     }
 
     #[test]
-    fn manual_http_proxy_carries_both_manifest_and_package_requests() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let mut requests = Vec::new();
-            for _ in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                requests.push(request(&mut stream));
-                respond(&mut stream);
-            }
-            requests
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let store = NetworkProxyStore::new(dir.path().join("network.sqlite")).unwrap();
-        store
-            .set(NetworkProxy {
-                mode: ProxyMode::Manual,
-                url: Some(format!("http://{address}")),
-            })
-            .unwrap();
-        let network = UpdateNetwork::load(&store).unwrap();
-        for path in ["latest.json", "Raccoon.app.tar.gz"] {
-            assert_eq!(
-                fetch(&network, &format!("http://updates.invalid/{path}")).unwrap(),
-                "ok"
-            );
-        }
-        let requests = server.join().unwrap();
-        assert!(requests[0].starts_with("GET http://updates.invalid/latest.json HTTP/1.1"));
-        assert!(requests[1].starts_with("GET http://updates.invalid/Raccoon.app.tar.gz HTTP/1.1"));
-    }
-
-    #[test]
-    fn manual_socks5_proxy_transports_the_request() {
+    fn legacy_saved_proxy_is_reset_to_direct_and_reaches_origin() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
-            let mut greeting = [0; 2];
-            stream.read_exact(&mut greeting).unwrap();
-            assert_eq!(greeting[0], 5);
-            let mut methods = vec![0; greeting[1] as usize];
-            stream.read_exact(&mut methods).unwrap();
-            assert!(methods.contains(&0));
-            stream.write_all(&[5, 0]).unwrap();
-            let mut connect = [0; 4];
-            stream.read_exact(&mut connect).unwrap();
-            assert_eq!(&connect[..3], &[5, 1, 0]);
-            let length = match connect[3] {
-                1 => 4,
-                4 => 16,
-                3 => {
-                    let mut length = [0];
-                    stream.read_exact(&mut length).unwrap();
-                    length[0] as usize
-                }
-                _ => panic!("invalid SOCKS address type"),
-            };
-            let mut target = vec![0; length + 2];
-            stream.read_exact(&mut target).unwrap();
-            stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 9]).unwrap();
             let received = request(&mut stream);
             respond(&mut stream);
             received
         });
-        let network = UpdateNetwork::resolve(&NetworkProxy {
-            mode: ProxyMode::Manual,
-            url: Some(format!("socks5://{address}")),
-        })
-        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("network.sqlite");
+        let store = NetworkProxyStore::new(path.clone()).unwrap();
+        let connection = rusqlite::Connection::open(path).unwrap();
+        connection
+            .execute(
+                "INSERT OR REPLACE INTO network_proxy (id, mode, url) VALUES (1, 'manual', ?1)",
+                ["http://127.0.0.1:9"],
+            )
+            .unwrap();
+        let network = UpdateNetwork::load(&store).unwrap();
         assert_eq!(
-            fetch(&network, "http://127.0.0.1:9/latest.json").unwrap(),
+            fetch(&network, &format!("http://{address}/latest.json")).unwrap(),
             "ok"
         );
         assert!(
@@ -291,50 +238,7 @@ mod tests {
                 .unwrap()
                 .starts_with("GET /latest.json HTTP/1.1")
         );
-    }
-
-    #[test]
-    fn unreachable_proxy_never_falls_back_to_the_reachable_origin() {
-        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
-        origin.set_nonblocking(true).unwrap();
-        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
-        let proxy_address = proxy.local_addr().unwrap();
-        drop(proxy);
-        let network = UpdateNetwork::resolve(&NetworkProxy {
-            mode: ProxyMode::Manual,
-            url: Some(format!("http://{proxy_address}")),
-        })
-        .unwrap();
-        assert!(
-            fetch(
-                &network,
-                &format!("http://{}/latest.json", origin.local_addr().unwrap())
-            )
-            .is_err()
-        );
-        assert_eq!(
-            origin.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-    }
-
-    #[test]
-    fn invalid_saved_proxy_blocks_the_check_without_exposing_its_value() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("network.sqlite");
-        let store = NetworkProxyStore::new(path.clone()).unwrap();
-        let connection = rusqlite::Connection::open(path).unwrap();
-        connection
-            .execute(
-                "INSERT INTO network_proxy (id, mode, url) VALUES (1, 'manual', ?1)",
-                ["http://user:private@127.0.0.1:7890"],
-            )
-            .unwrap();
-        let error = UpdateNetwork::load(&store).err().unwrap();
-        assert_eq!(
-            serde_json::to_string(&error).unwrap(),
-            r#"{"code":"proxy_config"}"#
-        );
+        assert_eq!(store.get().unwrap().mode, ProxyMode::Direct);
     }
 
     #[test]

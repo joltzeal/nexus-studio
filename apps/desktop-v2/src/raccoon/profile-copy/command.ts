@@ -21,7 +21,9 @@ export const PROFILE_COPY_COMMAND: Command = {
     isNativeRaccoon() &&
     s.ids.length === 1 &&
     workspace.state.connections.some(
-      (conn) => conn.providerId === 'shardbrowser' && conn.enabled,
+      (conn) =>
+        (conn.providerId === 'shardbrowser' || conn.providerId === 'cloakbrowser') &&
+        conn.enabled,
     ) &&
     workspace.state.profiles.some(
       (profile) =>

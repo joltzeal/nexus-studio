@@ -23,7 +23,6 @@ export type WorkbenchSettings = {
     maximized: boolean
   }
 }
-export type NetworkSettings = { mode: 'direct' | 'system' | 'manual'; url: string | null }
 export type WorkbenchInfo = {
   version: string
   platform: string
@@ -73,16 +72,6 @@ function settings(value: unknown): WorkbenchSettings {
     throw new Error('设置返回格式无效')
   return row as WorkbenchSettings
 }
-function network(value: unknown): NetworkSettings {
-  const row = record(value)
-  if (
-    typeof row.mode !== 'string' ||
-    !['direct', 'system', 'manual'].includes(row.mode) ||
-    (row.url !== null && typeof row.url !== 'string')
-  )
-    throw new Error('网络设置返回格式无效')
-  return row as NetworkSettings
-}
 function info(value: unknown): WorkbenchInfo {
   const row = record(value)
   if (
@@ -109,9 +98,6 @@ export const workbenchSettingsApi = {
     else delete payload.stunServer
     return settings(await nativeApi.call('workbench_settings_set', { value: payload }))
   },
-  network: async () => network(await nativeApi.call('network_proxy_get')),
-  saveNetwork: async (value: NetworkSettings) =>
-    network(await nativeApi.call('network_proxy_set', { value })),
   info: async () => info(await nativeApi.call('workbench_info')),
   revealStorage: () => nativeApi.call('workbench_storage_reveal'),
 }

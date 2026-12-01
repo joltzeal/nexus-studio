@@ -590,7 +590,14 @@ impl PluginLicenseStore {
         network: Option<&NetworkProxyStore>,
     ) -> Result<SignedLease, LicenseError> {
         let (_, authority) = target.market.ok_or(LicenseError::MissingAuthority)?;
-        let base_url = authority.base_url.trim_end_matches('/');
+        let raw_base_url = authority.base_url.trim_end_matches('/');
+        let base_url = if target.first_party
+            && raw_base_url == "https://raccoon-plugin-license.maridar.workers.dev"
+        {
+            "https://gate.ca-cqt.cfd"
+        } else {
+            raw_base_url
+        };
         let body = serde_json::to_string(&input).map_err(|_| LicenseError::Storage)?;
         let pair =
             Ed25519KeyPair::from_pkcs8(&device.private_key).map_err(|_| LicenseError::Storage)?;

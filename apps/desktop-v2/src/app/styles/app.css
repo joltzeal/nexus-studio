@@ -107,6 +107,92 @@
 
 /* ===== Pseudo-elements ===== */
 
+/* Fine architectural micro-grid for the shell frame, sidebar and page ground.
+   Each container establishes an `isolate` stacking context so `::before` with
+   `z-index: -1` paints strictly above the container's own solid fill and
+   behind every child (zero z-index coupling with popovers, sticky headers or
+   opaque `bg-tile` data rows, and `pointer-events: none` preserves title-bar
+   window dragging on `[data-shell]`). */
+:root {
+  --shell-grid-minor: color-mix(in oklch, var(--text-strong-950) 2.2%, transparent);
+  --shell-grid-major: color-mix(in oklch, var(--text-strong-950) 3.6%, transparent);
+  --sidebar-grid-line: color-mix(in oklch, var(--text-strong-950) 2%, transparent);
+  --shell-panel-rim: inset 0 0 0 1px color-mix(in oklch, var(--text-strong-950) 4%, transparent);
+}
+
+[data-theme="dark"] {
+  --shell-grid-minor: color-mix(in oklch, var(--text-strong-950) 1.8%, transparent);
+  --shell-grid-major: color-mix(in oklch, var(--text-strong-950) 3%, transparent);
+  --sidebar-grid-line: color-mix(in oklch, var(--text-strong-950) 1.6%, transparent);
+  --shell-panel-rim:
+    inset 0 1px 0 color-mix(in oklch, var(--text-strong-950) 3.8%, transparent),
+    inset 0 0 0 1px color-mix(in oklch, var(--text-strong-950) 2.6%, transparent);
+}
+
+[data-region="sidebar"],
+.page-ground {
+  box-shadow: var(--shell-panel-rim);
+}
+
+[data-shell]::before,
+[data-region="sidebar"]::before,
+.page-ground::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+[data-shell]::before {
+  background-image:
+    linear-gradient(to right, var(--shell-grid-minor) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--shell-grid-minor) 1px, transparent 1px);
+  background-size: 12px 12px;
+}
+
+.page-ground::before {
+  background-image:
+    linear-gradient(to right, var(--shell-grid-major) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--shell-grid-major) 1px, transparent 1px),
+    linear-gradient(to right, var(--shell-grid-minor) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--shell-grid-minor) 1px, transparent 1px);
+  background-size: 60px 60px, 60px 60px, 12px 12px, 12px 12px;
+  -webkit-mask-image: radial-gradient(
+    125% 88% at 50% 0%,
+    var(--color-static-black) 0%,
+    color-mix(in oklch, var(--color-static-black) 42%, transparent) 58%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    125% 88% at 50% 0%,
+    var(--color-static-black) 0%,
+    color-mix(in oklch, var(--color-static-black) 42%, transparent) 58%,
+    transparent 100%
+  );
+}
+
+[data-region="sidebar"]::before {
+  background-image:
+    linear-gradient(to right, var(--sidebar-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--sidebar-grid-line) 1px, transparent 1px);
+  background-size: 10px 10px;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    color-mix(in oklch, var(--color-static-black) 82%, transparent) 0%,
+    color-mix(in oklch, var(--color-static-black) 10%, transparent) 32%,
+    color-mix(in oklch, var(--color-static-black) 10%, transparent) 72%,
+    color-mix(in oklch, var(--color-static-black) 78%, transparent) 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    color-mix(in oklch, var(--color-static-black) 82%, transparent) 0%,
+    color-mix(in oklch, var(--color-static-black) 10%, transparent) 32%,
+    color-mix(in oklch, var(--color-static-black) 10%, transparent) 72%,
+    color-mix(in oklch, var(--color-static-black) 78%, transparent) 100%
+  );
+}
+
 /* ===== Compound selectors ===== */
 
 /* Rendered mail HTML keeps its own inline presentation while inheriting the

@@ -247,9 +247,13 @@ function TotpInlineCell({
             {otp.formatted}
           </span>
           <span
-            className={`text-micro ${
-              otp.remainingSeconds <= 5 ? 'text-warning-text' : 'text-text-soft-400'
-            }`}
+            data-totp-countdown
+            data-expiring={otp.remainingSeconds <= 5 ? '' : undefined}
+            className={
+              otp.remainingSeconds <= 5
+                ? 'rounded-chip-sm bg-error-tint px-1 py-0.5 text-micro font-semibold text-error-text'
+                : 'text-micro text-text-soft-400'
+            }
           >
             {`${otp.remainingSeconds}s`}
           </span>

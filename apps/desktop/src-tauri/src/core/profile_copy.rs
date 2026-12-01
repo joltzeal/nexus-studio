@@ -1,6 +1,7 @@
 //! Cross-workspace Profile copy.
 //!
-//! Supports CloakBrowser -> ShardBrowser and unprotected ShardBrowser -> ShardBrowser,
+//! Supports copying between CloakBrowser and ShardBrowser Workspaces in both directions
+//! (CloakBrowser <-> ShardBrowser, plus same-provider copies for unprotected profiles),
 //! including optional offline Cookie migration. The source workspace is read through
 //! Raccoon's own record; the target is created through the normal `WindowService::create`
 //! path so operation journaling, kernel binding and provider reconciliation are not bypassed.
@@ -268,11 +269,24 @@ struct PortableProxy {
     label: String,
 }
 
+enum TargetVariant {
+    Shard {
+        fingerprint: FingerprintEntry,
+    },
+    Cloak {
+        fingerprint_id: String,
+        fingerprint_label: String,
+        fingerprint_platform: String,
+        fingerprint_gpu: String,
+    },
+}
+
 struct TargetShell {
+    provider_id: BrowserProviderId,
     connection_name: String,
     revision: u64,
     kernel_version: String,
-    fingerprint: FingerprintEntry,
+    variant: TargetVariant,
 }
 
 fn storage(error: impl std::fmt::Display) -> BrowserError {
@@ -309,6 +323,79 @@ fn source_os(record: &WindowRecord, cloak: &CloakFingerprintConfig) -> String {
             "windows" | "macos" | "linux" => record.settings.operating_system.clone(),
             _ => host_os().into(),
         })
+}
+
+fn shard_is_mobile(config: &Value) -> bool {
+    let platform = config
+        .pointer("/navigator/platform")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let ua = config
+        .pointer("/navigator/user_agent")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let hints_mobile = config
+        .pointer("/client_hints/mobile")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    hints_mobile || platform.contains("android") || ua.contains("android")
+}
+
+fn infer_cloak_gpu_vendor(config: &Value) -> (Option<String>, Option<String>) {
+    if config.pointer("/_meta/real_gpu").and_then(Value::as_bool) == Some(true) {
+        return (None, None);
+    }
+    let renderer = config
+        .pointer("/webgl/renderer")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let combined = format!(
+        "{} {} {} {}",
+        config
+            .pointer("/webgl/vendor")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        renderer.as_deref().unwrap_or(""),
+        config
+            .pointer("/webgpu/vendor")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        config
+            .pointer("/webgpu/description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    )
+    .to_ascii_lowercase();
+    if combined.contains("nvidia")
+        || combined.contains("geforce")
+        || combined.contains("quadro")
+        || combined.contains("rtx")
+    {
+        (Some("nvidia".into()), renderer)
+    } else if combined.contains("intel") {
+        (Some("intel".into()), renderer)
+    } else {
+        (None, renderer)
+    }
+}
+
+fn version_sort_key(version: &str) -> Vec<u64> {
+    version
+        .split(['.', '-'])
+        .map(|part| part.parse::<u64>().unwrap_or(0))
+        .collect()
+}
+
+fn gpu_vendor_display(vendor: &str) -> String {
+    match vendor {
+        "nvidia" => "NVIDIA".into(),
+        "intel" => "Intel".into(),
+        other => other.into(),
+    }
 }
 
 fn shard_config_os(config: &Value) -> String {
@@ -377,7 +464,7 @@ fn portable_proxy(service: &WindowService, record: &WindowRecord) -> BrowserResu
         ProxyMode::Direct => "直连".into(),
         ProxyMode::Provider => {
             return Err(unsupported(
-                "源 Profile 使用 Provider 代理，ShardBrowser 无法安全复制该代理来源",
+                "源 Profile 使用 Provider 代理，目标受管浏览器无法安全复制该代理来源",
             ));
         }
         ProxyMode::Manual => {
@@ -442,7 +529,7 @@ fn portable_profile(
         BrowserProviderId::CloakBrowser | BrowserProviderId::ShardBrowser
     ) {
         return Err(unsupported(
-            "本阶段仅支持从 CloakBrowser 或 ShardBrowser 复制到 ShardBrowser",
+            "本阶段仅支持在 CloakBrowser 与 ShardBrowser 之间复制",
         ));
     }
     let source_connection = service.connections.get(&source.binding.connection_id)?;
@@ -526,8 +613,13 @@ fn target_shell(
     seed_key: &str,
 ) -> BrowserResult<TargetShell> {
     let connection = service.connections.get(target_connection_id)?;
-    if connection.provider_id != BrowserProviderId::ShardBrowser {
-        return Err(unsupported("本阶段仅支持复制到 ShardBrowser Workspace"));
+    if !matches!(
+        connection.provider_id,
+        BrowserProviderId::ShardBrowser | BrowserProviderId::CloakBrowser
+    ) {
+        return Err(unsupported(
+            "本阶段仅支持复制到 ShardBrowser 或 CloakBrowser Workspace",
+        ));
     }
     if !connection.enabled {
         return Err(unavailable("目标 Workspace 未启用"));
@@ -551,67 +643,146 @@ fn target_shell(
     if !probe.capabilities.create {
         return Err(unsupported("目标 Workspace 不支持创建 Profile"));
     }
-    let installed = service.shard.kernels.installed().map_err(unavailable)?;
-    let selected = match kernel {
-        Some(version) => installed
-            .into_iter()
-            .find(|item| item.version == version)
-            .ok_or_else(|| invalid("目标内核版本未安装"))?,
-        None => installed
-            .into_iter()
-            .next()
-            .ok_or_else(|| unavailable("请先在实验室下载 ShardBrowser 内核"))?,
-    };
-    let fingerprint = match flavor {
-        PortableSourceFlavor::Cloak(cloak) => {
-            let entries = shardbrowser_fingerprints::list_for_kernel(
-                service,
-                target_connection_id,
-                &selected.version,
-            )?;
-            select_fingerprint(entries, os, cloak.gpu_vendor.as_deref(), seed_key)?
-        }
-        PortableSourceFlavor::Shard { config, .. } => {
-            let preset_id = config
-                .pointer("/_meta/gpu_preset_id")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty());
-            let matched = preset_id.and_then(|expected| {
-                shardbrowser_fingerprints::list_for_kernel(
-                    service,
-                    target_connection_id,
-                    &selected.version,
-                )
-                .ok()?
-                .into_iter()
-                .find(|entry| entry.id == expected)
-            });
-            matched.unwrap_or_else(|| FingerprintEntry {
-                id: preset_id.unwrap_or("source-shard-config").into(),
-                label: "源 ShardBrowser 指纹".into(),
-                platform: config
-                    .pointer("/navigator/platform")
-                    .and_then(Value::as_str)
-                    .unwrap_or(os)
-                    .into(),
-                chrome: selected.version.clone(),
-                gpu: config
-                    .pointer("/webgl/renderer")
-                    .and_then(Value::as_str)
-                    .unwrap_or("沿用源 GPU")
-                    .into(),
-                tag_color: String::new(),
-                builtin: false,
-                payload: config.clone(),
+    match connection.provider_id {
+        BrowserProviderId::ShardBrowser => {
+            let installed = service.shard.kernels.installed().map_err(unavailable)?;
+            let selected = match kernel {
+                Some(version) => installed
+                    .into_iter()
+                    .find(|item| item.version == version)
+                    .ok_or_else(|| invalid("目标内核版本未安装"))?,
+                None => installed
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| unavailable("请先在实验室下载 ShardBrowser 内核"))?,
+            };
+            let fingerprint = match flavor {
+                PortableSourceFlavor::Cloak(cloak) => {
+                    let entries = shardbrowser_fingerprints::list_for_kernel(
+                        service,
+                        target_connection_id,
+                        &selected.version,
+                    )?;
+                    select_fingerprint(entries, os, cloak.gpu_vendor.as_deref(), seed_key)?
+                }
+                PortableSourceFlavor::Shard { config, .. } => {
+                    let preset_id = config
+                        .pointer("/_meta/gpu_preset_id")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.trim().is_empty());
+                    let matched = preset_id.and_then(|expected| {
+                        shardbrowser_fingerprints::list_for_kernel(
+                            service,
+                            target_connection_id,
+                            &selected.version,
+                        )
+                        .ok()?
+                        .into_iter()
+                        .find(|entry| entry.id == expected)
+                    });
+                    matched.unwrap_or_else(|| FingerprintEntry {
+                        id: preset_id.unwrap_or("source-shard-config").into(),
+                        label: "源 ShardBrowser 指纹".into(),
+                        platform: config
+                            .pointer("/navigator/platform")
+                            .and_then(Value::as_str)
+                            .unwrap_or(os)
+                            .into(),
+                        chrome: selected.version.clone(),
+                        gpu: config
+                            .pointer("/webgl/renderer")
+                            .and_then(Value::as_str)
+                            .unwrap_or("沿用源 GPU")
+                            .into(),
+                        tag_color: String::new(),
+                        builtin: false,
+                        payload: config.clone(),
+                    })
+                }
+            };
+            Ok(TargetShell {
+                provider_id: connection.provider_id,
+                connection_name: connection.name,
+                revision: connection.revision,
+                kernel_version: selected.version,
+                variant: TargetVariant::Shard { fingerprint },
             })
         }
-    };
-    Ok(TargetShell {
-        connection_name: connection.name,
-        revision: connection.revision,
-        kernel_version: selected.version,
-        fingerprint,
-    })
+        BrowserProviderId::CloakBrowser => {
+            service
+                .builtin
+                .license_store
+                .require_key()
+                .map_err(unavailable)?;
+            let mut installed = service.builtin.kernels.installed().map_err(unavailable)?;
+            installed.sort_by(|left, right| {
+                version_sort_key(&right.version).cmp(&version_sort_key(&left.version))
+            });
+            let selected = match kernel {
+                Some(version) => installed
+                    .into_iter()
+                    .find(|item| item.version == version)
+                    .ok_or_else(|| invalid("目标内核版本未安装"))?,
+                None => installed
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| unavailable("请先在实验室下载 CloakBrowser 内核"))?,
+            };
+            let (fingerprint_id, fingerprint_label, fingerprint_gpu) = match flavor {
+                PortableSourceFlavor::Cloak(cloak) => {
+                    if cloak.native_fingerprint == Some(true) {
+                        (
+                            "cloak-native-fingerprint".into(),
+                            "本机原生指纹".into(),
+                            String::new(),
+                        )
+                    } else {
+                        (
+                            "cloak-seed-regenerated".into(),
+                            "CloakBrowser 种子指纹".into(),
+                            cloak
+                                .gpu_vendor
+                                .as_deref()
+                                .map(gpu_vendor_display)
+                                .unwrap_or_default(),
+                        )
+                    }
+                }
+                PortableSourceFlavor::Shard { config, .. } => {
+                    if config.pointer("/_meta/real_gpu").and_then(Value::as_bool) == Some(true) {
+                        (
+                            "cloak-seed-regenerated".into(),
+                            "CloakBrowser 种子指纹".into(),
+                            String::new(),
+                        )
+                    } else {
+                        let (vendor, _) = infer_cloak_gpu_vendor(config);
+                        (
+                            "cloak-seed-regenerated".into(),
+                            "CloakBrowser 种子指纹".into(),
+                            vendor
+                                .as_deref()
+                                .map(gpu_vendor_display)
+                                .unwrap_or_default(),
+                        )
+                    }
+                }
+            };
+            Ok(TargetShell {
+                provider_id: connection.provider_id,
+                connection_name: connection.name,
+                revision: connection.revision,
+                kernel_version: selected.version,
+                variant: TargetVariant::Cloak {
+                    fingerprint_id,
+                    fingerprint_label,
+                    fingerprint_platform: os.into(),
+                    fingerprint_gpu,
+                },
+            })
+        }
+        _ => unreachable!(),
+    }
 }
 
 fn platform_matches(platform: &str, os: &str) -> bool {
@@ -1069,6 +1240,291 @@ fn converted_cloak_config(
     Ok((config, warnings))
 }
 
+fn valid_cloak_platform_version(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+        && !value.split('.').any(|part| part.is_empty())
+        && !value.starts_with('.')
+        && !value.ends_with('.')
+}
+
+fn shard_all_noise_disabled(config: &Value) -> bool {
+    let Some(noise) = config.get("noise").and_then(Value::as_object) else {
+        return false;
+    };
+    let mut seen = 0usize;
+    for slot in NOISE_VECTORS {
+        if let Some(entry) = noise.get(slot) {
+            seen += 1;
+            if entry.get("enabled").and_then(Value::as_bool) != Some(false) {
+                return false;
+            }
+        }
+    }
+    seen > 0
+}
+
+fn converted_to_cloak_settings(
+    portable: &PortableProfileV1,
+    include_cookies: bool,
+) -> BrowserResult<(WindowSettings, Vec<String>)> {
+    let mut warnings = Vec::new();
+    match &portable.flavor {
+        PortableSourceFlavor::Shard { config, .. } => {
+            shardx::validate_fingerprint_config(config)
+                .map_err(|_| invalid("源 Profile 指纹配置无效"))?;
+            let mobile = shard_is_mobile(config);
+            if mobile {
+                warnings.push(
+                    "源 Profile 为 Android 移动端指纹，CloakBrowser 仅支持桌面系统身份，已改为宿主机桌面系统。"
+                        .into(),
+                );
+            }
+            let mut cloak = CloakFingerprintConfig {
+                platform: Some(portable.os.clone()),
+                ..Default::default()
+            };
+            if config.pointer("/_meta/real_gpu").and_then(Value::as_bool) == Some(true) {
+                warnings.push(
+                    "源 Profile 使用本机真实 GPU，目标将按新 CloakBrowser 种子分配同平台 GPU。"
+                        .into(),
+                );
+            } else {
+                let (vendor, renderer) = infer_cloak_gpu_vendor(config);
+                cloak.gpu_vendor = vendor;
+                if cloak.gpu_vendor.is_none() && renderer.is_some() {
+                    warnings.push(
+                        "源 GPU 不属于 NVIDIA/Intel 厂商过滤项，目标将按新 CloakBrowser 种子生成同平台 GPU。"
+                            .into(),
+                    );
+                }
+            }
+            if let Some(cores) = config
+                .pointer("/navigator/hardware_concurrency")
+                .and_then(Value::as_u64)
+                .and_then(|value| u8::try_from(value).ok())
+                .filter(|value| (1..=64).contains(value))
+            {
+                cloak.hardware_concurrency = Some(cores);
+            }
+            let memory_u64 = config
+                .pointer("/navigator/device_memory")
+                .and_then(|value| {
+                    value.as_u64().or_else(|| {
+                        value
+                            .as_f64()
+                            .filter(|num| num.is_finite() && *num >= 1.0)
+                            .map(|num| num.round() as u64)
+                    })
+                });
+            if let Some(memory) = memory_u64
+                .and_then(|value| u8::try_from(value).ok())
+                .filter(|value| (1..=64).contains(value))
+            {
+                cloak.device_memory = Some(memory);
+            }
+            let raw_w = config
+                .pointer("/screen/width")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let raw_h = config
+                .pointer("/screen/height")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if !mobile && (800..=7680).contains(&raw_w) && (600..=4320).contains(&raw_h) {
+                cloak.screen_width = Some(raw_w as u16);
+                cloak.screen_height = Some(raw_h as u16);
+            } else if raw_w > 0 || raw_h > 0 {
+                warnings.push(
+                    "源屏幕尺寸超出 CloakBrowser 桌面范围，目标将按种子默认尺寸生成。".into(),
+                );
+            }
+            if !mobile
+                && let Some(version) = config
+                    .pointer("/client_hints/platform_version")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        config
+                            .pointer("/navigator/platform_version")
+                            .and_then(Value::as_str)
+                    })
+                    .map(str::trim)
+                    .filter(|value| valid_cloak_platform_version(value))
+            {
+                cloak.platform_version = Some(version.to_owned());
+            }
+            if shard_all_noise_disabled(config) {
+                cloak.noise = Some(false);
+            } else {
+                warnings.push("指纹种子与画布/WebGL/音频噪声将按新 Profile 重新生成。".into());
+            }
+            let raw_webrtc = config
+                .get("webrtc")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("auto");
+            cloak.webrtc_ip = Some("auto".into());
+            if !raw_webrtc.is_empty() && raw_webrtc != "auto" {
+                warnings.push(format!(
+                    "源 WebRTC 策略（{raw_webrtc}）在 CloakBrowser 中已映射为按出口自动匹配（auto）。"
+                ));
+            }
+            let raw_tz = config
+                .get("timezone")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| portable.source.settings.timezone.trim());
+            let timezone = if !raw_tz.is_empty()
+                && raw_tz != "auto"
+                && raw_tz.len() <= 128
+                && !raw_tz.chars().any(char::is_control)
+            {
+                raw_tz.to_owned()
+            } else {
+                String::new()
+            };
+            let raw_locale = config
+                .pointer("/navigator/language")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| portable.source.settings.locale.trim());
+            let locale = if !raw_locale.is_empty()
+                && raw_locale != "auto"
+                && raw_locale.len() <= 64
+                && !raw_locale.chars().any(char::is_control)
+            {
+                raw_locale.to_owned()
+            } else {
+                String::new()
+            };
+            let geo_mode = config
+                .pointer("/geolocation/mode")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            if geo_mode == "manual" {
+                warnings.push(
+                    "源 Profile 的手动经纬度坐标在 CloakBrowser 中无对应字段，目标将按代理出口或系统策略处理。"
+                        .into(),
+                );
+            }
+            let geoip = if geo_mode == "block" && !timezone.is_empty() && !locale.is_empty() {
+                false
+            } else {
+                portable.source.settings.geoip
+            };
+            let note = if !portable.source.settings.note.is_empty() {
+                portable.source.settings.note.clone()
+            } else {
+                config
+                    .get("notes")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .chars()
+                    .take(120)
+                    .collect()
+            };
+            if !portable.tags.is_empty() {
+                warnings
+                    .push("标签按名称和颜色在目标 Workspace 重建；同名标签沿用目标颜色。".into());
+            }
+            if include_cookies {
+                warnings
+                    .push("浏览器扩展和站点存储（localStorage/IndexedDB）本阶段不复制。".into());
+            } else {
+                warnings.push(
+                    "Cookie、浏览器扩展和站点存储（localStorage/IndexedDB）本阶段不复制。".into(),
+                );
+            }
+            Ok((
+                WindowSettings {
+                    platform: portable.source.settings.platform.clone(),
+                    note,
+                    geoip,
+                    timezone,
+                    locale,
+                    viewport: portable.source.settings.viewport.clone(),
+                    fingerprint_seed: None,
+                    alias_engine: None,
+                    operating_system: "host".into(),
+                    cpu_cores: None,
+                    start_url: portable.source.settings.start_url.clone(),
+                    extra_launch_args: portable.source.settings.extra_launch_args.clone(),
+                    shardbrowser_camera: None,
+                    shardbrowser: None,
+                    cloakbrowser: Some(cloak),
+                    bitbrowser: None,
+                    camoufox: None,
+                },
+                warnings,
+            ))
+        }
+        PortableSourceFlavor::Cloak(source_cloak) => {
+            let mut cloak = source_cloak.clone();
+            cloak.extension_paths = None;
+            if cloak.license_route.as_deref() == Some("proxy")
+                && portable.proxy.mode == ProxyMode::Direct
+            {
+                cloak.license_route = None;
+            }
+            if cloak.native_fingerprint != Some(true) && cloak.platform.is_none() {
+                cloak.platform = Some(portable.os.clone());
+            }
+            if cloak.noise.is_none() || cloak.noise == Some(true) {
+                warnings.push("指纹种子与噪声将按新 Profile 重新生成。".into());
+            }
+            if !portable.tags.is_empty() {
+                warnings
+                    .push("标签按名称和颜色在目标 Workspace 重建；同名标签沿用目标颜色。".into());
+            }
+            if include_cookies {
+                warnings
+                    .push("浏览器扩展和站点存储（localStorage/IndexedDB）本阶段不复制。".into());
+            } else {
+                warnings.push(
+                    "Cookie、浏览器扩展和站点存储（localStorage/IndexedDB）本阶段不复制。".into(),
+                );
+            }
+            let has_overrides = cloak != CloakFingerprintConfig::default();
+            Ok((
+                WindowSettings {
+                    platform: portable.source.settings.platform.clone(),
+                    note: portable.source.settings.note.clone(),
+                    geoip: portable.source.settings.geoip,
+                    timezone: if portable.source.settings.timezone == "auto" {
+                        String::new()
+                    } else {
+                        portable.source.settings.timezone.clone()
+                    },
+                    locale: if portable.source.settings.locale == "auto" {
+                        String::new()
+                    } else {
+                        portable.source.settings.locale.clone()
+                    },
+                    viewport: portable.source.settings.viewport.clone(),
+                    fingerprint_seed: None,
+                    alias_engine: None,
+                    operating_system: "host".into(),
+                    cpu_cores: None,
+                    start_url: portable.source.settings.start_url.clone(),
+                    extra_launch_args: portable.source.settings.extra_launch_args.clone(),
+                    shardbrowser_camera: None,
+                    shardbrowser: None,
+                    cloakbrowser: has_overrides.then_some(cloak),
+                    bitbrowser: None,
+                    camoufox: None,
+                },
+                warnings,
+            ))
+        }
+    }
+}
+
 fn converted_config(
     portable: &PortableProfileV1,
     template: &FingerprintEntry,
@@ -1107,7 +1563,8 @@ fn field(
 
 fn field_reports(
     portable: &PortableProfileV1,
-    template: &FingerprintEntry,
+    target: &TargetShell,
+    target_settings: &WindowSettings,
     name: &str,
     folder: &CopyFolderPlan,
     include_cookies: bool,
@@ -1133,15 +1590,209 @@ fn field_reports(
         ),
     ];
 
-    match &portable.flavor {
-        PortableSourceFlavor::Cloak(cloak) => {
+    match &target.variant {
+        TargetVariant::Shard {
+            fingerprint: template,
+        } => match &portable.flavor {
+            PortableSourceFlavor::Cloak(cloak) => {
+                fields.push(field(
+                    "os",
+                    "操作系统",
+                    CopyDisposition::Transformed,
+                    format!("源 {} → 目标模板 {}", portable.os, template.platform),
+                ));
+                if !portable.source.settings.note.is_empty() {
+                    fields.push(field(
+                        "notes",
+                        "备注",
+                        CopyDisposition::Direct,
+                        "按原文复制",
+                    ));
+                }
+                if !portable.source.settings.start_url.is_empty() {
+                    fields.push(field(
+                        "startUrl",
+                        "起始地址",
+                        CopyDisposition::Direct,
+                        portable.source.settings.start_url.clone(),
+                    ));
+                }
+                if let Some(vendor) = cloak.gpu_vendor.as_deref() {
+                    fields.push(field(
+                        "gpu",
+                        "GPU 厂商",
+                        CopyDisposition::Transformed,
+                        format!("{vendor} → 筛选目标 GPU 模板"),
+                    ));
+                }
+                if let Some(cores) = portable
+                    .source
+                    .settings
+                    .cpu_cores
+                    .or(cloak.hardware_concurrency)
+                {
+                    fields.push(field(
+                        "hardwareConcurrency",
+                        "CPU 核心",
+                        CopyDisposition::Direct,
+                        cores.to_string(),
+                    ));
+                }
+                if let Some(memory) = cloak.device_memory {
+                    fields.push(field(
+                        "deviceMemory",
+                        "设备内存",
+                        CopyDisposition::Direct,
+                        format!("{memory} GB"),
+                    ));
+                }
+                if cloak.screen_width.is_some() || cloak.screen_height.is_some() {
+                    fields.push(field(
+                        "screen",
+                        "屏幕",
+                        CopyDisposition::Transformed,
+                        format!(
+                            "{} × {}，可用区域按目标模板/任务栏高度换算",
+                            cloak.screen_width.unwrap_or_default(),
+                            cloak.screen_height.unwrap_or_default()
+                        ),
+                    ));
+                }
+                if let Some(version) = cloak.platform_version.as_deref() {
+                    fields.push(field(
+                        "platformVersion",
+                        "系统版本",
+                        CopyDisposition::Transformed,
+                        format!("{version} → navigator/client hints"),
+                    ));
+                }
+                if !portable.source.settings.timezone.is_empty() || portable.source.settings.geoip {
+                    fields.push(field(
+                        "timezone",
+                        "时区",
+                        CopyDisposition::Transformed,
+                        if portable.source.settings.timezone.is_empty() {
+                            "按代理出口自动匹配".into()
+                        } else {
+                            portable.source.settings.timezone.clone()
+                        },
+                    ));
+                }
+                if !portable.source.settings.locale.is_empty() {
+                    fields.push(field(
+                        "locale",
+                        "语言",
+                        CopyDisposition::Transformed,
+                        portable.source.settings.locale.clone(),
+                    ));
+                }
+                fields.push(field(
+                    "fingerprintTemplate",
+                    "指纹模板",
+                    CopyDisposition::Regenerated,
+                    format!("{} / {}", template.label, template.gpu),
+                ));
+                fields.push(field(
+                    "userAgent",
+                    "UA / Client Hints",
+                    CopyDisposition::Regenerated,
+                    "由目标模板与已安装内核重新生成",
+                ));
+                fields.push(field(
+                    "webgl",
+                    "WebGL / WebGPU",
+                    CopyDisposition::Regenerated,
+                    format!("由目标模板生成：{}", template.gpu),
+                ));
+                fields.push(field(
+                    "fingerprintSeed",
+                    "指纹种子",
+                    CopyDisposition::Regenerated,
+                    "目标 Profile 使用新的 Raccoon 种子",
+                ));
+                fields.push(field(
+                    "noise",
+                    "噪声",
+                    if cloak.noise == Some(false) {
+                        CopyDisposition::Transformed
+                    } else {
+                        CopyDisposition::Regenerated
+                    },
+                    if cloak.noise == Some(false) {
+                        "源关闭噪声 → 目标六类噪声全部关闭"
+                    } else {
+                        "保留模板噪声开关，种子按新 Profile 重新生成"
+                    },
+                ));
+                if include_cookies {
+                    fields.push(field(
+                        "cookies",
+                        "Cookie",
+                        CopyDisposition::Transformed,
+                        "通过源内核离线快照导出 Cookie，并加密写入目标 ShardBrowser",
+                    ));
+                }
+            }
+            PortableSourceFlavor::Shard { cookie_count, .. } => {
+                fields.push(field(
+                    "os",
+                    "操作系统",
+                    CopyDisposition::Direct,
+                    template.platform.clone(),
+                ));
+                if !portable.source.settings.note.is_empty() {
+                    fields.push(field(
+                        "notes",
+                        "备注",
+                        CopyDisposition::Direct,
+                        "按原文复制",
+                    ));
+                }
+                if !portable.source.settings.start_url.is_empty() {
+                    fields.push(field(
+                        "startUrl",
+                        "起始地址",
+                        CopyDisposition::Direct,
+                        portable.source.settings.start_url.clone(),
+                    ));
+                }
+                fields.push(field(
+                    "fingerprintTemplate",
+                    "指纹配置",
+                    CopyDisposition::Direct,
+                    format!("{} / {}", template.label, template.gpu),
+                ));
+                fields.push(field(
+                    "noise",
+                    "噪声种子",
+                    CopyDisposition::Regenerated,
+                    "保留源噪声开关配置，种子按新 Profile 重新生成",
+                ));
+                if include_cookies {
+                    let count = cookie_count.unwrap_or(0);
+                    fields.push(field(
+                        "cookies",
+                        "Cookie",
+                        CopyDisposition::Direct,
+                        format!("离线复制源 Profile Cookie（当前检测到 {count} 条）"),
+                    ));
+                }
+            }
+        },
+        TargetVariant::Cloak {
+            fingerprint_label,
+            fingerprint_platform,
+            fingerprint_gpu,
+            ..
+        } => {
+            let cloak = target_settings.cloakbrowser.clone().unwrap_or_default();
             fields.push(field(
                 "os",
                 "操作系统",
                 CopyDisposition::Transformed,
-                format!("源 {} → 目标模板 {}", portable.os, template.platform),
+                format!("目标平台身份：{fingerprint_platform}"),
             ));
-            if !portable.source.settings.note.is_empty() {
+            if !target_settings.note.is_empty() {
                 fields.push(field(
                     "notes",
                     "备注",
@@ -1149,28 +1800,37 @@ fn field_reports(
                     "按原文复制",
                 ));
             }
-            if !portable.source.settings.start_url.is_empty() {
+            if !target_settings.start_url.is_empty() {
                 fields.push(field(
                     "startUrl",
                     "起始地址",
                     CopyDisposition::Direct,
-                    portable.source.settings.start_url.clone(),
+                    target_settings.start_url.clone(),
                 ));
             }
-            if let Some(vendor) = cloak.gpu_vendor.as_deref() {
+            if !target_settings.extra_launch_args.is_empty() {
                 fields.push(field(
-                    "gpu",
-                    "GPU 厂商",
-                    CopyDisposition::Transformed,
-                    format!("{vendor} → 筛选目标 GPU 模板"),
+                    "extraLaunchArgs",
+                    "额外启动参数",
+                    CopyDisposition::Direct,
+                    target_settings.extra_launch_args.clone(),
                 ));
             }
-            if let Some(cores) = portable
-                .source
-                .settings
-                .cpu_cores
-                .or(cloak.hardware_concurrency)
-            {
+            fields.push(field(
+                "gpu",
+                "GPU 厂商",
+                if cloak.gpu_vendor.is_some() {
+                    CopyDisposition::Transformed
+                } else {
+                    CopyDisposition::Regenerated
+                },
+                if fingerprint_gpu.is_empty() {
+                    "按新 CloakBrowser 种子在同平台池内生成".into()
+                } else {
+                    format!("{fingerprint_gpu} → 目标 GPU 厂商过滤")
+                },
+            ));
+            if let Some(cores) = cloak.hardware_concurrency {
                 fields.push(field(
                     "hardwareConcurrency",
                     "CPU 核心",
@@ -1186,69 +1846,53 @@ fn field_reports(
                     format!("{memory} GB"),
                 ));
             }
-            if cloak.screen_width.is_some() || cloak.screen_height.is_some() {
+            if let (Some(width), Some(height)) = (cloak.screen_width, cloak.screen_height) {
                 fields.push(field(
                     "screen",
                     "屏幕",
-                    CopyDisposition::Transformed,
-                    format!(
-                        "{} × {}，可用区域按目标模板/任务栏高度换算",
-                        cloak.screen_width.unwrap_or_default(),
-                        cloak.screen_height.unwrap_or_default()
-                    ),
+                    CopyDisposition::Direct,
+                    format!("{width} × {height}"),
                 ));
             }
             if let Some(version) = cloak.platform_version.as_deref() {
                 fields.push(field(
                     "platformVersion",
                     "系统版本",
-                    CopyDisposition::Transformed,
-                    format!("{version} → navigator/client hints"),
+                    CopyDisposition::Direct,
+                    version.to_owned(),
                 ));
             }
-            if !portable.source.settings.timezone.is_empty() || portable.source.settings.geoip {
+            if !target_settings.timezone.is_empty() || target_settings.geoip {
                 fields.push(field(
                     "timezone",
                     "时区",
                     CopyDisposition::Transformed,
-                    if portable.source.settings.timezone.is_empty() {
+                    if target_settings.timezone.is_empty() {
                         "按代理出口自动匹配".into()
                     } else {
-                        portable.source.settings.timezone.clone()
+                        target_settings.timezone.clone()
                     },
                 ));
             }
-            if !portable.source.settings.locale.is_empty() {
+            if !target_settings.locale.is_empty() {
                 fields.push(field(
                     "locale",
                     "语言",
                     CopyDisposition::Transformed,
-                    portable.source.settings.locale.clone(),
+                    target_settings.locale.clone(),
                 ));
             }
             fields.push(field(
                 "fingerprintTemplate",
-                "指纹模板",
+                "指纹身份",
                 CopyDisposition::Regenerated,
-                format!("{} / {}", template.label, template.gpu),
-            ));
-            fields.push(field(
-                "userAgent",
-                "UA / Client Hints",
-                CopyDisposition::Regenerated,
-                "由目标模板与已安装内核重新生成",
-            ));
-            fields.push(field(
-                "webgl",
-                "WebGL / WebGPU",
-                CopyDisposition::Regenerated,
-                format!("由目标模板生成：{}", template.gpu),
+                fingerprint_label.clone(),
             ));
             fields.push(field(
                 "fingerprintSeed",
                 "指纹种子",
                 CopyDisposition::Regenerated,
-                "目标 Profile 使用新的 Raccoon 种子",
+                "目标 Profile 生成新的独立 CloakBrowser 种子（10000–99999）",
             ));
             fields.push(field(
                 "noise",
@@ -1259,62 +1903,26 @@ fn field_reports(
                     CopyDisposition::Regenerated
                 },
                 if cloak.noise == Some(false) {
-                    "源关闭噪声 → 目标六类噪声全部关闭"
+                    "源关闭噪声 → 目标关闭画布/WebGL/音频噪声"
                 } else {
-                    "保留模板噪声开关，种子按新 Profile 重新生成"
+                    "随新 CloakBrowser 种子重新生成噪声特征"
                 },
             ));
             if include_cookies {
+                let detail = match &portable.flavor {
+                    PortableSourceFlavor::Shard { cookie_count, .. } => format!(
+                        "离线解密源 ShardBrowser Cookie（检测到 {} 条），写入目标便携状态并在首次启动时离线导入",
+                        cookie_count.unwrap_or(0)
+                    ),
+                    PortableSourceFlavor::Cloak(_) => {
+                        "通过源内核离线快照导出 Cookie，并在目标首次启动时离线导入".into()
+                    }
+                };
                 fields.push(field(
                     "cookies",
                     "Cookie",
                     CopyDisposition::Transformed,
-                    "通过源内核离线快照导出 Cookie，并加密写入目标 ShardBrowser",
-                ));
-            }
-        }
-        PortableSourceFlavor::Shard { cookie_count, .. } => {
-            fields.push(field(
-                "os",
-                "操作系统",
-                CopyDisposition::Direct,
-                template.platform.clone(),
-            ));
-            if !portable.source.settings.note.is_empty() {
-                fields.push(field(
-                    "notes",
-                    "备注",
-                    CopyDisposition::Direct,
-                    "按原文复制",
-                ));
-            }
-            if !portable.source.settings.start_url.is_empty() {
-                fields.push(field(
-                    "startUrl",
-                    "起始地址",
-                    CopyDisposition::Direct,
-                    portable.source.settings.start_url.clone(),
-                ));
-            }
-            fields.push(field(
-                "fingerprintTemplate",
-                "指纹配置",
-                CopyDisposition::Direct,
-                format!("{} / {}", template.label, template.gpu),
-            ));
-            fields.push(field(
-                "noise",
-                "噪声种子",
-                CopyDisposition::Regenerated,
-                "保留源噪声开关配置，种子按新 Profile 重新生成",
-            ));
-            if include_cookies {
-                let count = cookie_count.unwrap_or(0);
-                fields.push(field(
-                    "cookies",
-                    "Cookie",
-                    CopyDisposition::Direct,
-                    format!("离线复制源 Profile Cookie（当前检测到 {count} 条）"),
+                    detail,
                 ));
             }
         }
@@ -1352,7 +1960,11 @@ fn field_reports(
     fields
 }
 
-fn deferred_objects(portable: &PortableProfileV1, include_cookies: bool) -> Vec<CopyDeferred> {
+fn deferred_objects(
+    portable: &PortableProfileV1,
+    target_provider: BrowserProviderId,
+    include_cookies: bool,
+) -> Vec<CopyDeferred> {
     let mut out = Vec::new();
     if !include_cookies {
         out.push(CopyDeferred {
@@ -1365,7 +1977,7 @@ fn deferred_objects(portable: &PortableProfileV1, include_cookies: bool) -> Vec<
         CopyDeferred {
             key: "extensions".into(),
             label: "浏览器扩展".into(),
-            reason: "ShardBrowser 扩展库按 connection 存储，源扩展 ID 不能在目标连接复用。".into(),
+            reason: "扩展按各自 Provider 与连接管理，不随跨 Workspace 复制迁移。".into(),
         },
         CopyDeferred {
             key: "siteStorage".into(),
@@ -1378,64 +1990,84 @@ fn deferred_objects(portable: &PortableProfileV1, include_cookies: bool) -> Vec<
             reason: "账号池、订单、地址和插件业务关系不属于浏览器身份，不随 Profile 复制。".into(),
         },
     ]);
-    if let PortableSourceFlavor::Cloak(cloak) = &portable.flavor {
-        if cloak.storage_quota.is_some() {
-            out.push(CopyDeferred {
-                key: "storageQuota".into(),
-                label: "存储配额".into(),
-                reason: "ShardBrowser 指纹配置没有等价 storageQuota 字段。".into(),
-            });
+    match (&portable.flavor, target_provider) {
+        (PortableSourceFlavor::Cloak(cloak), BrowserProviderId::ShardBrowser) => {
+            if cloak.storage_quota.is_some() {
+                out.push(CopyDeferred {
+                    key: "storageQuota".into(),
+                    label: "存储配额".into(),
+                    reason: "ShardBrowser 指纹配置没有等价 storageQuota 字段。".into(),
+                });
+            }
+            if cloak.allow_third_party_cookies.is_some() {
+                out.push(CopyDeferred {
+                    key: "allowThirdPartyCookies".into(),
+                    label: "第三方 Cookie".into(),
+                    reason: "目标内核没有对应的 Profile 级配置项，保留目标模板默认值。".into(),
+                });
+            }
+            if cloak.sapi_voices.is_some() {
+                out.push(CopyDeferred {
+                    key: "sapiVoices".into(),
+                    label: "SAPI 语音".into(),
+                    reason: "ShardBrowser 指纹模板不提供 SAPI voice 开关。".into(),
+                });
+            }
+            if cloak.max_touch_points.is_some() {
+                out.push(CopyDeferred {
+                    key: "maxTouchPoints".into(),
+                    label: "触控点".into(),
+                    reason: "目标模板的触控能力来自其平台模板，本阶段未单独覆盖。".into(),
+                });
+            }
+            if cloak.search_engine.is_some() {
+                out.push(CopyDeferred {
+                    key: "searchEngine".into(),
+                    label: "搜索引擎".into(),
+                    reason: "ShardBrowser 没有对应的 Profile 指纹字段。".into(),
+                });
+            }
+            if cloak.transparent_proxy == Some(true) {
+                out.push(CopyDeferred {
+                    key: "transparentProxy".into(),
+                    label: "透明代理".into(),
+                    reason: "透明代理由源运行组件实现；目标只接受 Raccoon 代理绑定。".into(),
+                });
+            }
+            if cloak.transparent_proxy_dns.is_some() {
+                out.push(CopyDeferred {
+                    key: "transparentProxyDns".into(),
+                    label: "透明代理 DNS".into(),
+                    reason:
+                        "透明代理 DNS 与源运行组件绑定，ShardBrowser 没有等价的 Profile 级输入。"
+                            .into(),
+                });
+            }
+            if cloak.portable_cookies == Some(true) {
+                out.push(CopyDeferred {
+                    key: "portableCookies".into(),
+                    label: "便携 Cookie".into(),
+                    reason: "便携 Cookie 依赖源运行组件，不能作为目标 Provider 的通用输入。".into(),
+                });
+            }
         }
-        if cloak.allow_third_party_cookies.is_some() {
-            out.push(CopyDeferred {
-                key: "allowThirdPartyCookies".into(),
-                label: "第三方 Cookie".into(),
-                reason: "目标内核没有对应的 Profile 级配置项，保留目标模板默认值。".into(),
-            });
+        (PortableSourceFlavor::Shard { config, .. }, BrowserProviderId::CloakBrowser) => {
+            if portable.source.settings.shardbrowser_camera.is_some() {
+                out.push(CopyDeferred {
+                    key: "camera".into(),
+                    label: "摄像头来源".into(),
+                    reason: "ShardX 虚拟摄像头与 OBS 桥接属于 ShardBrowser 专属能力。".into(),
+                });
+            }
+            if config.pointer("/geolocation/mode").and_then(Value::as_str) == Some("manual") {
+                out.push(CopyDeferred {
+                    key: "geolocation".into(),
+                    label: "手动地理坐标".into(),
+                    reason: "CloakBrowser 不提供固定经纬度覆写字段，改由代理出口匹配控制。".into(),
+                });
+            }
         }
-        if cloak.sapi_voices.is_some() {
-            out.push(CopyDeferred {
-                key: "sapiVoices".into(),
-                label: "SAPI 语音".into(),
-                reason: "ShardBrowser 指纹模板不提供 SAPI voice 开关。".into(),
-            });
-        }
-        if cloak.max_touch_points.is_some() {
-            out.push(CopyDeferred {
-                key: "maxTouchPoints".into(),
-                label: "触控点".into(),
-                reason: "目标模板的触控能力来自其平台模板，本阶段未单独覆盖。".into(),
-            });
-        }
-        if cloak.search_engine.is_some() {
-            out.push(CopyDeferred {
-                key: "searchEngine".into(),
-                label: "搜索引擎".into(),
-                reason: "ShardBrowser 没有对应的 Profile 指纹字段。".into(),
-            });
-        }
-        if cloak.transparent_proxy == Some(true) {
-            out.push(CopyDeferred {
-                key: "transparentProxy".into(),
-                label: "透明代理".into(),
-                reason: "透明代理由源运行组件实现；目标只接受 Raccoon 代理绑定。".into(),
-            });
-        }
-        if cloak.transparent_proxy_dns.is_some() {
-            out.push(CopyDeferred {
-                key: "transparentProxyDns".into(),
-                label: "透明代理 DNS".into(),
-                reason: "透明代理 DNS 与源运行组件绑定，ShardBrowser 没有等价的 Profile 级输入。"
-                    .into(),
-            });
-        }
-        if cloak.portable_cookies == Some(true) {
-            out.push(CopyDeferred {
-                key: "portableCookies".into(),
-                label: "便携 Cookie".into(),
-                reason: "便携 Cookie 依赖源运行组件，不能作为目标 Provider 的通用输入。".into(),
-            });
-        }
+        _ => {}
     }
     out
 }
@@ -1660,6 +2292,111 @@ fn export_cloak_cookies_offline(
     playwright_cookies_from_storage_state(&state)
 }
 
+fn cookies_to_portable_state(cookies: &[Cookie]) -> BrowserResult<Value> {
+    shardbrowser_profiles::validate(cookies)?;
+    let mut items = Vec::with_capacity(cookies.len());
+    for cookie in cookies {
+        let path = if cookie.path.starts_with('/') {
+            cookie.path.clone()
+        } else {
+            format!("/{}", cookie.path)
+        };
+        let expires = match cookie.expires.filter(|v| v.is_finite() && *v > 0.0) {
+            Some(exp) => json!(exp.min(MAX_COOKIE_EXPIRES_SECS)),
+            None => json!(-1),
+        };
+        let raw_same_site = cookie
+            .same_site
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let same_site = match raw_same_site.as_str() {
+            "strict" => "Strict",
+            "none" | "no_restriction" if cookie.secure => "None",
+            _ => "Lax",
+        };
+        items.push(json!({
+            "name": cookie.name,
+            "value": cookie.value,
+            "domain": cookie.domain,
+            "path": path,
+            "expires": expires,
+            "httpOnly": cookie.http_only,
+            "secure": cookie.secure,
+            "sameSite": same_site,
+        }));
+    }
+    Ok(json!({
+        "schemaVersion": 1,
+        "storageState": {
+            "cookies": items,
+            "origins": [],
+        }
+    }))
+}
+
+fn import_cloak_cookies_offline(
+    service: &WindowService,
+    profile_id: &str,
+    cookies: &[Cookie],
+) -> BrowserResult<()> {
+    let state = cookies_to_portable_state(cookies)?;
+    let user_data = service
+        .store
+        .user_data_dir(profile_id)
+        .map_err(|_| storage("目标 Profile 数据目录无效"))?;
+    let profile_dir = user_data
+        .parent()
+        .ok_or_else(|| storage("目标 Profile 目录无效"))?;
+    let dir_meta =
+        std::fs::symlink_metadata(profile_dir).map_err(|_| storage("目标 Profile 目录不存在"))?;
+    if !dir_meta.is_dir() || dir_meta.file_type().is_symlink() {
+        return Err(storage("目标 Profile 目录不受信任"));
+    }
+    let destination = profile_dir.join("portable-state.json");
+    if std::fs::symlink_metadata(&destination).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(storage("目标便携状态文件路径无效"));
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(profile_dir)
+        .map_err(|_| storage("无法创建目标便携状态临时文件"))?;
+    serde_json::to_writer(temp.as_file_mut(), &state)
+        .map_err(|_| storage("无法编码目标便携 Cookie 状态"))?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|_| storage("无法写入目标便携 Cookie 状态"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o600))
+            .map_err(|_| storage("无法设置目标便携 Cookie 权限"))?;
+    }
+    if service.builtin.runtime.node.is_file() && service.builtin.runtime.browser_script.is_file() {
+        let output = super::kernel_service::run_preparation(
+            Command::new(&service.builtin.runtime.node)
+                .arg(&service.builtin.runtime.browser_script)
+                .arg("validate-state")
+                .arg(temp.path()),
+            Duration::from_secs(30),
+            None,
+        )
+        .map_err(|_| storage("无法校验目标便携 Cookie 状态"))?;
+        let valid = output.status.success()
+            && output
+                .stdout
+                .split(|byte| *byte == b'\n')
+                .rev()
+                .find(|line| !line.iter().all(u8::is_ascii_whitespace))
+                .and_then(|line| serde_json::from_slice::<Value>(line).ok())
+                .is_some_and(|value| value.get("valid") == Some(&json!(true)));
+        if !valid {
+            return Err(invalid("转换后的目标便携 Cookie 校验失败"));
+        }
+    }
+    temp.persist(&destination)
+        .map_err(|_| storage("无法保存目标便携 Cookie 状态"))?;
+    Ok(())
+}
+
 fn extract_source_cookies(
     service: &WindowService,
     source: &WindowRecord,
@@ -1727,6 +2464,7 @@ fn current_source_digest(service: &WindowService, source: &WindowRecord) -> Brow
 fn draft_for_validation(
     input: &CreateWindowInput,
     source: &WindowRecord,
+    target_provider_id: BrowserProviderId,
     target_connection_id: &str,
 ) -> WindowRecord {
     WindowRecord {
@@ -1739,7 +2477,7 @@ fn draft_for_validation(
         pinned: input.pinned.unwrap_or(false),
         tag_ids: input.tag_ids.clone(),
         binding: super::browser::provider::BrowserBinding {
-            provider_id: BrowserProviderId::ShardBrowser,
+            provider_id: target_provider_id,
             connection_id: target_connection_id.into(),
             profile_id: source.id.clone(),
         },
@@ -1802,56 +2540,66 @@ pub(crate) fn prepare(service: &WindowService, input: PrepareCopyInput) -> Brows
         &input.options,
     )?;
     let source_color = portable.source.effective_color();
-    let (config, mut warnings) = converted_config(
-        &portable,
-        &target.fingerprint,
-        &name,
-        source_color.as_deref(),
-        include_cookies,
-    )?;
+    let (input_settings, mut warnings) = match &target.variant {
+        TargetVariant::Shard { fingerprint } => {
+            let (config, warnings) = converted_config(
+                &portable,
+                fingerprint,
+                &name,
+                source_color.as_deref(),
+                include_cookies,
+            )?;
+            (
+                WindowSettings {
+                    platform: portable.source.settings.platform.clone(),
+                    note: portable.source.settings.note.clone(),
+                    geoip: portable.source.settings.geoip,
+                    timezone: if portable.source.settings.timezone == "auto" {
+                        String::new()
+                    } else {
+                        portable.source.settings.timezone.clone()
+                    },
+                    locale: if portable.source.settings.locale == "auto" {
+                        String::new()
+                    } else {
+                        portable.source.settings.locale.clone()
+                    },
+                    viewport: portable.source.settings.viewport.clone(),
+                    fingerprint_seed: None,
+                    alias_engine: None,
+                    operating_system: "host".into(),
+                    cpu_cores: None,
+                    start_url: portable.source.settings.start_url.clone(),
+                    extra_launch_args: portable.source.settings.extra_launch_args.clone(),
+                    shardbrowser_camera: portable.source.settings.shardbrowser_camera.clone(),
+                    shardbrowser: Some(config),
+                    cloakbrowser: None,
+                    bitbrowser: None,
+                    camoufox: None,
+                },
+                warnings,
+            )
+        }
+        TargetVariant::Cloak { .. } => converted_to_cloak_settings(&portable, include_cookies)?,
+    };
     warnings.extend(folder_warnings);
     let tags: Vec<_> = portable.tags.clone();
-    let cpu_cores = match &portable.flavor {
-        PortableSourceFlavor::Cloak(cloak) => portable
-            .source
-            .settings
-            .cpu_cores
-            .or(cloak.hardware_concurrency),
-        PortableSourceFlavor::Shard { .. } => portable.source.settings.cpu_cores,
-    };
-    let input_settings = WindowSettings {
-        platform: portable.source.settings.platform.clone(),
-        note: portable.source.settings.note.clone(),
-        geoip: portable.source.settings.geoip,
-        timezone: if portable.source.settings.timezone == "auto" {
-            String::new()
-        } else {
-            portable.source.settings.timezone.clone()
-        },
-        locale: if portable.source.settings.locale == "auto" {
-            String::new()
-        } else {
-            portable.source.settings.locale.clone()
-        },
-        viewport: portable.source.settings.viewport.clone(),
-        fingerprint_seed: None,
-        alias_engine: None,
-        operating_system: "host".into(),
-        cpu_cores,
-        start_url: portable.source.settings.start_url.clone(),
-        extra_launch_args: portable.source.settings.extra_launch_args.clone(),
-        shardbrowser_camera: portable.source.settings.shardbrowser_camera.clone(),
-        shardbrowser: Some(config),
-        cloakbrowser: None,
-        bitbrowser: None,
-        camoufox: None,
-    };
     let target_group_id = match &prepared_folder {
         PreparedFolder::Root => None,
         PreparedFolder::Existing(id) => Some(id.clone()),
         PreparedFolder::Recreate { .. } => folder.target_id.clone(),
     };
     let operation_id = uuid::Uuid::new_v4().to_string();
+    let notes_summary = input_settings.note.clone();
+    let fields = field_reports(
+        &portable,
+        &target,
+        &input_settings,
+        &name,
+        &folder,
+        include_cookies,
+    );
+    let deferred = deferred_objects(&portable, target.provider_id, include_cookies);
     let create_input = CreateWindowInput {
         operation_id,
         connection_id: input.target_connection_id.clone(),
@@ -1869,18 +2617,42 @@ pub(crate) fn prepare(service: &WindowService, input: PrepareCopyInput) -> Brows
         group_id: target_group_id,
         kernel_version: Some(target.kernel_version.clone()),
     };
-    let draft = draft_for_validation(&create_input, &portable.source, &input.target_connection_id);
+    let draft = draft_for_validation(
+        &create_input,
+        &portable.source,
+        target.provider_id,
+        &input.target_connection_id,
+    );
     validate_draft(&draft).map_err(|_| invalid("转换后的目标 Profile 配置无效"))?;
     let plan_id = uuid::Uuid::new_v4().to_string();
     let expires_at = now_seconds() + PLAN_TTL_SECONDS;
-    let fields = field_reports(
-        &portable,
-        &target.fingerprint,
-        &name,
-        &folder,
-        include_cookies,
-    );
-    let deferred = deferred_objects(&portable, include_cookies);
+    let copy_target = match &target.variant {
+        TargetVariant::Shard { fingerprint } => CopyTarget {
+            connection_id: input.target_connection_id.clone(),
+            provider_id: BrowserProviderId::ShardBrowser,
+            connection_name: target.connection_name.clone(),
+            kernel_version: target.kernel_version.clone(),
+            fingerprint_id: fingerprint.id.clone(),
+            fingerprint_label: fingerprint.label.clone(),
+            fingerprint_platform: fingerprint.platform.clone(),
+            fingerprint_gpu: fingerprint.gpu.clone(),
+        },
+        TargetVariant::Cloak {
+            fingerprint_id,
+            fingerprint_label,
+            fingerprint_platform,
+            fingerprint_gpu,
+        } => CopyTarget {
+            connection_id: input.target_connection_id.clone(),
+            provider_id: BrowserProviderId::CloakBrowser,
+            connection_name: target.connection_name.clone(),
+            kernel_version: target.kernel_version.clone(),
+            fingerprint_id: fingerprint_id.clone(),
+            fingerprint_label: fingerprint_label.clone(),
+            fingerprint_platform: fingerprint_platform.clone(),
+            fingerprint_gpu: fingerprint_gpu.clone(),
+        },
+    };
     let plan = CopyPlan {
         plan_id: plan_id.clone(),
         expires_at,
@@ -1893,18 +2665,9 @@ pub(crate) fn prepare(service: &WindowService, input: PrepareCopyInput) -> Brows
             state: portable.source_state,
             kernel_version: portable.source.kernel_version.clone(),
         },
-        target: CopyTarget {
-            connection_id: input.target_connection_id.clone(),
-            provider_id: BrowserProviderId::ShardBrowser,
-            connection_name: target.connection_name,
-            kernel_version: target.kernel_version.clone(),
-            fingerprint_id: target.fingerprint.id.clone(),
-            fingerprint_label: target.fingerprint.label.clone(),
-            fingerprint_platform: target.fingerprint.platform.clone(),
-            fingerprint_gpu: target.fingerprint.gpu.clone(),
-        },
+        target: copy_target,
         name,
-        notes: portable.source.settings.note.clone(),
+        notes: notes_summary,
         folder,
         tags: tags
             .iter()
@@ -2032,7 +2795,11 @@ pub(crate) fn execute(
     let target = service
         .connections
         .get(&prepared.plan.target.connection_id)?;
-    if target.provider_id != BrowserProviderId::ShardBrowser
+    if target.provider_id != prepared.plan.target.provider_id
+        || !matches!(
+            target.provider_id,
+            BrowserProviderId::ShardBrowser | BrowserProviderId::CloakBrowser
+        )
         || target.revision != prepared.target_revision
         || !target.enabled
         || !target.scope_confirmed
@@ -2052,14 +2819,31 @@ pub(crate) fn execute(
             "目标 Workspace 的账号或作用域已变化，请重新生成复制方案并确认接入",
         ));
     }
-    if !service
-        .shard
-        .kernels
-        .installed()
-        .map_err(unavailable)?
-        .iter()
-        .any(|kernel| kernel.version == prepared.plan.target.kernel_version)
-    {
+    let kernel_present = match target.provider_id {
+        BrowserProviderId::ShardBrowser => service
+            .shard
+            .kernels
+            .installed()
+            .map_err(unavailable)?
+            .iter()
+            .any(|kernel| kernel.version == prepared.plan.target.kernel_version),
+        BrowserProviderId::CloakBrowser => {
+            service
+                .builtin
+                .license_store
+                .require_key()
+                .map_err(unavailable)?;
+            service
+                .builtin
+                .kernels
+                .installed()
+                .map_err(unavailable)?
+                .iter()
+                .any(|kernel| kernel.version == prepared.plan.target.kernel_version)
+        }
+        _ => false,
+    };
+    if !kernel_present {
         return Err(unavailable("目标内核已被删除，请重新生成复制方案"));
     }
 
@@ -2079,12 +2863,20 @@ pub(crate) fn execute(
     input.group_id = folder_id;
     input.tag_ids = (!tag_ids.is_empty()).then_some(tag_ids);
     let created = service.create(input)?;
-    if !cookies.is_empty()
-        && let Err(error) =
-            service.import_profile_cookies(&created.connection_id, &created.id, &cookies)
-    {
-        let _ = service.delete_window(&created.id, true);
-        return Err(error);
+    if !cookies.is_empty() {
+        let import_result = match target.provider_id {
+            BrowserProviderId::ShardBrowser => service
+                .import_profile_cookies(&created.connection_id, &created.id, &cookies)
+                .map(|_| ()),
+            BrowserProviderId::CloakBrowser => {
+                import_cloak_cookies_offline(service, &created.id, &cookies)
+            }
+            _ => unreachable!(),
+        };
+        if let Err(error) = import_result {
+            let _ = service.delete_window(&created.id, true);
+            return Err(error);
+        }
     }
     Ok(created)
 }
@@ -2320,5 +3112,179 @@ mod tests {
         assert_eq!(converted["noise"]["audio"]["enabled"], json!(false));
         assert_eq!(converted["noise"]["audio"]["seed"], json!(0));
         assert!(warnings.iter().all(|w| !w.contains("Cookie、")));
+    }
+
+    #[test]
+    fn converts_shard_source_into_valid_cloak_settings() {
+        let config = json!({
+            "name": "Shard Win",
+            "notes": "from shard",
+            "timezone": "America/New_York",
+            "webrtc": "block",
+            "navigator": {
+                "platform": "Win32",
+                "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "language": "en-US",
+                "hardware_concurrency": 12,
+                "device_memory": 16,
+                "platform_version": "15.0.0"
+            },
+            "screen": {
+                "width": 1920,
+                "height": 1080,
+                "avail_width": 1920,
+                "avail_height": 1040
+            },
+            "webgl": {
+                "vendor": "Google Inc. (NVIDIA)",
+                "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11)"
+            },
+            "noise": {
+                "canvas": { "enabled": false, "seed": 1 },
+                "webgl": { "enabled": false, "seed": 1 },
+                "audio": { "enabled": false, "seed": 1 },
+                "client_rects": { "enabled": false, "seed": 1 },
+                "sensors": { "enabled": false, "seed": 1 },
+                "fonts": { "enabled": false, "seed": 1 }
+            }
+        });
+        let source_id = "11111111-1111-4111-8111-111111111111";
+        let source = WindowRecord {
+            schema_version: 2,
+            protected: false,
+            temporary: false,
+            id: source_id.into(),
+            name: "Shard Win".into(),
+            color: Some("#2563eb".into()),
+            pinned: true,
+            tag_ids: None,
+            binding: super::super::browser::provider::BrowserBinding {
+                provider_id: BrowserProviderId::ShardBrowser,
+                connection_id: "builtin-shardbrowser".into(),
+                profile_id: source_id.into(),
+            },
+            binary_path: None,
+            kernel_version: Some("158.0.8127.36".into()),
+            proxy: None,
+            proxy_id: None,
+            proxy_plugin: None,
+            proxy_endpoint: None,
+            proxy_mode: ProxyMode::Direct,
+            settings: WindowSettings {
+                extra_launch_args: "--disable-http2".into(),
+                shardbrowser_camera: Some("virtual".into()),
+                ..WindowSettings::default()
+            },
+            origin: super::super::browser::provider::WindowOrigin::Created,
+            provider_config: json!({}),
+            created_at: 1,
+            last_opened_at: None,
+            sort_order: 1,
+        };
+        let portable = PortableProfileV1 {
+            os: shard_config_os(&config),
+            source: source.clone(),
+            source_connection_name: "ShardBrowser".into(),
+            source_state: WindowState::Stopped,
+            flavor: PortableSourceFlavor::Shard {
+                config,
+                cookie_count: Some(2),
+            },
+            tags: Vec::new(),
+            folder: None,
+            proxy: PortableProxy {
+                mode: ProxyMode::Direct,
+                proxy: None,
+                proxy_id: None,
+                proxy_plugin: None,
+                proxy_endpoint: None,
+                label: "直连".into(),
+            },
+        };
+
+        let (settings, warnings) = converted_to_cloak_settings(&portable, true).unwrap();
+        assert_eq!(settings.note, "from shard");
+        assert_eq!(settings.timezone, "America/New_York");
+        assert_eq!(settings.locale, "en-US");
+        assert_eq!(settings.operating_system, "host");
+        assert_eq!(settings.cpu_cores, None);
+        assert_eq!(settings.shardbrowser_camera, None);
+        assert_eq!(settings.shardbrowser, None);
+        assert_eq!(settings.extra_launch_args, "--disable-http2");
+        let cloak = settings.cloakbrowser.as_ref().unwrap();
+        assert_eq!(cloak.platform.as_deref(), Some("windows"));
+        assert_eq!(cloak.gpu_vendor.as_deref(), Some("nvidia"));
+        assert_eq!(cloak.hardware_concurrency, Some(12));
+        assert_eq!(cloak.device_memory, Some(16));
+        assert_eq!(cloak.screen_width, Some(1920));
+        assert_eq!(cloak.screen_height, Some(1080));
+        assert_eq!(cloak.platform_version.as_deref(), Some("15.0.0"));
+        assert_eq!(cloak.noise, Some(false));
+        assert_eq!(cloak.webrtc_ip.as_deref(), Some("auto"));
+        assert!(warnings.iter().any(|w| w.contains("WebRTC")));
+
+        let create_input = CreateWindowInput {
+            operation_id: "22222222-2222-4222-8222-222222222222".into(),
+            connection_id: "builtin-cloakbrowser".into(),
+            temporary: false,
+            name: "Shard Win 副本".into(),
+            color: Some("#2563eb".into()),
+            pinned: Some(false),
+            tag_ids: None,
+            proxy_mode: ProxyMode::Direct,
+            proxy: None,
+            proxy_id: None,
+            proxy_plugin: None,
+            proxy_endpoint: None,
+            settings,
+            group_id: None,
+            kernel_version: Some("158.0.8127.36.1".into()),
+        };
+        let draft = draft_for_validation(
+            &create_input,
+            &source,
+            BrowserProviderId::CloakBrowser,
+            "builtin-cloakbrowser",
+        );
+        validate_draft(&draft).unwrap();
+    }
+
+    #[test]
+    fn encodes_cookies_into_valid_cloak_portable_state() {
+        let cookies = vec![
+            Cookie {
+                domain: ".stripe.com".into(),
+                name: "__stripe_mid".into(),
+                value: "mid-token".into(),
+                path: "/".into(),
+                expires: None,
+                secure: true,
+                http_only: false,
+                same_site: Some("no_restriction".into()),
+            },
+            Cookie {
+                domain: "example.com".into(),
+                name: "legacy_none".into(),
+                value: "val".into(),
+                path: "/".into(),
+                expires: Some(1_900_000_000.0),
+                secure: false,
+                http_only: true,
+                same_site: Some("None".into()),
+            },
+        ];
+        let state = cookies_to_portable_state(&cookies).unwrap();
+        assert_eq!(state["schemaVersion"], json!(1));
+        let encoded = state["storageState"]["cookies"].as_array().unwrap();
+        assert_eq!(encoded.len(), 2);
+        assert_eq!(encoded[0]["expires"], json!(-1));
+        assert_eq!(encoded[0]["sameSite"], json!("None"));
+        assert_eq!(encoded[0]["secure"], json!(true));
+        // SameSite=None without Secure is downgraded to Lax so Chromium setCookies accepts it.
+        assert_eq!(encoded[1]["sameSite"], json!("Lax"));
+        assert_eq!(encoded[1]["httpOnly"], json!(true));
+        let roundtrip = playwright_cookies_from_storage_state(&state).unwrap();
+        assert_eq!(roundtrip.len(), 2);
+        assert_eq!(roundtrip[0].expires, None);
     }
 }

@@ -8,6 +8,10 @@ import {
   Textarea,
   Tooltip,
 } from '@proxyshard/shardx-ui-kit'
+import type {
+  AccountEntityRecord,
+  PlatformDefinition,
+} from '@nexus/plugin-contracts/account-pool'
 import type { PluginUiAction, PluginUiView } from '@nexus/plugin-sdk/ui'
 import {
   PeekBody,
@@ -22,8 +26,207 @@ import { clip } from '../../shared/lib/clipboard'
 import { toast } from '../../shared/model/toast'
 import { confirmModal } from '../../shared/lib/confirm'
 import { useUnsaved } from '../../shared/model/unsaved'
+import {
+  DEFAULT_GENERIC_ACCOUNT_POOL_ID,
+  createAccountPoolClient,
+} from '../../raccoon/plugins/account-pool/api'
+import {
+  TOTP_EXPIRING_THRESHOLD_SECONDS,
+  computeTotpCodeSync,
+  formatOtpDisplay,
+} from '../../raccoon/plugins/account-pool/totp'
 import { pluginUiRuntime } from '../../raccoon/plugins/ui-runtime'
 import type { PluginUiTarget } from '../../raccoon/plugins/ui-session'
+
+const SNAPSHOT_TOTP_LABEL_RE = /^(.+?)\s+\((\d+)s\)$/
+const SIX_DIGIT_OTP_RE = /^\d{6}$/
+
+type LiveTotpProperty = {
+  label: string
+  code: string | null
+  formatted: string
+  remainingSeconds: number | null
+}
+
+function useAccountPoolLiveTotp({
+  target,
+  view,
+  busy,
+  dirty,
+  dispatch,
+}: {
+  target: PluginUiTarget
+  view: PluginUiView
+  busy: boolean
+  dirty: boolean
+  dispatch: (
+    actionId: string,
+    values: Record<string, string>,
+  ) => Promise<PluginUiView | null>
+}) {
+  const detailsSection =
+    target.pluginId === DEFAULT_GENERIC_ACCOUNT_POOL_ID
+      ? view.sections.find((section) => section.id === 'account_properties')
+      : undefined
+  const [bound, setBound] = useState<{
+    platform: PlatformDefinition
+    account: AccountEntityRecord
+  } | null>(null)
+  const [openedAtMs, setOpenedAtMs] = useState(() => Date.now())
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const fallbackRefreshFiredRef = useRef(false)
+
+  useEffect(() => {
+    const now = Date.now()
+    setOpenedAtMs(now)
+    setNowMs(now)
+    fallbackRefreshFiredRef.current = false
+    if (!detailsSection) {
+      setBound(null)
+      return
+    }
+    let cancelled = false
+    const client = createAccountPoolClient(target.pluginId, target.identity)
+    void client
+      .listBindings()
+      .then((res) => {
+        if (cancelled) return null
+        const match = res.items.find((item) => item.binding.windowId === target.profileId)
+        return match ? client.getAccount(match.binding.accountId) : null
+      })
+      .then((detail) => {
+        if (cancelled || !detail) return
+        setBound({ platform: detail.platform, account: detail.account })
+      })
+      .catch(() => {
+        if (!cancelled) setBound(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [Boolean(detailsSection), target.pluginId, target.identity, target.profileId, view.revision])
+
+  const hasSnapshotTotp = Boolean(
+    detailsSection?.properties.some(
+      (prop) =>
+        SNAPSHOT_TOTP_LABEL_RE.test(prop.label) && SIX_DIGIT_OTP_RE.test(prop.value),
+    ),
+  )
+  const hasBoundTotp = Boolean(
+    bound?.platform.fields.some(
+      (field) =>
+        field.type === 'totp' &&
+        typeof bound.account.values[field.id] === 'string' &&
+        (bound.account.values[field.id] as string).length > 0,
+    ),
+  )
+  const shouldTick = Boolean(detailsSection && (hasSnapshotTotp || hasBoundTotp))
+
+  useEffect(() => {
+    if (!shouldTick) return
+    setNowMs(Date.now())
+    const timer = setInterval(() => {
+      setNowMs(Date.now())
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [shouldTick])
+
+  useEffect(() => {
+    if (
+      !detailsSection ||
+      bound !== null ||
+      !hasSnapshotTotp ||
+      busy ||
+      dirty ||
+      view.pendingChanges ||
+      fallbackRefreshFiredRef.current
+    ) {
+      return
+    }
+    const expired = detailsSection.properties.some((prop) => {
+      const match = SNAPSHOT_TOTP_LABEL_RE.exec(prop.label)
+      if (!match || !SIX_DIGIT_OTP_RE.test(prop.value)) return false
+      const initialRemaining = Number(match[2])
+      const elapsedSeconds = Math.floor((nowMs - openedAtMs) / 1000)
+      return initialRemaining - elapsedSeconds <= 0
+    })
+    if (!expired) return
+    const hasRefresh = detailsSection.actions.some(
+      (action) => action.id === 'refresh_view' && !action.disabled,
+    )
+    if (!hasRefresh) return
+    fallbackRefreshFiredRef.current = true
+    void dispatch('refresh_view', {}).catch(() => {
+      fallbackRefreshFiredRef.current = false
+    })
+  }, [
+    detailsSection,
+    bound,
+    hasSnapshotTotp,
+    busy,
+    dirty,
+    view.pendingChanges,
+    nowMs,
+    openedAtMs,
+    dispatch,
+  ])
+
+  return (
+    sectionId: string,
+    propIndex: number,
+    property: { label: string; value: string; copyable: boolean },
+  ): LiveTotpProperty | null => {
+    if (
+      target.pluginId !== DEFAULT_GENERIC_ACCOUNT_POOL_ID ||
+      sectionId !== 'account_properties' ||
+      propIndex < 2
+    ) {
+      return null
+    }
+    const field = bound?.platform.fields[propIndex - 2]
+    if (field?.type === 'totp') {
+      const rawSeed = bound?.account.values[field.id]
+      const seed = typeof rawSeed === 'string' ? rawSeed : ''
+      if (!seed) {
+        return {
+          label: field.label,
+          code: null,
+          formatted: property.value,
+          remainingSeconds: null,
+        }
+      }
+      const otp = computeTotpCodeSync(seed, nowMs)
+      if (!otp) {
+        return {
+          label: field.label,
+          code: null,
+          formatted: property.value,
+          remainingSeconds: null,
+        }
+      }
+      return {
+        label: field.label,
+        code: otp.code,
+        formatted: otp.formatted,
+        remainingSeconds: otp.remainingSeconds,
+      }
+    }
+
+    const match = SNAPSHOT_TOTP_LABEL_RE.exec(property.label)
+    if (match && SIX_DIGIT_OTP_RE.test(property.value)) {
+      const initialRemaining = Number(match[2])
+      const elapsedSeconds = Math.max(0, Math.floor((nowMs - openedAtMs) / 1000))
+      const remainingSeconds = Math.max(1, initialRemaining - elapsedSeconds)
+      return {
+        label: match[1]!,
+        code: property.value,
+        formatted: formatOtpDisplay(property.value),
+        remainingSeconds,
+      }
+    }
+    return null
+  }
+}
 
 export function PluginViewRenderer({
   view,
@@ -58,6 +261,13 @@ export function PluginViewRenderer({
     (action) => (action.submit || view.pendingChanges) && action.tone === 'primary',
   )
   const dirty = Object.entries(values).some(([id, value]) => initial[id] !== value)
+  const resolveTotpProperty = useAccountPoolLiveTotp({
+    target,
+    view,
+    busy,
+    dirty,
+    dispatch,
+  })
   const refreshState = useRef({ busy, dirty, view, target, dispatch })
   refreshState.current = { busy, dirty, view, target, dispatch }
   const refreshActionId = view.refresh?.actionId
@@ -222,51 +432,89 @@ export function PluginViewRenderer({
               )}
               {section.properties.length > 0 && (
                 <div className="flex flex-col gap-[2px]">
-                  {section.properties.map((property, index) => (
-                    <PropertyRow
-                      key={index}
-                      id={`${section.id}-${index}`}
-                      label={property.label}
-                    >
-                      {(labelId) => (
-                        <PropertyValue wrap>
-                          <span
-                            data-selectable
-                            aria-labelledby={labelId}
-                            className="min-w-0 flex-1 whitespace-pre-wrap break-words"
-                          >
-                            {property.value}
-                          </span>
-                          <span className="flex shrink-0 items-center gap-0.5">
-                            {property.copyable && (
-                              <IconButton
-                                size="3xsmall"
-                                label={t('raccoon.pluginPanel.copyProperty', {
-                                  label: property.label,
-                                })}
-                                icon={<CopyIcon className="size-3.5" />}
-                                onClick={() => effect(clip.write(property.value))}
-                              />
+                  {section.properties.map((property, index) => {
+                    const liveTotp = resolveTotpProperty(section.id, index, property)
+                    const rowLabel = liveTotp ? liveTotp.label : property.label
+                    const copyValue = liveTotp?.code ?? property.value
+                    const canCopy = liveTotp ? liveTotp.code !== null : property.copyable
+                    const expiring =
+                      liveTotp?.remainingSeconds !== null &&
+                      liveTotp?.remainingSeconds !== undefined &&
+                      liveTotp.remainingSeconds <= TOTP_EXPIRING_THRESHOLD_SECONDS
+
+                    return (
+                      <PropertyRow
+                        key={index}
+                        id={`${section.id}-${index}`}
+                        label={rowLabel}
+                      >
+                        {(labelId) => (
+                          <PropertyValue wrap>
+                            {liveTotp && liveTotp.remainingSeconds !== null ? (
+                              <span
+                                data-selectable
+                                data-totp-peek-row
+                                aria-labelledby={labelId}
+                                className="inline-flex min-w-0 flex-1 items-center gap-1.5 tabular-nums"
+                              >
+                                <span
+                                  data-totp-peek-code
+                                  className="mono font-medium text-text-strong-950"
+                                >
+                                  {liveTotp.formatted}
+                                </span>
+                                <span
+                                  data-totp-countdown
+                                  data-expiring={expiring ? '' : undefined}
+                                  className={
+                                    expiring
+                                      ? 'rounded-chip-sm bg-error-tint px-1 py-0.5 text-micro font-semibold text-error-text'
+                                      : 'text-micro text-text-soft-400'
+                                  }
+                                >
+                                  {`${liveTotp.remainingSeconds}s`}
+                                </span>
+                              </span>
+                            ) : (
+                              <span
+                                data-selectable
+                                aria-labelledby={labelId}
+                                className="min-w-0 flex-1 whitespace-pre-wrap break-words"
+                              >
+                                {liveTotp ? liveTotp.formatted : property.value}
+                              </span>
                             )}
-                            {property.href && (
-                              <IconButton
-                                size="3xsmall"
-                                label={t('raccoon.pluginPanel.openProperty', {
-                                  label: property.label,
-                                })}
-                                icon={<ExternalLinkIcon className="size-3.5" />}
-                                onClick={() =>
-                                  effect(
-                                    invoke('external_url_open', { url: property.href }),
-                                  )
-                                }
-                              />
-                            )}
-                          </span>
-                        </PropertyValue>
-                      )}
-                    </PropertyRow>
-                  ))}
+                            <span className="flex shrink-0 items-center gap-0.5">
+                              {canCopy && (
+                                <IconButton
+                                  size="3xsmall"
+                                  label={t('raccoon.pluginPanel.copyProperty', {
+                                    label: rowLabel,
+                                  })}
+                                  icon={<CopyIcon className="size-3.5" />}
+                                  onClick={() => effect(clip.write(copyValue))}
+                                />
+                              )}
+                              {property.href && (
+                                <IconButton
+                                  size="3xsmall"
+                                  label={t('raccoon.pluginPanel.openProperty', {
+                                    label: rowLabel,
+                                  })}
+                                  icon={<ExternalLinkIcon className="size-3.5" />}
+                                  onClick={() =>
+                                    effect(
+                                      invoke('external_url_open', { url: property.href }),
+                                    )
+                                  }
+                                />
+                              )}
+                            </span>
+                          </PropertyValue>
+                        )}
+                      </PropertyRow>
+                    )
+                  })}
                 </div>
               )}
               {section.fields.length > 0 && (

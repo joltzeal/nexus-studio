@@ -11,6 +11,7 @@ import { useNativeForm } from './native-form-state'
 import { useWorkspace } from './store'
 import { useProfileForm } from '../features/profile-form/model/useProfileForm'
 import { launchArgsProblem, riskyLaunchArgs } from './launch-args'
+import { openNativeSaveTemplateFromForm } from './SaveTemplateDialog'
 import { useNativeSettings } from './settings-store'
 import { nativeApi } from './api'
 
@@ -140,7 +141,11 @@ export function NativeExtraLaunchArgsField() {
   )
 }
 
-export function NativeProfileTemplateControls() {
+export function NativeProfileTemplateControls({
+  onSaved,
+}: {
+  onSaved?: () => void
+} = {}) {
   const t = useT()
   const context = useNativeForm()
   const mode = useProfileForm((state) => state.mode)
@@ -164,6 +169,7 @@ export function NativeProfileTemplateControls() {
     setError(null)
     try {
       await applyNativeProfileTemplate(templateId)
+      onSaved?.()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
@@ -177,6 +183,7 @@ export function NativeProfileTemplateControls() {
       await saveNativeProfileTemplateFromForm(name.trim() || suggestedName, isDefault)
       setName('')
       setIsDefault(false)
+      onSaved?.()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -185,10 +192,28 @@ export function NativeProfileTemplateControls() {
   }
 
   return (
-    <section aria-label={t('raccoon.presets.sectionLabel')} className="flex flex-col gap-2">
+    <section aria-label={t('raccoon.presets.sectionLabel')} className="flex flex-col gap-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-ui font-medium text-text-strong-950">
+          {t('raccoon.presets.sectionLabel')}
+        </span>
+        <Button
+          type="button"
+          variant="neutral"
+          mode="link"
+          size="3xsmall"
+          disabled={busy}
+          onClick={() => {
+            onSaved?.()
+            void openNativeSaveTemplateFromForm()
+          }}
+        >
+          {t('commands.saveAsTemplate')}
+        </Button>
+      </div>
       {mode === 'create' && (
         <SelectField
-          label={t('raccoon.presets.sectionLabel')}
+          label={t('raccoon.presets.chooseToApply')}
           value={context.selectedTemplateId}
           options={templateOptions}
           placeholder={
@@ -200,7 +225,7 @@ export function NativeProfileTemplateControls() {
           onChange={(templateId) => void apply(templateId)}
         />
       )}
-      <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-end gap-2">
+      <div className="flex flex-col gap-2">
         <Input
           aria-label={t('raccoon.presets.saveAsNameLabel')}
           inputSize="xsmall"
@@ -210,20 +235,23 @@ export function NativeProfileTemplateControls() {
           disabled={busy}
           onChange={(event) => setName(event.target.value)}
         />
-        <label className="flex h-[32px] items-center gap-2 text-help text-text-sub-600">
-          <Switch checked={isDefault} disabled={busy} onChange={setIsDefault} />
-          {t('raccoon.presets.setDefault')}
-        </label>
-        <Button
-          size="xsmall"
-          variant="neutral"
-          mode="stroke"
-          disabled={busy}
-          isLoading={busy}
-          onClick={() => void save()}
-        >
-          {t('raccoon.presets.saveAsPreset')}
-        </Button>
+        <div className="flex items-center justify-between gap-2">
+          <label className="flex h-[28px] items-center gap-2 text-help text-text-sub-600">
+            <Switch checked={isDefault} disabled={busy} onChange={setIsDefault} />
+            {t('raccoon.presets.setDefault')}
+          </label>
+          <Button
+            type="button"
+            size="xsmall"
+            variant="neutral"
+            mode="stroke"
+            disabled={busy}
+            isLoading={busy}
+            onClick={() => void save()}
+          >
+            {t('raccoon.presets.saveAsPreset')}
+          </Button>
+        </div>
       </div>
       <p className="m-0 text-help text-text-soft-400">
         {t('raccoon.presets.controlsHelp')}
