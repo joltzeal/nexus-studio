@@ -2708,19 +2708,22 @@ mod tests {
         let mut in_group = remote("remote-1", "");
         in_group["groupId"] = json!("group-del");
         let server = MockServer::new(vec![
-            // create_group: /group/list (not found) -> /group/add
+            // create_group: /group/list (page 0 + empty page 1) -> /group/add
             response(json!({"list": [{"id": "group-default", "groupName": "默认分组"}]})),
+            response(json!({"list": []})),
             response(json!({"id": "group-new"})),
             // update_group: /group/edit
             response(json!({})),
             // assign_profiles_group: /browser/group/update
             response(json!({})),
-            // delete_group: /browser/list -> /group/list (fallback) -> /browser/group/update -> /group/delete
+            // delete_group: /browser/list (page 0 + 1) -> /group/list (page 0 + 1) -> /browser/group/update -> /group/delete
             response(json!({"list": [in_group]})),
+            response(json!({"list": []})),
             response(json!({"list": [
                 {"id": "group-del", "groupName": "ToDelete"},
                 {"id": "group-default", "groupName": "默认分组"}
             ]})),
+            response(json!({"list": []})),
             response(json!({})),
             response(json!({})),
         ]);
@@ -2745,28 +2748,28 @@ mod tests {
         provider.delete_group(&connection, "group-del").unwrap();
 
         let requests = server.requests();
-        assert_eq!(requests[1].target, "/group/add");
-        assert_eq!(
-            requests[1].body,
-            json!({"groupName": "Shop US", "sortNum": 0})
-        );
-        assert_eq!(requests[2].target, "/group/edit");
+        assert_eq!(requests[2].target, "/group/add");
         assert_eq!(
             requests[2].body,
-            json!({"id": "group-new", "groupName": "Shop UK", "sortNum": 0})
+            json!({"groupName": "Shop US", "sortNum": 0})
         );
-        assert_eq!(requests[3].target, "/browser/group/update");
+        assert_eq!(requests[3].target, "/group/edit");
         assert_eq!(
             requests[3].body,
+            json!({"id": "group-new", "groupName": "Shop UK", "sortNum": 0})
+        );
+        assert_eq!(requests[4].target, "/browser/group/update");
+        assert_eq!(
+            requests[4].body,
             json!({"groupId": "group-new", "browserIds": ["remote-1", "remote-2"]})
         );
-        assert_eq!(requests[6].target, "/browser/group/update");
+        assert_eq!(requests[9].target, "/browser/group/update");
         assert_eq!(
-            requests[6].body,
+            requests[9].body,
             json!({"groupId": "group-default", "browserIds": ["remote-1"]})
         );
-        assert_eq!(requests[7].target, "/group/delete");
-        assert_eq!(requests[7].body, json!({"id": "group-del"}));
+        assert_eq!(requests[10].target, "/group/delete");
+        assert_eq!(requests[10].body, json!({"id": "group-del"}));
     }
 
     #[test]
@@ -2774,8 +2777,9 @@ mod tests {
         let server = MockServer::new(vec![
             response(json!({"id": "remote-folder-1"})),
             response(remote("remote-folder-1", "[nexus:operation:op-folder-1]")),
-            // start_profile_checked(headless = true): /browser/detail -> /browser/pids/all -> /browser/open
+            // start_profile_checked(headless = true): /browser/detail -> /browser/pids/all -> /browser/update/partial -> /browser/open
             response(remote("remote-folder-1", "")),
+            response(json!({})),
             response(json!({})),
             response(json!({"http": "127.0.0.1:61234"})),
         ]);
@@ -2801,9 +2805,9 @@ mod tests {
         let requests = server.requests();
         assert_eq!(requests[0].target, "/browser/add");
         assert_eq!(requests[0].body["groupId"], "group-folder-9");
-        assert_eq!(requests[4].target, "/browser/open");
+        assert_eq!(requests[5].target, "/browser/open");
         assert_eq!(
-            requests[4].body,
+            requests[5].body,
             json!({
                 "id": "remote-folder-1",
                 "args": ["--headless"],
@@ -2830,16 +2834,18 @@ mod tests {
             response(with_cookie.clone()),
             response(json!({})),
             response(json!({})),
-            // arrange_windows: /browser/pids/all -> /browser/list -> /windowbounds
+            // arrange_windows: /browser/pids/all -> /browser/list (page 0 + 1) -> /windowbounds
             response(json!({"remote-1": 4321})),
             response(json!({"list": [with_cookie.clone()]})),
+            response(json!({"list": []})),
             response(json!({})),
             // reset_closing_state: /browser/detail -> /browser/pids/all -> /browser/closing/reset
             response(with_cookie.clone()),
             response(json!({})),
             response(json!({})),
-            // clear_cache: /browser/list -> /browser/pids/all -> /cache/clear
+            // clear_cache: /browser/list (page 0 + 1) -> /browser/pids/all -> /cache/clear
             response(json!({"list": [with_cookie]})),
+            response(json!({"list": []})),
             response(json!({})),
             response(json!({})),
         ]);
@@ -2881,12 +2887,12 @@ mod tests {
             requests[7].body,
             json!({"browserId": "remote-1", "saveSynced": true})
         );
-        assert_eq!(requests[10].target, "/windowbounds");
-        assert_eq!(requests[10].body["type"], "diagonal");
-        assert_eq!(requests[10].body["seqlist"], json!([12]));
-        assert_eq!(requests[13].target, "/browser/closing/reset");
-        assert_eq!(requests[13].body, json!({"id": "remote-1"}));
-        assert_eq!(requests[16].target, "/cache/clear");
-        assert_eq!(requests[16].body, json!({"ids": ["remote-1"]}));
+        assert_eq!(requests[11].target, "/windowbounds");
+        assert_eq!(requests[11].body["type"], "diagonal");
+        assert_eq!(requests[11].body["seqlist"], json!([12]));
+        assert_eq!(requests[14].target, "/browser/closing/reset");
+        assert_eq!(requests[14].body, json!({"id": "remote-1"}));
+        assert_eq!(requests[18].target, "/cache/clear");
+        assert_eq!(requests[18].body, json!({"ids": ["remote-1"]}));
     }
 }

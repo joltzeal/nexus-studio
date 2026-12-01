@@ -90,7 +90,12 @@ impl BrowserProvider for FakeProvider {
         if self.create_rejected.swap(false, Ordering::SeqCst) {
             return Err(BrowserError::new("permission_denied", "rejected"));
         }
-        let id = format!("vendor-{count}");
+        let managed = self.id().is_managed();
+        let id = if managed {
+            record.id.clone()
+        } else {
+            format!("vendor-{count}")
+        };
         self.profiles
             .lock()
             .unwrap()
@@ -105,8 +110,12 @@ impl BrowserProvider for FakeProvider {
         Ok(CreatedProfile {
             profile_id: id.clone(),
             kernel_version: record.kernel_version.clone(),
-            binary_path: None,
-            provider_config: self.remote(&id).provider_config,
+            binary_path: managed.then(|| std::env::current_exe().unwrap()),
+            provider_config: if managed {
+                json!({})
+            } else {
+                self.remote(&id).provider_config
+            },
         })
     }
     fn update_profile(

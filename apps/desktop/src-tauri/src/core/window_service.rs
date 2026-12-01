@@ -4057,7 +4057,7 @@ impl WindowService {
                         )?;
                         for record in &records {
                             self.store
-                                .set_ungrouped_remote_group(&record.id, None)
+                                .set_remote_group_and_ungrouped(&record.id, Some(&remote_gid), None)
                                 .map_err(failure)?;
                         }
                     }

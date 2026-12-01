@@ -1686,12 +1686,12 @@ impl PluginHost {
             if !plugin.enabled {
                 return Err(HostError::Permission(PermissionError::NotEnabled));
             }
-            let detach_capability = if plugin.manifest.declares(Capability::AccountPool) {
-                Capability::AccountPool
-            } else if plugin.manifest.declares(Capability::VirtualCard) {
+            let detach_capability = if plugin.manifest.declares(Capability::VirtualCard)
+                && !plugin.manifest.declares(Capability::AccountPool)
+            {
                 Capability::VirtualCard
             } else {
-                continue;
+                Capability::AccountPool
             };
             // `call` starts a stopped process before checking its advertised methods.
             let result = self.call(

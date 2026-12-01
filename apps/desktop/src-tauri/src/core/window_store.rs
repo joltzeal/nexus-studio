@@ -781,8 +781,22 @@ impl WindowStore {
         id: &str,
         remote_group_id: Option<&str>,
     ) -> Result<(), StoreError> {
+        self.set_remote_group_and_ungrouped(id, None, remote_group_id)
+    }
+
+    pub(crate) fn set_remote_group_and_ungrouped(
+        &self,
+        id: &str,
+        assigned_remote_group_id: Option<&str>,
+        ungrouped_remote_group_id: Option<&str>,
+    ) -> Result<(), StoreError> {
         Uuid::parse_str(id).map_err(|_| StoreError::InvalidWindowId)?;
-        let cleaned = remote_group_id.map(str::trim).filter(|gid| !gid.is_empty());
+        let assigned = assigned_remote_group_id
+            .map(str::trim)
+            .filter(|gid| !gid.is_empty());
+        let cleaned = ungrouped_remote_group_id
+            .map(str::trim)
+            .filter(|gid| !gid.is_empty());
         let mut db = open_database(&self.database_path()).map_err(|_| StoreError::Io)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -803,6 +817,14 @@ impl WindowStore {
             .provider_config
             .as_object_mut()
             .ok_or(StoreError::CorruptWindow)?;
+        if let Some(gid) = assigned {
+            let raw = object
+                .entry("raw")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or(StoreError::CorruptWindow)?;
+            raw.insert("groupId".into(), Value::String(gid.into()));
+        }
         match cleaned {
             Some(gid) => {
                 object.insert("ungroupedRemoteGroupId".into(), Value::String(gid.into()));
