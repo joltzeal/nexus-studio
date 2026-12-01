@@ -6,6 +6,7 @@ export const BrowserProviderIdSchema = z.enum([
   'bitbrowser',
   'aliasmode',
   'shardbrowser',
+  'camoufox',
 ])
 export const WindowStateSchema = z.enum([
   'stopped',
@@ -87,47 +88,66 @@ const id = z.string().min(1)
 const timestamp = z.number().int().nonnegative()
 const kernelVersion = z.string().min(1).nullable()
 
-export const CloakFingerprintSchema = z.strictObject({
-  nativeFingerprint: z.boolean().optional(),
-  platform: z.enum(['windows', 'macos', 'linux']).optional(),
-  gpuVendor: z.enum(['nvidia', 'intel']).optional(),
-  hardwareConcurrency: z.number().int().min(1).max(64).optional(),
-  deviceMemory: z.number().int().min(1).max(64).optional(),
-  screenWidth: z.number().int().min(800).max(7680).optional(),
-  screenHeight: z.number().int().min(600).max(4320).optional(),
-  platformVersion: z
-    .string()
-    .max(32)
-    .regex(/^\d+(?:\.\d+)*$/)
-    .optional(),
-  storageQuota: z.number().int().min(1024).max(1_048_576).optional(),
-  taskbarHeight: z.number().int().min(0).max(200).optional(),
-  webrtcIp: z
-    .string()
-    .max(45)
-    .refine((value) => value === 'auto' || /^[0-9a-f:.]+$/i.test(value))
-    .optional(),
-  noise: z.boolean().optional(),
-  allowThirdPartyCookies: z.boolean().optional(),
-  sapiVoices: z.boolean().optional(),
-  maxTouchPoints: z.number().int().min(0).max(10).optional(),
-  searchEngine: z
-    .string()
-    .max(512)
-    .refine(
-      (value) =>
-        ['google', 'bing', 'duckduckgo', 'none'].includes(value) ||
-        /^https?:\/\/[^/\s]+/i.test(value),
-    )
-    .optional(),
-  transparentProxy: z.boolean().optional(),
-  transparentProxyDns: z
-    .string()
-    .max(512)
-    .refine((value) => value === 'local' || /^https?:\/\/[^/\s]+/i.test(value))
-    .optional(),
-  portableCookies: z.boolean().optional(),
-})
+export const CloakFingerprintSchema = z
+  .strictObject({
+    nativeFingerprint: z.boolean().optional(),
+    platform: z.enum(['windows', 'macos', 'linux']).optional(),
+    gpuVendor: z.enum(['nvidia', 'intel']).optional(),
+    hardwareConcurrency: z.number().int().min(1).max(64).optional(),
+    deviceMemory: z.number().int().min(1).max(64).optional(),
+    screenWidth: z.number().int().min(800).max(7680).optional(),
+    screenHeight: z.number().int().min(600).max(4320).optional(),
+    platformVersion: z
+      .string()
+      .max(32)
+      .regex(/^\d+(?:\.\d+)*$/)
+      .optional(),
+    storageQuota: z.number().int().min(1024).max(1_048_576).optional(),
+    taskbarHeight: z.number().int().min(0).max(200).optional(),
+    webrtcIp: z
+      .string()
+      .max(45)
+      .refine((value) => value === 'auto' || /^[0-9a-f:.]+$/i.test(value))
+      .optional(),
+    noise: z.boolean().optional(),
+    allowThirdPartyCookies: z.boolean().optional(),
+    sapiVoices: z.boolean().optional(),
+    maxTouchPoints: z.number().int().min(0).max(10).optional(),
+    searchEngine: z
+      .string()
+      .max(512)
+      .refine(
+        (value) =>
+          ['google', 'bing', 'duckduckgo', 'none'].includes(value) ||
+          /^https?:\/\/[^/\s]+/i.test(value),
+      )
+      .optional(),
+    transparentProxy: z.boolean().optional(),
+    transparentProxyDns: z
+      .string()
+      .max(512)
+      .refine((value) => value === 'local' || /^https?:\/\/[^/\s]+/i.test(value))
+      .optional(),
+    portableCookies: z.boolean().optional(),
+    humanize: z.boolean().optional(),
+    humanPreset: z.enum(['default', 'careful']).optional(),
+    licenseRoute: z.enum(['auto', 'direct', 'proxy']).optional(),
+    colorScheme: z.enum(['light', 'dark', 'no-preference']).optional(),
+    extensionPaths: z
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(1024)
+          .refine((value) => !hasControlChars(value)),
+      )
+      .max(16)
+      .optional(),
+  })
+  .refine(
+    (value) => (value.screenWidth === undefined) === (value.screenHeight === undefined),
+    { message: 'screenWidth and screenHeight must be set together' },
+  )
 
 const switchValue = z.enum(['0', '1'])
 
@@ -183,6 +203,56 @@ export const BitBrowserFingerprintSchema = z.strictObject({
   randomFingerprint: z.boolean().optional(),
 })
 
+const validDecimalInRange = (value: string, min: number, max: number) => {
+  if (!/^-?\d+(?:\.\d+)?$/.test(value)) return false
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed >= min && parsed <= max
+}
+
+export const CamoufoxFingerprintSchema = z
+  .strictObject({
+    webglVendor: z
+      .string()
+      .min(1)
+      .max(128)
+      .refine((v) => v.trim().length > 0 && !hasControlChars(v))
+      .optional(),
+    webglRenderer: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine((v) => v.trim().length > 0 && !hasControlChars(v))
+      .optional(),
+    screenWidth: z.number().int().min(800).max(7680).optional(),
+    screenHeight: z.number().int().min(600).max(4320).optional(),
+    devicePixelRatio: z.enum(['1', '1.5', '2']).optional(),
+    webrtc: z.enum(['auto', 'block']).optional(),
+    canvasNoise: z.enum(['auto', 'on', 'off']).optional(),
+    fontSpacingSeed: z.boolean().optional(),
+    doNotTrack: z.boolean().optional(),
+    globalPrivacyControl: z.boolean().optional(),
+    latitude: z
+      .string()
+      .min(1)
+      .max(32)
+      .refine((v) => validDecimalInRange(v, -90, 90))
+      .optional(),
+    longitude: z
+      .string()
+      .min(1)
+      .max(32)
+      .refine((v) => validDecimalInRange(v, -180, 180))
+      .optional(),
+    accuracy: z.number().int().min(1).max(100_000).optional(),
+    ublockOrigin: z.boolean().optional(),
+  })
+  .refine(
+    (v) =>
+      (v.webglVendor !== undefined) === (v.webglRenderer !== undefined) &&
+      (v.screenWidth !== undefined) === (v.screenHeight !== undefined) &&
+      (v.latitude !== undefined) === (v.longitude !== undefined),
+  )
+
 export const WindowSettingsSchema = z.strictObject({
   platform: z.enum(['Vinted', 'Poshmark', '其他']),
   note: z.string().refine((value) => Array.from(value).length <= 120),
@@ -200,6 +270,7 @@ export const WindowSettingsSchema = z.strictObject({
   shardbrowser: z.record(z.string(), z.json()).nullable().optional(),
   cloakbrowser: CloakFingerprintSchema.nullable().optional(),
   bitbrowser: BitBrowserFingerprintSchema.nullable().optional(),
+  camoufox: CamoufoxFingerprintSchema.nullable().optional(),
 })
 
 const TemplateNoiseSchema = z.enum(['real', 'auto'])
@@ -511,6 +582,7 @@ export const BrowserErrorSchema = z.strictObject({
 export type BrowserProviderId = z.infer<typeof BrowserProviderIdSchema>
 export type WindowState = z.infer<typeof WindowStateSchema>
 export type ProxyMode = z.infer<typeof ProxyModeSchema>
+export type CamoufoxFingerprint = z.infer<typeof CamoufoxFingerprintSchema>
 export type WindowSettings = z.infer<typeof WindowSettingsSchema>
 export type BrowserProfileTemplateSettings = z.infer<
   typeof BrowserProfileTemplateSettingsSchema

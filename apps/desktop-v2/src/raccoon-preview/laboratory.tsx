@@ -50,11 +50,7 @@ export function LaboratorySection() {
           <SettingRow
             id="lab-provider"
             title={`启用 ${browser === 'shardbrowser' ? 'ShardBrowser' : browser === 'cloakbrowser' ? 'CloakBrowser' : browser === 'aliasmode' ? 'AliasMode' : 'Camoufox'}`}
-            help={
-              browser === 'shardbrowser'
-                ? '当前是网页样例预览。请在 Raccoon 桌面端的设置 → 实验室中启用 ShardBrowser，桌面端会自动检查并在后台下载内核。'
-                : '此浏览器接入尚未开放。'
-            }
+            help="当前是网页样例预览。请在 Raccoon 桌面端的设置 → 实验室中启用受管内核接入，桌面端会校验并准备对应版本。"
             control={({ labelId, helpId }) => (
               <Switch
                 aria-labelledby={labelId}
@@ -76,13 +72,11 @@ export function LaboratorySection() {
               )}
             />
           )}
-          {browser !== 'camoufox' && (
-            <SettingRow
-              id="lab-kernel-update"
-              title="内核更新"
-              help="桌面端会静默检查最新版本并在后台下载；本机已是最新时不会重复下载。预览页不模拟内核状态。"
-            />
-          )}
+          <SettingRow
+            id="lab-kernel-update"
+            title="内核更新"
+            help="桌面端会检查官方最新版本并下载校验；本机已是最新时不会重复下载。预览页不模拟内核状态。"
+          />
         </SettingsGroup>
       </TabPanel>
     </div>

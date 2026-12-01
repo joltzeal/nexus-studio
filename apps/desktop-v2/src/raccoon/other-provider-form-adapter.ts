@@ -21,6 +21,7 @@ import { nativeApi, nativeError } from './api'
 import { cancelNativeProfileFormOpen } from './profile-form-adapter'
 import { cancelCloakProfileFormOpen } from './cloak-form-adapter'
 import { cancelBitProfileFormOpen } from './bit-form-adapter'
+import { cancelCamoufoxProfileFormOpen } from './camoufox-form-adapter'
 import { workspace } from './store'
 import { nativeTagApi } from './tag-api'
 import {
@@ -131,6 +132,7 @@ export async function openOtherProviderProfileForm(
   cancelNativeProfileFormOpen()
   cancelCloakProfileFormOpen()
   cancelBitProfileFormOpen()
+  cancelCamoufoxProfileFormOpen()
   if (provider === 'adspower' && opts.mode === 'edit') {
     toast.fail({
       title: t('raccoon.otherForm.cannotEditTitle'),

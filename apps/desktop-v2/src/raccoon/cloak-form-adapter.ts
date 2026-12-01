@@ -17,9 +17,11 @@ import {
 import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import { nativeError } from './api'
+import { loadNativeProfileDefaults } from './settings-api'
 import { cancelNativeProfileFormOpen } from './profile-form-adapter'
 import { cancelBitProfileFormOpen } from './bit-form-adapter'
 import { cancelOtherProfileFormOpen } from './other-provider-form-adapter'
+import { cancelCamoufoxProfileFormOpen } from './camoufox-form-adapter'
 import { workspace } from './store'
 import { nativeTagApi } from './tag-api'
 import { profileProxyBinding, profileProxyChoice } from './profile-proxy'
@@ -43,12 +45,17 @@ export function cancelCloakProfileFormOpen() {
   opening++
 }
 
-const blankCloak = (): CloakProfileFields => ({
+const blankCloak = (defaults?: {
+  timezone?: string
+  language?: string
+} | null): CloakProfileFields => ({
   platform: '其他',
   kernel: '__latest',
   geoip: true,
-  timezone: '',
-  locale: '',
+  timezone:
+    defaults?.timezone && defaults.timezone !== 'auto' ? defaults.timezone : '',
+  locale:
+    defaults?.language && defaults.language !== 'auto' ? defaults.language : '',
   viewport: 'default',
   seed: '',
   platformIdentity: '',
@@ -70,6 +77,12 @@ const blankCloak = (): CloakProfileFields => ({
   transparentProxyDns: '',
   portableCookies: false,
   nativeFingerprint: false,
+  humanize: false,
+  humanPreset: 'default',
+  licenseRoute: 'auto',
+  colorScheme: '',
+  extensionPaths: [],
+  extraLaunchArgs: '',
   startUrl: '',
 })
 
@@ -105,12 +118,28 @@ function cloakOf(profile: BrowserWindow): CloakProfileFields {
     transparentProxyDns: text(config.transparentProxyDns),
     portableCookies: config.portableCookies === true,
     nativeFingerprint: config.nativeFingerprint === true,
+    humanize: config.humanize === true,
+    humanPreset: config.humanPreset === 'careful' ? 'careful' : 'default',
+    licenseRoute:
+      config.licenseRoute === 'direct' || config.licenseRoute === 'proxy'
+        ? config.licenseRoute
+        : 'auto',
+    colorScheme:
+      config.colorScheme === 'light' ||
+      config.colorScheme === 'dark' ||
+      config.colorScheme === 'no-preference'
+        ? config.colorScheme
+        : '',
+    extensionPaths: Array.isArray(config.extensionPaths)
+      ? config.extensionPaths.filter((p): p is string => typeof p === 'string')
+      : [],
+    extraLaunchArgs: profile.settings.extraLaunchArgs ?? '',
     startUrl: profile.settings.startUrl,
   }
 }
 
 function fingerprintConfigOf(fields: CloakProfileFields) {
-  const out: Record<string, string | number | boolean> = {}
+  const out: Record<string, string | number | boolean | string[]> = {}
   const text = (key: string, value: string) => {
     const trimmed = value.trim()
     if (trimmed) out[key] = trimmed
@@ -118,7 +147,20 @@ function fingerprintConfigOf(fields: CloakProfileFields) {
   const number = (key: string, value: string) => {
     if (value.trim()) out[key] = Number(value)
   }
-  if (fields.nativeFingerprint) out.nativeFingerprint = true
+  if (fields.humanize) {
+    out.humanize = true
+    if (fields.humanPreset === 'careful') out.humanPreset = 'careful'
+  }
+  if (fields.licenseRoute !== 'auto') out.licenseRoute = fields.licenseRoute
+  if (fields.colorScheme) out.colorScheme = fields.colorScheme
+  const extensionPaths = fields.extensionPaths.map((p) => p.trim()).filter(Boolean)
+  if (extensionPaths.length > 0) out.extensionPaths = extensionPaths
+
+  if (fields.nativeFingerprint) {
+    out.nativeFingerprint = true
+    return Object.keys(out).length > 0 ? out : null
+  }
+
   text('platform', fields.platformIdentity)
   text('gpuVendor', fields.gpuVendor)
   number('hardwareConcurrency', fields.hardwareConcurrency)
@@ -159,6 +201,7 @@ export async function openCloakProfileForm(
   cancelNativeProfileFormOpen()
   cancelBitProfileFormOpen()
   cancelOtherProfileFormOpen()
+  cancelCamoufoxProfileFormOpen()
   const request = ++opening
   const connectionId = workspace.state.connectionId
   const connection = workspace.state.connections.find((row) => row.id === connectionId)
@@ -216,10 +259,13 @@ export async function openCloakProfileForm(
   useCloakForm.setState({ connectionId, operationId, loading: true, error: null })
   useProfileForm.setState({ cloakLoading: true })
   try {
-    await Promise.all([
+    const [, , , defaults] = await Promise.all([
       opts.mode === 'create' ? workspace.loadKernels('cloakbrowser') : undefined,
       useProxy.getState().reload(),
       useTags.getState().reload(),
+      opts.mode === 'create'
+        ? loadNativeProfileDefaults().catch(() => null)
+        : Promise.resolve(null),
     ])
     if (
       request !== opening ||
@@ -253,7 +299,7 @@ export async function openCloakProfileForm(
       newTags: [],
       newProxyLine: '',
       cookies: null,
-      cloak: currentProfile ? cloakOf(currentProfile) : blankCloak(),
+      cloak: currentProfile ? cloakOf(currentProfile) : blankCloak(defaults),
       bit: null,
     }
     useProfileForm.setState({
@@ -382,16 +428,17 @@ export async function saveCloakProfileForm(): Promise<boolean> {
     const settings = WindowSettingsSchema.parse({
       platform: draft.cloak.platform,
       note: draft.form.notes,
-      geoip: draft.cloak.geoip,
-      timezone: draft.cloak.timezone,
-      locale: draft.cloak.locale,
-      viewport: draft.cloak.viewport,
+      geoip: draft.cloak.nativeFingerprint ? false : draft.cloak.geoip,
+      timezone: draft.cloak.timezone.trim(),
+      locale: draft.cloak.locale.trim(),
+      viewport: draft.cloak.nativeFingerprint ? 'default' : draft.cloak.viewport,
       fingerprintSeed:
         state.mode === 'edit' ? (profile?.settings.fingerprintSeed ?? null) : seed,
       aliasEngine: null,
       operatingSystem: 'host',
       cpuCores: null,
-      startUrl: draft.cloak.startUrl,
+      startUrl: draft.cloak.startUrl.trim(),
+      extraLaunchArgs: draft.cloak.extraLaunchArgs.trim(),
       shardbrowser: null,
       cloakbrowser: fingerprintConfigOf(draft.cloak),
     })

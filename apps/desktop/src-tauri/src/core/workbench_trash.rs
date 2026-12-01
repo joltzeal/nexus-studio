@@ -187,6 +187,7 @@ fn managed_trash_directory(profiles_root: &Path, provider_id: &str, id: &str) ->
         "shardbrowser" => Some(profiles_root.join("shardbrowser").join(id)),
         "cloakbrowser" => Some(profiles_root.join(id)),
         "aliasmode" => Some(profiles_root.join("aliasmode").join(id)),
+        "camoufox" => Some(profiles_root.join("camoufox").join(id)),
         // External vendors (AdsPower, BitBrowser, …) own their profile storage.
         _ => None,
     }
@@ -410,6 +411,7 @@ mod tests {
             BrowserProviderId::BitBrowser,
             BrowserProviderId::CloakBrowser,
             BrowserProviderId::AliasMode,
+            BrowserProviderId::Camoufox,
         ] {
             assert_eq!(retention_deadline(provider.as_str(), 100), None);
         }

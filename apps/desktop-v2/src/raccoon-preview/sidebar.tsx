@@ -86,7 +86,12 @@ import {
 } from '../shared/icons'
 
 export type ProviderId =
-  'adspower' | 'bitbrowser' | 'shardbrowser' | 'cloakbrowser' | 'aliasmode'
+  | 'adspower'
+  | 'bitbrowser'
+  | 'shardbrowser'
+  | 'cloakbrowser'
+  | 'aliasmode'
+  | 'camoufox'
 export type Section = Exclude<AppSection, 'proxyshard' | 'team'>
 export type ViewId = 'running' | 'direct' | 'recent'
 export type Folder = { id: string; providerId: ProviderId; name: string }
@@ -113,6 +118,7 @@ export const providers: {
   { id: 'shardbrowser', name: 'ShardBrowser', kind: 'Managed kernel', initial: 'S' },
   { id: 'cloakbrowser', name: 'CloakBrowser', kind: 'Managed kernel', initial: 'C' },
   { id: 'aliasmode', name: 'AliasMode', kind: 'Managed kernel', initial: 'M' },
+  { id: 'camoufox', name: 'Camoufox', kind: 'Managed kernel', initial: 'F' },
 ]
 
 type Props = {
@@ -640,7 +646,7 @@ export function PreviewSidebar({
 
   const currentFolder =
     section === 'profiles' && !viewId && !customViewId ? folderId : null
-  const showShardLibraries = native ? shardLibraries : providerId !== 'cloakbrowser'
+  const showShardLibraries = native ? shardLibraries : providerId === 'shardbrowser'
 
   const folderCounts = useMemo(() => {
     const m = new Map<string, number>()

@@ -48,6 +48,374 @@ impl BitBrowserProvider {
         valid_id(&previous.binding.profile_id)?;
         validate_settings(updated)
     }
+
+    fn start_profile_with_mode(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+        proxy: &ResolvedProxy,
+        headless: bool,
+    ) -> BrowserResult<()> {
+        validate_binding(connection, record, self.id())?;
+        require_scope(connection)?;
+        validate_settings(record)?;
+        if proxy.mode != record.proxy_mode
+            || (matches!(proxy.mode, ProxyMode::Direct | ProxyMode::Provider)
+                && proxy.connection_url.is_some())
+        {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "已解析的代理与窗口选择的来源不匹配",
+            ));
+        }
+        let proxy_fields = match proxy.mode {
+            ProxyMode::Provider => None,
+            _ => Some(proxy_payload(proxy.mode, proxy.connection_url.as_deref())?),
+        };
+        let api = LocalApi::connect(connection, self.id()).map_err(preflight_error)?;
+        let _profile = api
+            .lock_profile(&record.binding.profile_id)
+            .map_err(preflight_error)?;
+        let (remote, raw) =
+            read_profile(&api, &record.binding.profile_id).map_err(preflight_error)?;
+        verify_identity(record, &remote)?;
+        if alive_pids(&api)
+            .map_err(preflight_error)?
+            .contains_key(&remote.id)
+        {
+            return Ok(());
+        }
+        let random_fingerprint = record
+            .settings
+            .bitbrowser
+            .as_ref()
+            .and_then(|value| value.random_fingerprint)
+            .unwrap_or(false);
+        let config_updated = proxy_fields.is_some()
+            || raw["randomFingerprint"].as_bool() != Some(random_fingerprint);
+        if config_updated {
+            let mut body = partial_payload(&remote.id);
+            body["randomFingerprint"] = json!(random_fingerprint);
+            if let Some(proxy_fields) = proxy_fields {
+                extend(&mut body, proxy_fields)?;
+                body["browserFingerPrint"] = fingerprint_payload(record, false)?;
+            }
+            api.post("/browser/update/partial", &body, RequestKind::Write)?;
+        }
+        let open_body = if headless {
+            json!({
+                "id": remote.id,
+                "args": ["--headless"],
+                "ignoreDefaultUrls": true
+            })
+        } else {
+            json!({"id": remote.id})
+        };
+        api.post("/browser/open", &open_body, RequestKind::Start)
+            .map_err(|error| {
+                // A rejected open cannot undo the partial update that already succeeded.
+                if config_updated {
+                    uncertain("比特浏览器环境配置已提交，但启动结果未确认，请核对后再操作")
+                } else {
+                    error
+                }
+            })?;
+        Ok(())
+    }
+
+    pub fn export_cookies(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+    ) -> BrowserResult<Vec<crate::core::shardbrowser_profiles::Cookie>> {
+        validate_binding(connection, record, self.id())?;
+        let api = LocalApi::connect(connection, self.id())?;
+        let _profile = api.lock_profile(&record.binding.profile_id)?;
+        let (remote, raw) = read_profile(&api, &record.binding.profile_id)?;
+        verify_identity(record, &remote)?;
+        let running = alive_pids(&api)?.contains_key(&remote.id);
+        let live_source = if running {
+            api.post(
+                "/browser/cookies/get",
+                &json!({"browserId": remote.id}),
+                RequestKind::Read,
+            )
+            .ok()
+        } else {
+            None
+        };
+        let mut parsed = live_source
+            .as_ref()
+            .map(parse_bit_cookies_value)
+            .transpose()?
+            .unwrap_or_default();
+        if parsed.is_empty()
+            && let Some(saved) = raw.get("cookie")
+        {
+            parsed = parse_bit_cookies_value(saved)?;
+        }
+        crate::core::shardbrowser_profiles::validate(&parsed)?;
+        Ok(parsed)
+    }
+
+    pub fn import_cookies(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+        cookies: &[crate::core::shardbrowser_profiles::Cookie],
+    ) -> BrowserResult<usize> {
+        crate::core::shardbrowser_profiles::validate(cookies)?;
+        validate_binding(connection, record, self.id())?;
+        require_scope(connection)?;
+        let api = LocalApi::connect(connection, self.id()).map_err(preflight_error)?;
+        let _profile = api
+            .lock_profile(&record.binding.profile_id)
+            .map_err(preflight_error)?;
+        let (remote, raw) =
+            read_profile(&api, &record.binding.profile_id).map_err(preflight_error)?;
+        verify_identity(record, &remote)?;
+        let items: Vec<Value> = cookies
+            .iter()
+            .map(|cookie| {
+                let mut item = json!({
+                    "domain": cookie.domain,
+                    "name": cookie.name,
+                    "value": cookie.value,
+                    "path": cookie.path,
+                    "secure": cookie.secure,
+                    "httpOnly": cookie.http_only,
+                });
+                if let Some(expires) = cookie.expires.filter(|v| *v >= 0.0) {
+                    item["expirationDate"] = json!(expires);
+                }
+                if let Some(same_site) = cookie.same_site.as_deref() {
+                    item["sameSite"] = json!(same_site);
+                }
+                item
+            })
+            .collect();
+        if alive_pids(&api)
+            .map_err(preflight_error)?
+            .contains_key(&remote.id)
+        {
+            api.post(
+                "/browser/cookies/set",
+                &json!({"browserId": remote.id, "cookies": items}),
+                RequestKind::Write,
+            )?;
+        } else {
+            let cookie_json = serde_json::to_string(&items)
+                .map_err(|_| BrowserError::new("invalid_config", "Cookie 数据序列化失败"))?;
+            let random_fp = raw["randomFingerprint"].as_bool().unwrap_or(false);
+            api.post(
+                "/browser/update/partial",
+                &json!({
+                    "ids": [remote.id],
+                    "randomFingerprint": random_fp,
+                    "cookie": cookie_json
+                }),
+                RequestKind::Write,
+            )?;
+        }
+        Ok(cookies.len())
+    }
+
+    pub fn clear_cookies(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+    ) -> BrowserResult<()> {
+        validate_binding(connection, record, self.id())?;
+        require_scope(connection)?;
+        let api = LocalApi::connect(connection, self.id()).map_err(preflight_error)?;
+        let _profile = api
+            .lock_profile(&record.binding.profile_id)
+            .map_err(preflight_error)?;
+        let (remote, _) =
+            read_profile(&api, &record.binding.profile_id).map_err(preflight_error)?;
+        verify_identity(record, &remote)?;
+        require_stopped(&api, &remote.id).map_err(preflight_error)?;
+        api.post(
+            "/browser/cookies/clear",
+            &json!({"browserId": remote.id, "saveSynced": true}),
+            RequestKind::Write,
+        )?;
+        Ok(())
+    }
+
+    pub fn arrange_windows(
+        &self,
+        connection: &BrowserConnection,
+        records: &[WindowRecord],
+        mode: &str,
+    ) -> BrowserResult<usize> {
+        require_scope(connection)?;
+        if !matches!(mode, "box" | "diagonal") {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "窗口排列方式仅支持宫格（box）或对角线（diagonal）",
+            ));
+        }
+        for record in records {
+            validate_binding(connection, record, self.id())?;
+        }
+        let api = LocalApi::connect(connection, self.id()).map_err(preflight_error)?;
+        let pids = alive_pids(&api).map_err(preflight_error)?;
+        if pids.is_empty() {
+            return Err(BrowserError::new(
+                "unavailable",
+                "当前没有运行中的比特浏览器窗口可排列",
+            ));
+        }
+        let raw_list = paginated(&api, "/browser/list", "id").map_err(preflight_error)?;
+        let mut seq_by_id: HashMap<String, i64> = HashMap::new();
+        let mut remotes = Vec::with_capacity(raw_list.len());
+        for raw in raw_list {
+            if let (Some(id), Some(seq)) = (raw["id"].as_str(), raw["seq"].as_i64()) {
+                seq_by_id.insert(id.to_owned(), seq);
+            }
+            remotes.push(remote_profile(raw).map_err(preflight_error)?);
+        }
+        let target_ids: Vec<String> = if records.is_empty() {
+            remotes
+                .iter()
+                .filter(|r| pids.contains_key(&r.id))
+                .map(|r| r.id.clone())
+                .collect()
+        } else {
+            verify_observed_identities(records, &remotes).map_err(preflight_error)?;
+            records
+                .iter()
+                .filter(|r| pids.contains_key(&r.binding.profile_id))
+                .map(|r| r.binding.profile_id.clone())
+                .collect()
+        };
+        if target_ids.is_empty() {
+            return Err(BrowserError::new(
+                "unavailable",
+                "所选 Profile 当前未运行，无法排列窗口",
+            ));
+        }
+        let count = target_ids.len();
+        let seqlist: Vec<i64> = target_ids
+            .iter()
+            .filter_map(|id| seq_by_id.get(id).copied())
+            .collect();
+        let mut body = if mode == "diagonal" {
+            json!({
+                "type": "diagonal",
+                "startX": 40,
+                "startY": 40,
+                "width": 920,
+                "height": 680,
+                "col": 1,
+                "spaceX": 36,
+                "spaceY": 36
+            })
+        } else {
+            let col = if count <= 2 {
+                2
+            } else if count <= 6 {
+                3
+            } else {
+                4
+            };
+            json!({
+                "type": "box",
+                "startX": 24,
+                "startY": 36,
+                "width": 560,
+                "height": 460,
+                "col": col,
+                "spaceX": 16,
+                "spaceY": 16
+            })
+        };
+        if !records.is_empty() || seqlist.len() == count {
+            if seqlist.is_empty() {
+                body["ids"] = json!(target_ids);
+            } else {
+                body["seqlist"] = json!(seqlist);
+            }
+        }
+        api.post("/windowbounds", &body, RequestKind::Write)?;
+        Ok(count)
+    }
+
+    pub fn reset_closing_state(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+    ) -> BrowserResult<()> {
+        validate_binding(connection, record, self.id())?;
+        require_scope(connection)?;
+        let api = LocalApi::connect(connection, self.id()).map_err(preflight_error)?;
+        let _profile = api
+            .lock_profile(&record.binding.profile_id)
+            .map_err(preflight_error)?;
+        let (remote, _) =
+            read_profile(&api, &record.binding.profile_id).map_err(preflight_error)?;
+        verify_identity(record, &remote)?;
+        require_stopped(&api, &remote.id).map_err(preflight_error)?;
+        api.post(
+            "/browser/closing/reset",
+            &json!({"id": remote.id}),
+            RequestKind::Write,
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_cache(
+        &self,
+        connection: &BrowserConnection,
+        records: &[WindowRecord],
+    ) -> BrowserResult<usize> {
+        if records.is_empty() {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "请至少选择一个需要清理缓存的 Profile",
+            ));
+        }
+        require_scope(connection)?;
+        for record in records {
+            validate_binding(connection, record, self.id())?;
+        }
+        let api = LocalApi::connect(connection, self.id()).map_err(preflight_error)?;
+        let mut permits = Vec::with_capacity(records.len());
+        for record in records {
+            permits.push(
+                api.lock_profile(&record.binding.profile_id)
+                    .map_err(preflight_error)?,
+            );
+        }
+        let remotes = paginated(&api, "/browser/list", "id")
+            .map_err(preflight_error)?
+            .into_iter()
+            .map(remote_profile)
+            .collect::<BrowserResult<Vec<_>>>()
+            .map_err(preflight_error)?;
+        let accessible = verify_observed_identities(records, &remotes).map_err(preflight_error)?;
+        let pids = alive_pids(&api).map_err(preflight_error)?;
+        let mut ids = Vec::with_capacity(records.len());
+        for record in records {
+            let remote_id = &record.binding.profile_id;
+            if !accessible.contains(remote_id) {
+                return Err(BrowserError::new(
+                    "profile_missing",
+                    "比特浏览器环境不可访问，请核对账户和权限",
+                ));
+            }
+            if pids.contains_key(remote_id) {
+                return Err(BrowserError::new(
+                    "profile_busy",
+                    "请先关闭运行中的比特浏览器窗口，再清理缓存",
+                ));
+            }
+            ids.push(remote_id.clone());
+        }
+        api.post("/cache/clear", &json!({"ids": ids}), RequestKind::Write)?;
+        Ok(ids.len())
+    }
 }
 
 impl BrowserProvider for BitBrowserProvider {
@@ -122,6 +490,126 @@ impl BrowserProvider for BitBrowserProvider {
             .collect()
     }
 
+    fn supports_remote_groups(&self) -> bool {
+        true
+    }
+
+    fn create_group(
+        &self,
+        connection: &BrowserConnection,
+        name: &str,
+    ) -> BrowserResult<ProviderGroup> {
+        require_scope(connection)?;
+        let trimmed = validate_group_name(name)?;
+        let api = LocalApi::connect(connection, self.id()).map_err(preflight_error)?;
+        let _guard = api
+            .lock_profile(&format!("group:create:{trimmed}"))
+            .map_err(preflight_error)?;
+        let existing = paginated(&api, "/group/list", "id").map_err(preflight_error)?;
+        if let Some(found) = existing
+            .iter()
+            .find(|group| group["groupName"].as_str() == Some(trimmed.as_str()))
+            && let Some(id) = found["id"].as_str().filter(|id| valid_id(id).is_ok())
+        {
+            return Ok(ProviderGroup {
+                id: id.to_owned(),
+                name: trimmed,
+            });
+        }
+        let data = api.post(
+            "/group/add",
+            &json!({"groupName": trimmed, "sortNum": 0}),
+            RequestKind::Write,
+        )?;
+        let id = if let Some(id) = data["id"].as_str().filter(|id| valid_id(id).is_ok()) {
+            id.to_owned()
+        } else {
+            paginated(&api, "/group/list", "id")?
+                .into_iter()
+                .find(|group| group["groupName"].as_str() == Some(trimmed.as_str()))
+                .and_then(|group| group["id"].as_str().map(str::to_owned))
+                .filter(|id| valid_id(id).is_ok())
+                .ok_or_else(invalid_response)?
+        };
+        Ok(ProviderGroup { id, name: trimmed })
+    }
+
+    fn update_group(
+        &self,
+        connection: &BrowserConnection,
+        group_id: &str,
+        name: &str,
+    ) -> BrowserResult<()> {
+        require_scope(connection)?;
+        valid_id(group_id)?;
+        let trimmed = validate_group_name(name)?;
+        let api = LocalApi::connect(connection, self.id()).map_err(preflight_error)?;
+        let _guard = api
+            .lock_profile(&format!("group:{group_id}"))
+            .map_err(preflight_error)?;
+        api.post(
+            "/group/edit",
+            &json!({"id": group_id, "groupName": trimmed, "sortNum": 0}),
+            RequestKind::Write,
+        )?;
+        Ok(())
+    }
+
+    fn delete_group(&self, connection: &BrowserConnection, group_id: &str) -> BrowserResult<()> {
+        require_scope(connection)?;
+        valid_id(group_id)?;
+        let api = LocalApi::connect(connection, self.id()).map_err(preflight_error)?;
+        let _guard = api
+            .lock_profile(&format!("group:{group_id}"))
+            .map_err(preflight_error)?;
+        let profiles = paginated(&api, "/browser/list", "id").map_err(preflight_error)?;
+        let in_group: Vec<String> = profiles
+            .iter()
+            .filter(|row| row["groupId"].as_str() == Some(group_id))
+            .filter_map(|row| row["id"].as_str().map(str::to_owned))
+            .collect();
+        if !in_group.is_empty() {
+            let fallback = fallback_group_excluding(&api, connection, group_id)?;
+            api.post(
+                "/browser/group/update",
+                &json!({"groupId": fallback, "browserIds": in_group}),
+                RequestKind::Write,
+            )?;
+        }
+        match api.post(
+            "/group/delete",
+            &json!({"id": group_id}),
+            RequestKind::Write,
+        ) {
+            Ok(_) => Ok(()),
+            Err(error) if error.code == "profile_missing" => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn assign_profiles_group(
+        &self,
+        connection: &BrowserConnection,
+        profile_ids: &[String],
+        group_id: &str,
+    ) -> BrowserResult<()> {
+        require_scope(connection)?;
+        valid_id(group_id)?;
+        if profile_ids.is_empty() {
+            return Ok(());
+        }
+        for id in profile_ids {
+            valid_id(id)?;
+        }
+        let api = LocalApi::connect(connection, self.id()).map_err(preflight_error)?;
+        api.post(
+            "/browser/group/update",
+            &json!({"groupId": group_id, "browserIds": profile_ids}),
+            RequestKind::Write,
+        )?;
+        Ok(())
+    }
+
     fn create_profile(
         &self,
         connection: &BrowserConnection,
@@ -133,7 +621,17 @@ impl BrowserProvider for BitBrowserProvider {
         let _operation = api
             .lock_profile(&format!("create:{}", operation_marker(operation_id)?))
             .map_err(preflight_error)?;
-        let group_id = resolve_group(&api, connection)?;
+        let group_id = match record.provider_config["targetGroupId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(target) => {
+                valid_id(target)?;
+                target.to_owned()
+            }
+            None => resolve_group(&api, connection)?,
+        };
         let body = create_payload(record, operation_id, &group_id)?;
         let data = api.post("/browser/add", &body, RequestKind::Write)?;
         let id = data["id"]
@@ -215,66 +713,16 @@ impl BrowserProvider for BitBrowserProvider {
         record: &WindowRecord,
         proxy: &ResolvedProxy,
     ) -> BrowserResult<()> {
-        validate_binding(connection, record, self.id())?;
-        require_scope(connection)?;
-        validate_settings(record)?;
-        if proxy.mode != record.proxy_mode
-            || (matches!(proxy.mode, ProxyMode::Direct | ProxyMode::Provider)
-                && proxy.connection_url.is_some())
-        {
-            return Err(BrowserError::new(
-                "invalid_config",
-                "已解析的代理与窗口选择的来源不匹配",
-            ));
-        }
-        let proxy_fields = match proxy.mode {
-            ProxyMode::Provider => None,
-            _ => Some(proxy_payload(proxy.mode, proxy.connection_url.as_deref())?),
-        };
-        let api = LocalApi::connect(connection, self.id()).map_err(preflight_error)?;
-        let _profile = api
-            .lock_profile(&record.binding.profile_id)
-            .map_err(preflight_error)?;
-        let (remote, raw) =
-            read_profile(&api, &record.binding.profile_id).map_err(preflight_error)?;
-        verify_identity(record, &remote)?;
-        if alive_pids(&api)
-            .map_err(preflight_error)?
-            .contains_key(&remote.id)
-        {
-            return Ok(());
-        }
-        let random_fingerprint = record
-            .settings
-            .bitbrowser
-            .as_ref()
-            .and_then(|value| value.random_fingerprint)
-            .unwrap_or(false);
-        let config_updated = proxy_fields.is_some()
-            || raw["randomFingerprint"].as_bool() != Some(random_fingerprint);
-        if config_updated {
-            let mut body = partial_payload(&remote.id);
-            body["randomFingerprint"] = json!(random_fingerprint);
-            if let Some(proxy_fields) = proxy_fields {
-                extend(&mut body, proxy_fields)?;
-                body["browserFingerPrint"] = fingerprint_payload(record, false)?;
-            }
-            api.post("/browser/update/partial", &body, RequestKind::Write)?;
-        }
-        api.post(
-            "/browser/open",
-            &json!({"id": remote.id}),
-            RequestKind::Start,
-        )
-        .map_err(|error| {
-            // A rejected open cannot undo the partial update that already succeeded.
-            if config_updated {
-                uncertain("比特浏览器环境配置已提交，但启动结果未确认，请核对后再操作")
-            } else {
-                error
-            }
-        })?;
-        Ok(())
+        self.start_profile_with_mode(connection, record, proxy, false)
+    }
+
+    fn start_profile_headless(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+        proxy: &ResolvedProxy,
+    ) -> BrowserResult<()> {
+        self.start_profile_with_mode(connection, record, proxy, true)
     }
 
     fn stop_profile(
@@ -499,6 +947,162 @@ fn create_payload(
         proxy_payload(record.proxy_mode, record.proxy.as_deref())?,
     )?;
     Ok(body)
+}
+
+fn validate_group_name(name: &str) -> BrowserResult<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 40 || trimmed.chars().any(char::is_control) {
+        return Err(BrowserError::new(
+            "invalid_config",
+            "文件夹名称需要 1 至 40 字且不能包含控制字符",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn fallback_group_excluding(
+    api: &LocalApi,
+    connection: &BrowserConnection,
+    excluded_id: &str,
+) -> BrowserResult<String> {
+    if let Some(default_id) = connection
+        .default_group_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && *id != excluded_id)
+    {
+        valid_id(default_id)?;
+        return Ok(default_id.to_owned());
+    }
+    let groups = paginated(api, "/group/list", "id").map_err(preflight_error)?;
+    if let Some(found) = groups
+        .iter()
+        .filter(|group| group["id"].as_str() != Some(excluded_id))
+        .find(|group| {
+            matches!(
+                group["groupName"].as_str(),
+                Some("Raccoon" | "默认分组" | "未分组")
+            )
+        })
+        .or_else(|| {
+            groups
+                .iter()
+                .find(|group| group["id"].as_str() != Some(excluded_id))
+        })
+        && let Some(id) = found["id"].as_str().filter(|id| valid_id(id).is_ok())
+    {
+        return Ok(id.to_owned());
+    }
+    let data = api.post(
+        "/group/add",
+        &json!({"groupName": "Raccoon", "sortNum": 0}),
+        RequestKind::Write,
+    )?;
+    data["id"]
+        .as_str()
+        .filter(|id| valid_id(id).is_ok())
+        .map(str::to_owned)
+        .ok_or_else(invalid_response)
+}
+
+fn parse_bit_cookies_value(
+    raw: &Value,
+) -> BrowserResult<Vec<crate::core::shardbrowser_profiles::Cookie>> {
+    let items: Vec<Value> = match raw {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(items) => items.clone(),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(Vec::new());
+            }
+            let parsed: Value = serde_json::from_str(trimmed)
+                .map_err(|_| BrowserError::new("invalid_config", "远端 Cookie JSON 格式无效"))?;
+            match parsed {
+                Value::Array(items) => items,
+                Value::Object(mut obj) => match obj.remove("cookies") {
+                    Some(Value::Array(items)) => items,
+                    _ => return Ok(Vec::new()),
+                },
+                _ => return Ok(Vec::new()),
+            }
+        }
+        Value::Object(obj) => {
+            if let Some(inner) = obj.get("cookies").or_else(|| obj.get("list")) {
+                return parse_bit_cookies_value(inner);
+            }
+            return Ok(Vec::new());
+        }
+        _ => return Ok(Vec::new()),
+    };
+
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(domain) = obj
+            .get("domain")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        else {
+            continue;
+        };
+        let Some(name) = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|n| !n.is_empty())
+        else {
+            continue;
+        };
+        let value = obj
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let path = obj
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|p| p.starts_with('/'))
+            .unwrap_or("/")
+            .to_owned();
+        let expires = obj
+            .get("expirationDate")
+            .or_else(|| obj.get("expires"))
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && (-1.0..=253_402_300_799.0).contains(v));
+        let secure = obj.get("secure").and_then(Value::as_bool).unwrap_or(false);
+        let http_only = obj
+            .get("httpOnly")
+            .or_else(|| obj.get("http_only"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let same_site = obj
+            .get("sameSite")
+            .or_else(|| obj.get("same_site"))
+            .and_then(Value::as_str)
+            .and_then(|s| match s.to_ascii_lowercase().as_str() {
+                "strict" => Some("Strict".to_owned()),
+                "lax" => Some("Lax".to_owned()),
+                "none" | "no_restriction" => Some("None".to_owned()),
+                "unspecified" => Some("unspecified".to_owned()),
+                _ => None,
+            });
+        let candidate = crate::core::shardbrowser_profiles::Cookie {
+            domain: domain.to_owned(),
+            name: name.to_owned(),
+            value,
+            path,
+            expires,
+            secure,
+            http_only,
+            same_site,
+        };
+        if crate::core::shardbrowser_profiles::validate(std::slice::from_ref(&candidate)).is_ok() {
+            out.push(candidate);
+        }
+    }
+    Ok(out)
 }
 
 /// Resolve a target group once per create. The connection's saved group wins;
@@ -2097,5 +2701,192 @@ mod tests {
                 .is_err()
         );
         assert!(server.requests().is_empty());
+    }
+
+    #[test]
+    fn remote_group_crud_and_profile_group_assignment_use_documented_endpoints() {
+        let mut in_group = remote("remote-1", "");
+        in_group["groupId"] = json!("group-del");
+        let server = MockServer::new(vec![
+            // create_group: /group/list (not found) -> /group/add
+            response(json!({"list": [{"id": "group-default", "groupName": "默认分组"}]})),
+            response(json!({"id": "group-new"})),
+            // update_group: /group/edit
+            response(json!({})),
+            // assign_profiles_group: /browser/group/update
+            response(json!({})),
+            // delete_group: /browser/list -> /group/list (fallback) -> /browser/group/update -> /group/delete
+            response(json!({"list": [in_group]})),
+            response(json!({"list": [
+                {"id": "group-del", "groupName": "ToDelete"},
+                {"id": "group-default", "groupName": "默认分组"}
+            ]})),
+            response(json!({})),
+            response(json!({})),
+        ]);
+        let mut connection = server.connection(BrowserProviderId::BitBrowser);
+        connection.default_group_id = None;
+        let provider = BitBrowserProvider::new();
+
+        let created = provider.create_group(&connection, "Shop US").unwrap();
+        assert_eq!(created.id, "group-new");
+        assert_eq!(created.name, "Shop US");
+
+        provider
+            .update_group(&connection, "group-new", "Shop UK")
+            .unwrap();
+        provider
+            .assign_profiles_group(
+                &connection,
+                &["remote-1".to_string(), "remote-2".to_string()],
+                "group-new",
+            )
+            .unwrap();
+        provider.delete_group(&connection, "group-del").unwrap();
+
+        let requests = server.requests();
+        assert_eq!(requests[1].target, "/group/add");
+        assert_eq!(
+            requests[1].body,
+            json!({"groupName": "Shop US", "sortNum": 0})
+        );
+        assert_eq!(requests[2].target, "/group/edit");
+        assert_eq!(
+            requests[2].body,
+            json!({"id": "group-new", "groupName": "Shop UK", "sortNum": 0})
+        );
+        assert_eq!(requests[3].target, "/browser/group/update");
+        assert_eq!(
+            requests[3].body,
+            json!({"groupId": "group-new", "browserIds": ["remote-1", "remote-2"]})
+        );
+        assert_eq!(requests[6].target, "/browser/group/update");
+        assert_eq!(
+            requests[6].body,
+            json!({"groupId": "group-default", "browserIds": ["remote-1"]})
+        );
+        assert_eq!(requests[7].target, "/group/delete");
+        assert_eq!(requests[7].body, json!({"id": "group-del"}));
+    }
+
+    #[test]
+    fn create_profile_honors_target_group_id_and_headless_start_passes_flags() {
+        let server = MockServer::new(vec![
+            response(json!({"id": "remote-folder-1"})),
+            response(remote("remote-folder-1", "[nexus:operation:op-folder-1]")),
+            // start_profile_checked(headless = true): /browser/detail -> /browser/pids/all -> /browser/open
+            response(remote("remote-folder-1", "")),
+            response(json!({})),
+            response(json!({"http": "127.0.0.1:61234"})),
+        ]);
+        let connection = server.connection(BrowserProviderId::BitBrowser);
+        let provider = BitBrowserProvider::new();
+        let mut draft = record(&connection, "");
+        draft.provider_config = json!({"targetGroupId": "group-folder-9"});
+        let created = provider
+            .create_profile(&connection, &draft, "op-folder-1")
+            .unwrap();
+        assert_eq!(created.profile_id, "remote-folder-1");
+
+        let mut saved = record(&connection, "remote-folder-1");
+        saved.provider_config = created.provider_config;
+        let proxy = ResolvedProxy {
+            mode: ProxyMode::Direct,
+            connection_url: None,
+        };
+        provider
+            .start_profile_checked(&connection, &saved, &proxy, None, true, &|| false)
+            .unwrap();
+
+        let requests = server.requests();
+        assert_eq!(requests[0].target, "/browser/add");
+        assert_eq!(requests[0].body["groupId"], "group-folder-9");
+        assert_eq!(requests[4].target, "/browser/open");
+        assert_eq!(
+            requests[4].body,
+            json!({
+                "id": "remote-folder-1",
+                "args": ["--headless"],
+                "ignoreDefaultUrls": true
+            })
+        );
+    }
+
+    #[test]
+    fn cookies_arrange_reset_closing_and_clear_cache_use_official_contracts() {
+        let mut with_cookie = remote("remote-1", "");
+        with_cookie["cookie"] =
+            json!(r#"[{"domain":".example.com","name":"sid","value":"v1","path":"/"}]"#);
+        with_cookie["seq"] = json!(12);
+        let server = MockServer::new(vec![
+            // export_cookies (stopped): /browser/detail -> /browser/pids/all
+            response(with_cookie.clone()),
+            response(json!({})),
+            // import_cookies (stopped): /browser/detail -> /browser/pids/all -> /browser/update/partial
+            response(with_cookie.clone()),
+            response(json!({})),
+            response(json!({})),
+            // clear_cookies (stopped): /browser/detail -> /browser/pids/all -> /browser/cookies/clear
+            response(with_cookie.clone()),
+            response(json!({})),
+            response(json!({})),
+            // arrange_windows: /browser/pids/all -> /browser/list -> /windowbounds
+            response(json!({"remote-1": 4321})),
+            response(json!({"list": [with_cookie.clone()]})),
+            response(json!({})),
+            // reset_closing_state: /browser/detail -> /browser/pids/all -> /browser/closing/reset
+            response(with_cookie.clone()),
+            response(json!({})),
+            response(json!({})),
+            // clear_cache: /browser/list -> /browser/pids/all -> /cache/clear
+            response(json!({"list": [with_cookie]})),
+            response(json!({})),
+            response(json!({})),
+        ]);
+        let connection = server.connection(BrowserProviderId::BitBrowser);
+        let mut window = record(&connection, "remote-1");
+        window.provider_config = remote_profile(remote("remote-1", ""))
+            .unwrap()
+            .provider_config;
+        let provider = BitBrowserProvider::new();
+
+        let exported = provider.export_cookies(&connection, &window).unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].name, "sid");
+
+        let imported = provider
+            .import_cookies(&connection, &window, &exported)
+            .unwrap();
+        assert_eq!(imported, 1);
+
+        provider.clear_cookies(&connection, &window).unwrap();
+
+        let arranged = provider
+            .arrange_windows(&connection, std::slice::from_ref(&window), "diagonal")
+            .unwrap();
+        assert_eq!(arranged, 1);
+
+        provider.reset_closing_state(&connection, &window).unwrap();
+
+        let cleared_cache = provider
+            .clear_cache(&connection, std::slice::from_ref(&window))
+            .unwrap();
+        assert_eq!(cleared_cache, 1);
+
+        let requests = server.requests();
+        assert_eq!(requests[4].target, "/browser/update/partial");
+        assert!(requests[4].body["cookie"].as_str().unwrap().contains("sid"));
+        assert_eq!(requests[7].target, "/browser/cookies/clear");
+        assert_eq!(
+            requests[7].body,
+            json!({"browserId": "remote-1", "saveSynced": true})
+        );
+        assert_eq!(requests[10].target, "/windowbounds");
+        assert_eq!(requests[10].body["type"], "diagonal");
+        assert_eq!(requests[10].body["seqlist"], json!([12]));
+        assert_eq!(requests[13].target, "/browser/closing/reset");
+        assert_eq!(requests[13].body, json!({"id": "remote-1"}));
+        assert_eq!(requests[16].target, "/cache/clear");
+        assert_eq!(requests[16].body, json!({"ids": ["remote-1"]}));
     }
 }

@@ -1810,7 +1810,7 @@ async fn start_profile(
         optional_body::<StartProfileRequest>(&body, "Invalid start options")?.unwrap_or_default();
     if request.cdp == Some(false) {
         return Err(BrowserError::unsupported(
-            "Raccoon currently launches ShardBrowser Profiles with CDP enabled",
+            "Raccoon currently launches managed Profiles with loopback CDP enabled",
         )
         .into());
     }
@@ -1827,7 +1827,10 @@ async fn start_profile(
             headless,
             confirm_direct,
         )?;
-        let cdp = if profile.provider_id == BrowserProviderId::ShardBrowser {
+        let cdp = if matches!(
+            profile.provider_id,
+            BrowserProviderId::ShardBrowser | BrowserProviderId::CloakBrowser
+        ) {
             windows
                 .cdp_info(&connection_id, &profile_id)
                 .ok()

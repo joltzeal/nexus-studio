@@ -12,7 +12,10 @@ const MAX_ALLOW_RULE_BYTES: usize = 512;
 
 const MANAGED: &[&str] = &[
     "--user-data-dir",
+    "--fingerprint",
     "--fingerprint-profile",
+    "--license-route",
+    "--raccoon-session-id",
     "--proxy-server",
     "--proxy-bypass-list",
     "--no-proxy-server",

@@ -121,6 +121,50 @@ The license panel and session-limit error also offer a live seat lookup. Real
 kernel, license recovery and macOS/Windows window-close behavior still need
 native validation.
 
+## Native Camoufox integration
+
+Camoufox is an explicitly enabled laboratory Provider (`builtin-camoufox`) backed
+directly by Rust (`camoufox_kernels.rs`, `camoufox_identity.rs`, `camoufox.rs`)
+without external Python/FastAPI runtimes or third-party vendor keys. Switching to
+`builtin-camoufox` mounts `<ProfilesPage />` on the main screen (and `camoufox` is
+also registered in the standalone web preview workspace switcher).
+`src/raccoon/CamoufoxLab.tsx` manages
+the Workspace enable toggle via `SaveBar`, participates in `KernelAutoUpdater`
+with SemVer prerelease comparison (for example `135.0.1-beta.24`, `146.0-beta.25`),
+and supports manual release checks, foreground downloads, cancellation, and
+deletion of unbound local engines under `v2/camoufox-kernels/`.
+
+## Laboratory access gate
+
+`Settings → Laboratory` stays hidden until the user clicks the sidebar version
+number six times (`useLabUnlock`, without programmatic auto-unlock backdoors).
+Once revealed, `src/raccoon/LaboratoryGate.tsx`, `laboratory-card.ts`, and
+`laboratory-license.ts` wire `laboratory_license_status` and
+`laboratory_license_activate` to the standalone Rust `core/laboratory_gate.rs`
+module and dedicated `apps/lab-license-worker` Cloudflare service (`RLAB-...`
+verification codes, completely independent of the plugin store and `RAC-...`
+plugin cards). Until a valid lease
+is active, Rust and the v2 shell block enabling managed laboratory providers
+(`CloakBrowser`, `AliasMode`, `ShardBrowser`, `Camoufox`), background or manual
+engine checks/downloads, fingerprint library sync, and Profile create/edit/start,
+while preserving existing data and allowing stop, delete, and turning off an
+already-enabled connection. `CloakBrowser` still requires its own upstream
+activation key in addition to the laboratory pass.
+
+Camoufox mounts `CamoufoxBasicsTab`, `ProxyTab`, and `CamoufoxFingerprintTab`
+inside the shared `ProfileFormDialog`. Creating a Profile on an empty computer
+prepares the latest verified official release on demand through
+`camoufox_kernel_ensure`. OS identity, CPU cores, GPU renderer/vendor, engine
+version, and fingerprint seed freeze on creation (`frozen-identity.json`,
+validated against the engine's `properties.json`), while WebRTC mode, canvas
+anti-fingerprinting, font spacing seed, DNT/GPC, proxy, GeoIP, timezone, locale,
+start URL, and bundled uBlock remain editable. Clone, bulk creation, Folder,
+tags, pin/color, Trash sizing, and data-root migration rebase work across the
+Workspace. Because Camoufox is Firefox-based and does not expose Chromium CDP,
+automation sessions return `unsupported` and ShardBrowser-only actions stay
+disabled. Rust compilation and live macOS/Windows browser verification remain
+pending.
+
 ## Internal automation
 
 The native Automation section now mounts the imported upstream project list,
@@ -133,9 +177,10 @@ The Rust module at `apps/desktop/src-tauri/src/core/automation` ports the pinned
 upstream runner, CDP, Wasmtime, HTTP and database step implementations through a
 Raccoon host boundary. Provider sessions use actual protocol capability discovery.
 ShardBrowser keeps its native domains. Other Chromium providers use standard CDP
-adapters with explicit capability differences. Firefox and Camoufox execution
-remain capability gaps. The optional loopback HTTP server and exported stdio MCP
-package route to the same internal service.
+adapters with explicit capability differences. Firefox and Camoufox do not expose
+Chromium CDP and return explicit unsupported errors for automation. The optional
+loopback HTTP server and exported stdio MCP package route to the same internal
+service.
 
 These are source integration facts. Rust compilation, actual Provider execution,
 macOS/Windows native behavior and restart recovery require separate verification.
@@ -206,9 +251,15 @@ ProxyShard rows; Fingerprints, Bookmarks and Extensions appear only in a
 ShardBrowser Workspace. Settings lists General, Appearance and Other, and each
 opens its tab. Profile import is available in ShardBrowser Workspaces when
 creation is unblocked, while Workspaces with `capabilities.attach` (BitBrowser
-and AdsPower) expose attaching existing vendor profiles in both the page menu,
-command palette, and empty-list state. Navigation, theme, Stop all and Toggle sidebar run through the native
-shell.
+and AdsPower) expose attaching existing vendor profiles (with remote group
+filtering and one-click sync of all unattached profiles) in the page menu,
+command palette, Settings, and empty-list state. BitBrowser (`builtin-bitbrowser`)
+also supports editing or auto-detecting its loopback Local API port (for example
+`54346`), two-way synchronization between BitBrowser groups and left-sidebar
+Folders (`provider_group_id`), Cookie JSON import/export/clear, live CDP copy
+and window focus, headless launch, grid/diagonal window arrangement, stuck
+closing-state reset, and browser cache clearing. Navigation, theme, Stop all and
+Toggle sidebar run through the native shell.
 
 Folder creation/editing uses the upstream name, color and icon dialog with one
 persisted Rust write. Tags have a separate connection-scoped SQLite registry and
@@ -226,13 +277,15 @@ OS-pool source selection, inline rename, and default toggle). Trash supports
 restore and explicit permanent deletion.
 Native retention is manual. Traffic measurements remain unavailable. Activity
 counts start when this implementation first observes a running Profile.
-For non-ShardBrowser Workspaces, ShardBrowser-only actions (Cookie/configuration
-transfer, CDP, show browser and fingerprint regeneration) are disabled by command
-policy, while pin/unpin, color, Folder (including single/multi-row drag-and-drop
-onto sidebar Folders or back onto All Profiles with `Mod+Z` Undo, and three-choice
-non-empty Folder deletion), tags, inline table rename (where Provider `update` is
-supported), per-Workspace sidebar fold/rail persistence, and localized Profile
-clone work natively across Workspaces.
+For non-ShardBrowser Workspaces, ShardBrowser-only actions (configuration JSON
+transfer and fingerprint regeneration) are disabled by command policy, while
+Cookie JSON transfer works on ShardBrowser and BitBrowser, CDP copy and show
+browser work on ShardBrowser, CloakBrowser and BitBrowser, and pin/unpin, color,
+Folder (including single/multi-row drag-and-drop onto sidebar Folders or back
+onto All Profiles with `Mod+Z` Undo, and three-choice non-empty Folder deletion),
+tags, inline table rename (where Provider `update` is supported), per-Workspace
+sidebar fold/rail persistence, and localized Profile clone work natively across
+Workspaces.
 
 Settings support persisted language/window preferences, theme/scale/motion,
 Profile defaults, Profile templates, extra launch arguments and allowlist,

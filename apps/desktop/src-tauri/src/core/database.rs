@@ -134,6 +134,7 @@ pub fn open_database(path: &Path) -> Result<Connection, String> {
                 name.as_str(),
                 "network_proxy"
                     | "cloakbrowser_license"
+                    | "laboratory_gate_state"
                     | "plugin_entitlements"
                     | "profile_secrets"
                     | "profile_secret_refs"
@@ -163,6 +164,7 @@ pub fn open_database(path: &Path) -> Result<Connection, String> {
     db.execute_batch("PRAGMA synchronous=NORMAL;")
         .map_err(|_| "无法配置数据库同步策略")?;
     ensure_folder_appearance(&mut db)?;
+    ensure_folder_provider_group(&mut db)?;
     validate_sort_sequence(&db)?;
     ensure_profile_protection(&mut db)?;
     db.execute_batch(
@@ -478,6 +480,47 @@ fn ensure_folder_appearance(db: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(|_| "无法保存 Folder 外观字段".into())
 }
 
+fn ensure_folder_provider_group(db: &mut Connection) -> Result<(), String> {
+    let present: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('groups') WHERE name='provider_group_id'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| "无法读取 Folder 远端分组字段")?;
+    if present == 1 {
+        db.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_groups_provider_group
+             ON groups(connection_id, provider_group_id)
+             WHERE provider_group_id IS NOT NULL;",
+        )
+        .map_err(|_| "无法创建 Folder 远端分组索引")?;
+        return Ok(());
+    }
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| "无法更新 Folder 远端分组字段")?;
+    let has_column: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('groups') WHERE name='provider_group_id'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| "无法读取 Folder 远端分组字段")?;
+    if has_column == 0 {
+        tx.execute_batch("ALTER TABLE groups ADD COLUMN provider_group_id TEXT DEFAULT NULL;")
+            .map_err(|_| "无法添加 Folder 远端分组字段")?;
+    }
+    tx.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_groups_provider_group
+         ON groups(connection_id, provider_group_id)
+         WHERE provider_group_id IS NOT NULL;",
+    )
+    .map_err(|_| "无法创建 Folder 远端分组索引")?;
+    tx.commit()
+        .map_err(|_| "无法保存 Folder 远端分组字段".into())
+}
+
 fn initialize_database(db: &mut Connection) -> Result<(), String> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -491,9 +534,11 @@ fn initialize_database(db: &mut Connection) -> Result<(), String> {
            name TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',
            color TEXT DEFAULT NULL CHECK(color IS NULL OR color IN('blue','violet','magenta','red','orange','yellow','green','sky')),
            icon TEXT NOT NULL DEFAULT 'folder' CHECK(icon IN('folder','briefcase','cart','megaphone','people','globe','star','code','game','wallet','mail','rocket')),
+           provider_group_id TEXT DEFAULT NULL,
            FOREIGN KEY(connection_id) REFERENCES browser_connections(id)
          );
          CREATE INDEX idx_group_connection ON groups(connection_id);
+         CREATE UNIQUE INDEX idx_groups_provider_group ON groups(connection_id,provider_group_id) WHERE provider_group_id IS NOT NULL;
          CREATE TRIGGER group_connection_scope_insert BEFORE INSERT ON groups
            WHEN NOT EXISTS(SELECT 1 FROM browser_connections WHERE id=NEW.connection_id AND provider=json_quote(NEW.provider_id))
            BEGIN SELECT RAISE(ABORT,'folder provider does not match connection'); END;

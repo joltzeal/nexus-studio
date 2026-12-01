@@ -11,6 +11,7 @@ import { useLabUnlock } from './app-meta'
 
 const SUPPORTED = new Set([
   'profile.start',
+  'profile.startHeadless',
   'profile.stop',
   'profile.launchSynced',
   'profile.cancelStart',
@@ -32,6 +33,12 @@ const SUPPORTED = new Set([
   'profile.addToSelection',
   'profile.new',
   'profile.attachExisting',
+  'profile.syncAllVendor',
+  'profile.arrangeGrid',
+  'profile.arrangeDiagonal',
+  'profile.clearCookies',
+  'profile.clearCache',
+  'profile.resetClosingState',
   'profile.editView',
   'app.newFolder',
   'folder.open',
@@ -139,11 +146,19 @@ const PASSWORD_COMMANDS = new Set([
   'profile.removePassword',
 ])
 
+const CDP_COMMANDS = new Set(['profile.copyCdp', 'profile.showWindow'])
+
+const COOKIE_COMMANDS = new Set(['profile.exportCookies', 'profile.importCookies'])
+
+const BITBROWSER_ONLY_COMMANDS = new Set([
+  'profile.arrangeGrid',
+  'profile.arrangeDiagonal',
+  'profile.clearCookies',
+  'profile.clearCache',
+  'profile.resetClosingState',
+])
+
 const SHARDBROWSER_ONLY_COMMANDS = new Set([
-  'profile.copyCdp',
-  'profile.showWindow',
-  'profile.exportCookies',
-  'profile.importCookies',
   'profile.export',
   'profile.import',
   'profile.regenerate',
@@ -157,11 +172,22 @@ export function nativeCommandVisible(command: Command): boolean {
     if (!SETTINGS_TABS.has(command.id)) return false
     if (command.id === 'settings.laboratory') return useLabUnlock.getState().unlocked
   }
-  const provider = workspace.state.connections.find(
+  const connection = workspace.state.connections.find(
     (row) => row.id === workspace.state.connectionId,
-  )?.providerId
+  )
+  const provider = connection?.providerId
   if (PASSWORD_COMMANDS.has(command.id)) return provider === 'shardbrowser'
   if (command.id === 'profile.saveAsTemplate') return provider === 'shardbrowser'
+  if (command.id === 'profile.startHeadless')
+    return (
+      provider === 'bitbrowser' ||
+      provider === 'shardbrowser' ||
+      provider === 'cloakbrowser'
+    )
+  if (command.id === 'profile.syncAllVendor') return !!connection?.capabilities.attach
+  if (BITBROWSER_ONLY_COMMANDS.has(command.id)) return provider === 'bitbrowser'
+  if (COOKIE_COMMANDS.has(command.id))
+    return provider === 'shardbrowser' || provider === 'bitbrowser'
   if (
     command.id === 'nav.bookmarks' ||
     command.id === 'nav.extensions' ||
@@ -180,7 +206,7 @@ export function nativeCommandReason(command: Command, subject: Subject): string 
   if (command.id === 'settings.laboratory' && !useLabUnlock.getState().unlocked) {
     return t('raccoon.commandPolicy.labLocked')
   }
-  if (command.id === 'profile.attachExisting') {
+  if (command.id === 'profile.attachExisting' || command.id === 'profile.syncAllVendor') {
     return workspace.attachBlockReason()
   }
   if (command.id === 'profile.copyToWorkspace') {
@@ -215,6 +241,36 @@ export function nativeCommandReason(command: Command, subject: Subject): string 
   }
   if (PASSWORD_COMMANDS.has(command.id) && provider !== 'shardbrowser') {
     return t('raccoon.commandPolicy.passwordManagedOnly')
+  }
+  if (
+    CDP_COMMANDS.has(command.id) &&
+    provider !== 'shardbrowser' &&
+    provider !== 'cloakbrowser' &&
+    provider !== 'bitbrowser'
+  ) {
+    const label =
+      provider === 'adspower'
+        ? 'AdsPower'
+        : (connection?.name ?? t('raccoon.commandPolicy.providerFallback'))
+    return t('raccoon.commandPolicy.providerActionUnsupported', { provider: label })
+  }
+  if (
+    COOKIE_COMMANDS.has(command.id) &&
+    provider !== 'shardbrowser' &&
+    provider !== 'bitbrowser'
+  ) {
+    const label =
+      provider === 'adspower'
+        ? 'AdsPower'
+        : (connection?.name ?? t('raccoon.commandPolicy.providerFallback'))
+    return t('raccoon.commandPolicy.providerActionUnsupported', { provider: label })
+  }
+  if (BITBROWSER_ONLY_COMMANDS.has(command.id) && provider !== 'bitbrowser') {
+    const label =
+      provider === 'adspower'
+        ? 'AdsPower'
+        : (connection?.name ?? t('raccoon.commandPolicy.providerFallback'))
+    return t('raccoon.commandPolicy.providerActionUnsupported', { provider: label })
   }
   if (provider !== 'shardbrowser' && SHARDBROWSER_ONLY_COMMANDS.has(command.id)) {
     const label =
@@ -267,11 +323,18 @@ export function nativeCommandReason(command: Command, subject: Subject): string 
     [
       'profile.trash',
       'profile.importCookies',
+      'profile.clearCookies',
+      'profile.clearCache',
       'profile.setPassword',
       'profile.changePassword',
       'profile.removePassword',
     ].includes(command.id) &&
     profiles.some((row) => row.state !== 'stopped')
+  )
+    return t('raccoon.commandPolicy.stopProfileFirst')
+  if (
+    command.id === 'profile.resetClosingState' &&
+    profiles.some((row) => row.state === 'running')
   )
     return t('raccoon.commandPolicy.stopProfileFirst')
   if (

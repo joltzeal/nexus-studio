@@ -40,6 +40,41 @@ pub struct WindowSettings {
     pub cloakbrowser: Option<CloakFingerprintConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bitbrowser: Option<BitBrowserFingerprintConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camoufox: Option<CamoufoxFingerprintConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CamoufoxFingerprintConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webgl_vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webgl_renderer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_width: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_height: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_pixel_ratio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webrtc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_noise: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_spacing_seed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub do_not_track: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_privacy_control: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latitude: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longitude: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ublock_origin: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +216,16 @@ pub struct CloakFingerprintConfig {
     pub transparent_proxy_dns: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portable_cookies: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub humanize: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_route: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_scheme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_paths: Option<Vec<String>>,
 }
 
 impl Default for WindowSettings {
@@ -202,6 +247,7 @@ impl Default for WindowSettings {
             shardbrowser: None,
             cloakbrowser: None,
             bitbrowser: None,
+            camoufox: None,
         }
     }
 }
@@ -569,6 +615,18 @@ impl WindowStore {
         record: &WindowRecord,
     ) -> Result<(), StoreError> {
         let bitbrowser = previous.binding.provider_id == BrowserProviderId::BitBrowser;
+        let previous_camoufox_gpu = previous
+            .settings
+            .camoufox
+            .as_ref()
+            .map(|c| (c.webgl_vendor.as_deref(), c.webgl_renderer.as_deref()))
+            .unwrap_or((None, None));
+        let next_camoufox_gpu = record
+            .settings
+            .camoufox
+            .as_ref()
+            .map(|c| (c.webgl_vendor.as_deref(), c.webgl_renderer.as_deref()))
+            .unwrap_or((None, None));
         if previous.binding != record.binding
             || previous.temporary != record.temporary
             || !same_managed_binary_binding(&previous.binary_path, &record.binary_path)
@@ -577,6 +635,8 @@ impl WindowStore {
             || previous.settings.alias_engine != record.settings.alias_engine
             || previous.settings.operating_system != record.settings.operating_system
             || previous.settings.cpu_cores != record.settings.cpu_cores
+            || (previous.binding.provider_id == BrowserProviderId::Camoufox
+                && previous_camoufox_gpu != next_camoufox_gpu)
             || previous.created_at != record.created_at
             || previous.sort_order != record.sort_order
         {
@@ -635,12 +695,14 @@ impl WindowStore {
         {
             return true;
         }
+        let merged =
+            merged_external_provider_config(&record.provider_config, &remote.provider_config);
         record.name != remote.name
             || remote
                 .kernel_version
                 .as_ref()
                 .is_some_and(|v| record.kernel_version.as_ref() != Some(v))
-            || record.provider_config != remote.provider_config
+            || record.provider_config != merged
     }
 
     /// The caller guards pending operations and the observation's connection freshness.
@@ -695,7 +757,8 @@ impl WindowStore {
         if let Some(version) = remote.kernel_version.as_ref() {
             record.kernel_version = Some(version.clone());
         }
-        record.provider_config = remote.provider_config.clone();
+        record.provider_config =
+            merged_external_provider_config(&record.provider_config, &remote.provider_config);
         self.validate_record(id, &record)?;
         let changed = tx
             .execute(
@@ -711,6 +774,57 @@ impl WindowStore {
         }
         tx.commit().map_err(|_| StoreError::Io)?;
         Ok(record)
+    }
+
+    pub(crate) fn set_ungrouped_remote_group(
+        &self,
+        id: &str,
+        remote_group_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        Uuid::parse_str(id).map_err(|_| StoreError::InvalidWindowId)?;
+        let cleaned = remote_group_id.map(str::trim).filter(|gid| !gid.is_empty());
+        let mut db = open_database(&self.database_path()).map_err(|_| StoreError::Io)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| StoreError::Io)?;
+        let text: String = tx
+            .query_row(
+                "SELECT record_json FROM profile_records WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| StoreError::Io)?
+            .ok_or(StoreError::CorruptWindow)?;
+        let mut record: WindowRecord =
+            serde_json::from_str(&text).map_err(|_| StoreError::CorruptWindow)?;
+        self.validate_record(id, &record)?;
+        let object = record
+            .provider_config
+            .as_object_mut()
+            .ok_or(StoreError::CorruptWindow)?;
+        match cleaned {
+            Some(gid) => {
+                object.insert("ungroupedRemoteGroupId".into(), Value::String(gid.into()));
+            }
+            None => {
+                object.remove("ungroupedRemoteGroupId");
+            }
+        }
+        self.validate_record(id, &record)?;
+        let changed = tx
+            .execute(
+                "UPDATE profile_records SET record_json=?2 WHERE id=?1",
+                params![
+                    id,
+                    serde_json::to_string(&record).map_err(|_| StoreError::Io)?
+                ],
+            )
+            .map_err(|_| StoreError::Io)?;
+        if changed != 1 {
+            return Err(StoreError::CorruptWindow);
+        }
+        tx.commit().map_err(|_| StoreError::Io)
     }
 
     pub fn update_note(&self, id: &str, note: &str) -> Result<String, StoreError> {
@@ -1047,11 +1161,14 @@ impl WindowStore {
         if record.binding.provider_id.is_managed() {
             let alias = record.binding.provider_id == BrowserProviderId::AliasMode;
             let shard = record.binding.provider_id == BrowserProviderId::ShardBrowser;
+            let camoufox = record.binding.provider_id == BrowserProviderId::Camoufox;
             if record.binding.profile_id != id
                 || record.binding.connection_id != if shard {
                     super::browser::provider::SHARDBROWSER_CONNECTION_ID
                 } else if alias {
                     super::browser::provider::ALIASMODE_CONNECTION_ID
+                } else if camoufox {
+                    super::browser::provider::CAMOUFOX_CONNECTION_ID
                 } else {
                     super::browser::provider::BUILTIN_CONNECTION_ID
                 }
@@ -1067,6 +1184,8 @@ impl WindowStore {
                         } else {
                             !super::aliasmode_kernels::AliasModeKernelService::valid_version(v)
                         }
+                    } else if camoufox {
+                        !super::camoufox_kernels::CamoufoxKernelService::valid_version(v)
                     } else { !valid_version(v) })
                 || record.settings.fingerprint_seed.is_none()
                 || record.proxy_mode == ProxyMode::Provider
@@ -1077,6 +1196,8 @@ impl WindowStore {
                 self.root.join("shardbrowser").join(id)
             } else if alias {
                 self.root.join("aliasmode").join(id)
+            } else if camoufox {
+                self.root.join("camoufox").join(id)
             } else {
                 self.root.join(id)
             };
@@ -1091,6 +1212,10 @@ impl WindowStore {
                 record.settings.alias_engine.as_deref(),
                 Some("chromium" | "firefox")
             ) {
+                return Err(StoreError::InvalidSettings);
+            }
+        } else if record.binding.provider_id == BrowserProviderId::Camoufox {
+            if record.settings.alias_engine.is_some() {
                 return Err(StoreError::InvalidSettings);
             }
         } else if record.settings.alias_engine.is_some()
@@ -1179,7 +1304,20 @@ pub fn validate_draft(record: &WindowRecord) -> Result<(), StoreError> {
         return Err(StoreError::InvalidSettings);
     }
     if !record.settings.extra_launch_args.is_empty()
-        && record.binding.provider_id != BrowserProviderId::ShardBrowser
+        && !matches!(
+            record.binding.provider_id,
+            BrowserProviderId::ShardBrowser | BrowserProviderId::CloakBrowser
+        )
+    {
+        return Err(StoreError::InvalidSettings);
+    }
+    if record
+        .settings
+        .cloakbrowser
+        .as_ref()
+        .and_then(|cloak| cloak.license_route.as_deref())
+        == Some("proxy")
+        && record.proxy_mode == ProxyMode::Direct
     {
         return Err(StoreError::InvalidSettings);
     }
@@ -1190,6 +1328,11 @@ pub fn validate_draft(record: &WindowRecord) -> Result<(), StoreError> {
     }
     if record.settings.bitbrowser.is_some()
         && record.binding.provider_id != BrowserProviderId::BitBrowser
+    {
+        return Err(StoreError::InvalidSettings);
+    }
+    if record.settings.camoufox.is_some()
+        && record.binding.provider_id != BrowserProviderId::Camoufox
     {
         return Err(StoreError::InvalidSettings);
     }
@@ -1256,6 +1399,28 @@ pub fn validate_draft(record: &WindowRecord) -> Result<(), StoreError> {
     Ok(())
 }
 
+fn merged_external_provider_config(current: &Value, remote: &Value) -> Value {
+    let mut next = remote.clone();
+    if let (Some(ungrouped), Some(remote_gid)) = (
+        current
+            .get("ungroupedRemoteGroupId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty()),
+        remote
+            .pointer("/raw/groupId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty()),
+    ) && ungrouped == remote_gid
+        && let Some(object) = next.as_object_mut()
+    {
+        object.insert(
+            "ungroupedRemoteGroupId".into(),
+            Value::String(ungrouped.to_owned()),
+        );
+    }
+    next
+}
+
 fn sql_store_error(error: rusqlite::Error) -> StoreError {
     match &error {
         rusqlite::Error::SqliteFailure(inner, _)
@@ -1279,6 +1444,9 @@ pub fn validate_settings(settings: &WindowSettings) -> Result<(), StoreError> {
     }
     if let Some(config) = &settings.bitbrowser {
         validate_bit_fingerprint(config)?;
+    }
+    if let Some(config) = &settings.camoufox {
+        validate_camoufox_fingerprint(config)?;
     }
     if settings.note.chars().count() > 120
         || !["Vinted", "Poshmark", "其他"].contains(&settings.platform.as_str())
@@ -1358,6 +1526,93 @@ pub fn validate_cloak_fingerprint(config: &CloakFingerprintConfig) -> Result<(),
         })
         || transparent_dns
             .is_some_and(|value| value.len() > 512 || (value != "local" && !valid_http_url(value)))
+        || config.screen_width.is_some() != config.screen_height.is_some()
+        || !matches!(
+            config.human_preset.as_deref(),
+            None | Some("default" | "careful")
+        )
+        || !matches!(
+            config.license_route.as_deref(),
+            None | Some("auto" | "direct" | "proxy")
+        )
+        || !matches!(
+            config.color_scheme.as_deref(),
+            None | Some("light" | "dark" | "no-preference")
+        )
+        || config.extension_paths.as_ref().is_some_and(|paths| {
+            paths.len() > 16
+                || paths.iter().any(|entry| {
+                    entry.is_empty()
+                        || entry.len() > 1024
+                        || entry.chars().any(char::is_control)
+                        || !Path::new(entry).is_absolute()
+                        || Path::new(entry)
+                            .components()
+                            .any(|part| matches!(part, std::path::Component::ParentDir))
+                })
+        })
+    {
+        return Err(StoreError::InvalidSettings);
+    }
+    Ok(())
+}
+
+pub fn validate_camoufox_fingerprint(config: &CamoufoxFingerprintConfig) -> Result<(), StoreError> {
+    let bounded = |value: &str, max: usize| {
+        !value.trim().is_empty()
+            && value.chars().count() <= max
+            && !value.chars().any(char::is_control)
+    };
+    let decimal_coord = |value: &str, low: f64, high: f64| {
+        !value.is_empty()
+            && value.len() <= 32
+            && !value.starts_with('+')
+            && !value.starts_with('.')
+            && !value.ends_with('.')
+            && value
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b.is_ascii_digit() || b == b'.' || (i == 0 && b == b'-'))
+            && value.bytes().filter(|&b| b == b'.').count() <= 1
+            && value
+                .parse::<f64>()
+                .is_ok_and(|parsed| parsed.is_finite() && (low..=high).contains(&parsed))
+    };
+    if config.webgl_vendor.is_some() != config.webgl_renderer.is_some()
+        || config.screen_width.is_some() != config.screen_height.is_some()
+        || config.latitude.is_some() != config.longitude.is_some()
+        || config
+            .webgl_vendor
+            .as_deref()
+            .is_some_and(|v| !bounded(v, 128))
+        || config
+            .webgl_renderer
+            .as_deref()
+            .is_some_and(|v| !bounded(v, 256))
+        || config
+            .screen_width
+            .is_some_and(|v| !(800..=7680).contains(&v))
+        || config
+            .screen_height
+            .is_some_and(|v| !(600..=4320).contains(&v))
+        || !matches!(
+            config.device_pixel_ratio.as_deref(),
+            None | Some("1" | "1.5" | "2")
+        )
+        || !matches!(config.webrtc.as_deref(), None | Some("auto" | "block"))
+        || !matches!(
+            config.canvas_noise.as_deref(),
+            None | Some("auto" | "on" | "off")
+        )
+        || config
+            .latitude
+            .as_deref()
+            .is_some_and(|v| !decimal_coord(v, -90.0, 90.0))
+        || config
+            .longitude
+            .as_deref()
+            .is_some_and(|v| !decimal_coord(v, -180.0, 180.0))
+        || config.accuracy.is_some_and(|v| !(1..=100_000).contains(&v))
     {
         return Err(StoreError::InvalidSettings);
     }
@@ -1541,7 +1796,13 @@ impl WindowStore {
 }
 
 fn kernel_relative_tail(path: &Path) -> Option<(&'static str, PathBuf)> {
-    const KERNEL_DIRS: &[&str] = &["shardbrowser-kernels", "aliasmode-kernels", "cloakbrowser"];
+    const KERNEL_DIRS: &[&str] = &[
+        "shardbrowser-kernels",
+        "aliasmode-kernels",
+        "aliasmode-firefox-kernels",
+        "camoufox-kernels",
+        "cloakbrowser",
+    ];
     let components: Vec<_> = path.components().collect();
     for (index, component) in components.iter().enumerate() {
         let std::path::Component::Normal(name) = component else {

@@ -7,8 +7,10 @@ The existing official signed catalog also accepts leases that omit `issuerId`.
 
 Cloudflare C3 TypeScript Worker + D1. Set the deployed HTTPS service origin in
 the market's signed `licensing.baseUrl`.
-The Desktop host gates all eleven first-party plugins independently; each plugin needs
-its own card. No card-shop payment integration has been provisioned.
+The Desktop host gates the twelve paid first-party plugins independently; each paid plugin needs its
+own `RAC-...` card (while `studio.account-pool` is free and ungated). Laboratory browser access is gated by the separate
+`apps/lab-license-worker` service (`RLAB-...` cards). No card-shop
+payment integration has been provisioned.
 
 ## Local setup
 
@@ -59,9 +61,11 @@ response only once; if the network response is lost after issuance, those codes 
 
 ## Protocol v1
 
+- `GET /v1/admin/products` bearer `ADMIN_TOKEN`, returns enabled plugin SKUs.
 - `POST /v1/admin/cards` bearer `ADMIN_TOKEN`, body `{ "sku": "sim8-month", "count": 1 }`.
-  Returns cards **once**. All eleven first-party plugin IDs have independent monthly,
+  Returns cards **once**. All twelve paid first-party plugin IDs have independent monthly,
   quarterly, and annual SKUs.
+- `POST /v1/admin/cards/revoke` bearer, body `{ "card": "RAC-..." }` (revokes unredeemed or redeemed card and its bound license).
 - `POST /v1/admin/licenses/revoke` bearer, body `{ "licenseId": "..." }`.
 - `POST /v1/cards/redeem` body `{ "card": "...", "pluginId": "studio.sim8", "devicePublicKey": "base64-raw-ed25519-key" }`.
 - `POST /v1/leases/refresh` body `{ "licenseId": "...", "devicePublicKey": "..." }`.
@@ -91,7 +95,7 @@ Run `rtk proxy pnpm --dir apps/license-worker exec vitest run` for the cryptogra
 Miniflare D1 protocol tests. This uses an isolated in-memory database and test-only keys.
 
 **Limits:** No payment/renewal webhook, device replacement, or production rate limiter yet.
-The host gate applies to all eleven first-party plugins. Revocation is observed on refresh,
+The host gate applies to the twelve paid first-party plugins. Revocation is observed on refresh,
 not immediately when offline.
 Local device keys stored in plaintext are copyable. The existing plugin package encryption
 does not prevent an authorized user from extracting code. Do not market this as unbreakable protection.

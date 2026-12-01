@@ -5,6 +5,7 @@
   "bundle": {
     "externalBin": [],
     "macOS": {
+      "entitlements": "AppEntitlements.plist",
       "files": {
         "Helpers/node": "binaries/node-helper"
       }

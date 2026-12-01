@@ -46,10 +46,18 @@ export type NativeFolder = {
   windowCount: number
   color?: LabelColorId | null
   icon?: FolderIcon
+  providerGroupId?: string | null
 }
 export type WorkspacePollResult = {
   profiles: RaccoonWindow[]
   operations: BrowserOperation[]
+  probe: BrowserConnectionProbe
+  folders?: NativeFolder[]
+}
+export type BitBrowserDetectResult = {
+  endpoint: string
+  changed: boolean
+  connection: ReturnType<typeof BrowserConnectionSchema.parse>
   probe: BrowserConnectionProbe
 }
 export type KernelStatus = {
@@ -128,10 +136,37 @@ function folder(value: unknown): NativeFolder {
       !LABEL_COLORS.some((color) => color.id === row.color)) ||
     (row.icon !== undefined &&
       (typeof row.icon !== 'string' ||
-        !Object.prototype.hasOwnProperty.call(FOLDER_ICON_GLYPHS, row.icon)))
+        !Object.prototype.hasOwnProperty.call(FOLDER_ICON_GLYPHS, row.icon))) ||
+    (row.providerGroupId !== undefined &&
+      row.providerGroupId !== null &&
+      typeof row.providerGroupId !== 'string')
   )
     throw new Error('Folder 外观返回格式无效')
   return row as NativeFolder
+}
+
+export function isCamoufoxVersion(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64) return false
+  if (!/^[A-Za-z0-9.-]+$/.test(value)) return false
+  const dashIndex = value.indexOf('-')
+  const core = dashIndex === -1 ? value : value.slice(0, dashIndex)
+  const pre = dashIndex === -1 ? null : value.slice(dashIndex + 1)
+  if (pre !== null && (pre.length === 0 || pre.includes('-'))) return false
+  const coreParts = core.split('.')
+  if (coreParts.length < 2 || coreParts.length > 4) return false
+  for (const part of coreParts) {
+    if (!/^(?:0|[1-9]\d{0,8})$/.test(part)) return false
+  }
+  if (Number(coreParts[0]) < 100) return false
+  if (pre !== null) {
+    const preParts = pre.split('.')
+    if (preParts.length === 0 || preParts.length > 4) return false
+    for (const part of preParts) {
+      if (!/^[A-Za-z0-9]+$/.test(part)) return false
+      if (/^\d+$/.test(part) && !/^(?:0|[1-9]\d{0,8})$/.test(part)) return false
+    }
+  }
+  return true
 }
 
 function shardKernelRelease(value: unknown): ShardKernelRelease {
@@ -139,6 +174,25 @@ function shardKernelRelease(value: unknown): ShardKernelRelease {
   const row = value as Record<string, unknown>
   if (
     !isKernelVersion(row.version) ||
+    typeof row.platform !== 'string' ||
+    !row.platform ||
+    typeof row.checkedAt !== 'number' ||
+    !Number.isSafeInteger(row.checkedAt) ||
+    row.checkedAt <= 0
+  )
+    throw new Error('内核版本信息格式无效')
+  return {
+    version: row.version,
+    platform: row.platform,
+    checkedAt: row.checkedAt,
+  }
+}
+
+function camoufoxKernelRelease(value: unknown): ShardKernelRelease {
+  if (!value || typeof value !== 'object') throw new Error('内核版本信息格式无效')
+  const row = value as Record<string, unknown>
+  if (
+    !isCamoufoxVersion(row.version) ||
     typeof row.platform !== 'string' ||
     !row.platform ||
     typeof row.checkedAt !== 'number' ||
@@ -305,9 +359,26 @@ function workspacePoll(value: unknown): WorkspacePollResult {
   if (!value || typeof value !== 'object')
     throw new Error('Workspace 轮询返回格式无效')
   const row = value as Record<string, unknown>
+  if (row.folders !== undefined && !Array.isArray(row.folders))
+    throw new Error('Workspace 文件夹轮询返回格式无效')
   return {
     profiles: RaccoonWindowSchema.array().parse(row.profiles),
     operations: BrowserOperationSchema.array().parse(row.operations),
+    probe: BrowserConnectionProbeSchema.parse(row.probe),
+    ...(Array.isArray(row.folders) ? { folders: row.folders.map(folder) } : {}),
+  }
+}
+
+function bitBrowserDetect(value: unknown): BitBrowserDetectResult {
+  if (!value || typeof value !== 'object')
+    throw new Error('比特浏览器端口探测返回格式无效')
+  const row = value as Record<string, unknown>
+  if (typeof row.endpoint !== 'string' || typeof row.changed !== 'boolean')
+    throw new Error('比特浏览器端口探测返回格式无效')
+  return {
+    endpoint: row.endpoint,
+    changed: row.changed,
+    connection: BrowserConnectionSchema.parse(row.connection),
     probe: BrowserConnectionProbeSchema.parse(row.probe),
   }
 }
@@ -349,18 +420,29 @@ export const nativeApi = {
           return BrowserConnectionSchema.parse(value)
         case 'browser_managed_aliasmode_set':
           return BrowserConnectionSchema.parse(value)
+        case 'browser_managed_camoufox_set':
+          return BrowserConnectionSchema.parse(value)
+        case 'browser_connection_save':
+          return BrowserConnectionSchema.parse(value)
         case 'browser_connection_probe':
           return BrowserConnectionProbeSchema.parse(value)
         case 'browser_workspace_poll':
           return workspacePoll(value)
         case 'browser_bitbrowser_launch':
           return BrowserConnectionProbeSchema.parse(value)
+        case 'browser_bitbrowser_detect_endpoint':
+          return bitBrowserDetect(value)
         case 'browser_window_list':
           return RaccoonWindowSchema.array().parse(value)
         case 'browser_profile_discover':
           return RemoteProfileSchema.array().parse(value)
         case 'browser_window_attach':
+        case 'browser_window_sync_all':
           return RaccoonWindowSchema.array().parse(value)
+        case 'browser_bitbrowser_arrange':
+          return optionalCount(value, '排列窗口数量')
+        case 'browser_bitbrowser_clear_cache':
+          return optionalCount(value, '清理缓存数量')
         case 'browser_window_create':
           return RaccoonWindowSchema.parse(value)
         case 'browser_profile_protect':
@@ -399,6 +481,14 @@ export const nativeApi = {
           return shardKernelRelease(value)
         case 'shardbrowser_kernel_ensure':
           if (typeof value !== 'string' || !isKernelVersion(value))
+            throw new Error('内核准备回执无效')
+          return value
+        case 'camoufox_kernel_status':
+          return kernels(value)
+        case 'camoufox_kernel_check_latest':
+          return camoufoxKernelRelease(value)
+        case 'camoufox_kernel_ensure':
+          if (typeof value !== 'string' || !isCamoufoxVersion(value))
             throw new Error('内核准备回执无效')
           return value
         case 'shardbrowser_fingerprint_status':

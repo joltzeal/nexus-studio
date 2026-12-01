@@ -280,6 +280,8 @@ fn powershell(script: &str) -> BrowserResult<Vec<u8>> {
 
 #[cfg(unix)]
 pub(super) fn force_stop(process: &Identity, browser: bool) -> BrowserResult<()> {
+    use std::time::{Duration, Instant};
+
     // The caller checks the Profile and launch token. Recheck the OS start time
     // before signaling anything so a recycled PID cannot pass the ownership check.
     if !processes()?.iter().any(|row| &row.identity == process) {
@@ -291,6 +293,23 @@ pub(super) fn force_stop(process: &Identity, browser: bool) -> BrowserResult<()>
     } else {
         process.pid.to_string()
     };
+    if browser {
+        // CloakBrowser requires SIGINT first so Chromium flushes recently written
+        // SQLite cookies and cleanly releases its concurrent license seat before exit.
+        let _ = Command::new("/bin/kill")
+            .args(["-INT", "--", &target])
+            .output();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline {
+            if !processes()?.iter().any(|row| &row.identity == process) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        if !processes()?.iter().any(|row| &row.identity == process) {
+            return Ok(());
+        }
+    }
     let status = Command::new("/bin/kill")
         .args(["-KILL", "--", &target])
         .output()

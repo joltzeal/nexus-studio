@@ -2,8 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   KernelAutoUpdater,
+  compareCamoufoxVersions,
   compareKernelVersions,
   highestKernelVersion,
+  isCamoufoxKernelVersion,
   resolveKernelUpdate,
   type KernelUpdateApi,
 } from './kernel-update.ts'
@@ -326,4 +328,34 @@ test('chains a forced checkNow run after an in-flight unforced sync', async () =
 
   assert.equal(latestCalls, 1)
   assert.equal(update.snapshot('shardbrowser').phase, 'up_to_date')
+})
+
+test('compares Camoufox release and beta versions and auto-updates missing builds', async () => {
+  assert.equal(isCamoufoxKernelVersion('135.0.1-beta.24'), true)
+  assert.equal(isCamoufoxKernelVersion('135.0.1'), true)
+  assert.equal(isCamoufoxKernelVersion('v135.0.1'), false)
+  assert.equal(compareCamoufoxVersions('135.0.1-beta.24', '135.0.1-beta.9'), 1)
+  assert.equal(compareCamoufoxVersions('135.0.1', '135.0.1-beta.24'), 1)
+
+  let downloaded = false
+  const update = updater(async (command) => {
+    if (command === 'camoufox_kernel_status') return shardStatus(['135.0.1-beta.9'])
+    if (command === 'camoufox_kernel_check_latest')
+      return {
+        version: '135.0.1-beta.24',
+        platform: 'mac.arm64',
+        checkedAt: 1_800_000_000_000,
+      }
+    if (command === 'camoufox_kernel_download') {
+      downloaded = true
+      return new Promise(() => {})
+    }
+    throw new Error(`unexpected ${command}`)
+  })
+
+  await update.sync([{ providerId: 'camoufox', enabled: true }])
+
+  assert.equal(downloaded, true)
+  assert.equal(update.snapshot('camoufox').phase, 'downloading')
+  assert.equal(update.snapshot('camoufox').latestVersion, '135.0.1-beta.24')
 })

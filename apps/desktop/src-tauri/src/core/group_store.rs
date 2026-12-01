@@ -1,11 +1,13 @@
 use super::browser::{
     connection_store::ConnectionStore,
-    provider::{BrowserError, BrowserProviderId, BrowserResult},
+    provider::{BrowserError, BrowserProviderId, BrowserResult, ProviderGroup},
 };
 use super::database::open_database;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -24,6 +26,8 @@ pub struct Group {
     pub window_count: u32,
     pub color: Option<String>,
     pub icon: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_group_id: Option<String>,
 }
 
 pub struct FolderAppearance {
@@ -101,7 +105,7 @@ impl GroupStore {
         let db = open_database(&self.path)?;
         let mut statement = db
             .prepare(
-                "SELECT g.id, g.name, g.note, COUNT(p.id), g.color, g.icon
+                "SELECT g.id, g.name, g.note, COUNT(p.id), g.color, g.icon, g.provider_group_id
                  FROM groups g LEFT JOIN profile_records p ON p.group_id = g.id
                    AND p.connection_id = g.connection_id AND p.provider_id = g.provider_id
                    AND NOT EXISTS(SELECT 1 FROM browser_profile_trash t WHERE t.profile_id=p.id)
@@ -119,11 +123,24 @@ impl GroupStore {
                     window_count: row.get(3)?,
                     color: row.get(4)?,
                     icon: row.get(5)?,
+                    provider_group_id: row.get(6)?,
                 })
             })
             .map_err(|_| "无法读取文件夹")?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| "无法读取文件夹".into())
+    }
+
+    pub fn get_for_connection(
+        &self,
+        connection_id: &str,
+        id: &str,
+    ) -> Result<Option<Group>, String> {
+        Uuid::parse_str(id).map_err(|_| "文件夹标识无效")?;
+        Ok(self
+            .list_for_connection(connection_id)?
+            .into_iter()
+            .find(|group| group.id == id))
     }
 
     pub fn create(
@@ -151,19 +168,66 @@ impl GroupStore {
         note: &str,
         appearance: FolderAppearance,
     ) -> Result<Group, String> {
+        self.create_with_provider_group(connection_id, name, note, appearance, None)
+    }
+
+    pub fn create_with_provider_group(
+        &self,
+        connection_id: &str,
+        name: &str,
+        note: &str,
+        appearance: FolderAppearance,
+        provider_group_id: Option<&str>,
+    ) -> Result<Group, String> {
         let provider_id = self.connection_provider(connection_id)?;
         let (name, note) = validate(name, note)?;
         appearance.validate()?;
-        let id = Uuid::new_v4().to_string();
+        let provider_group_id = provider_group_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
         let mut db = open_database(&self.path)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "无法开始创建文件夹")?;
+        if let Some(ref remote_gid) = provider_group_id {
+            let existing: Option<(String, String, String, Option<String>, String)> = tx
+                .query_row(
+                    "SELECT id, name, note, color, icon FROM groups WHERE connection_id = ?1 AND provider_group_id = ?2",
+                    params![connection_id, remote_gid],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                )
+                .optional()
+                .map_err(|_| "无法检查远端分组绑定")?;
+            if let Some((existing_id, existing_name, existing_note, _, _)) = existing {
+                if existing_name != name {
+                    unique_folder_name(&tx, connection_id, &name, Some(&existing_id))?;
+                }
+                tx.execute(
+                    "UPDATE groups SET name = ?3, color = ?4, icon = ?5 WHERE id = ?1 AND connection_id = ?2",
+                    params![existing_id, connection_id, name, appearance.color, appearance.icon],
+                )
+                .map_err(|_| "无法更新已关联文件夹")?;
+                tx.commit().map_err(|_| "无法保存文件夹")?;
+                return Ok(Group {
+                    id: existing_id,
+                    provider_id,
+                    connection_id: connection_id.into(),
+                    name,
+                    note: existing_note,
+                    window_count: 0,
+                    color: appearance.color,
+                    icon: appearance.icon,
+                    provider_group_id,
+                });
+            }
+        }
+        let id = Uuid::new_v4().to_string();
         unique_folder_name(&tx, connection_id, &name, None)?;
         tx
             .execute(
-                "INSERT INTO groups (id, provider_id, connection_id, name, note, color, icon) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![id, provider_id.as_str(), connection_id, name, note, appearance.color, appearance.icon],
+                "INSERT INTO groups (id, provider_id, connection_id, name, note, color, icon, provider_group_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, provider_id.as_str(), connection_id, name, note, appearance.color, appearance.icon, provider_group_id],
             )
             .map_err(|_| "无法创建文件夹")?;
         tx.commit().map_err(|_| "无法保存文件夹")?;
@@ -176,7 +240,134 @@ impl GroupStore {
             window_count: 0,
             color: appearance.color,
             icon: appearance.icon,
+            provider_group_id,
         })
+    }
+
+    pub fn set_provider_group_id(
+        &self,
+        connection_id: &str,
+        id: &str,
+        provider_group_id: Option<&str>,
+    ) -> Result<(), String> {
+        self.connection_provider(connection_id)?;
+        Uuid::parse_str(id).map_err(|_| "文件夹标识无效")?;
+        let cleaned = provider_group_id
+            .map(str::trim)
+            .filter(|gid| !gid.is_empty());
+        let mut db = open_database(&self.path)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "无法更新文件夹远端绑定")?;
+        let changed = tx
+            .execute(
+                "UPDATE groups SET provider_group_id = ?3 WHERE id = ?1 AND connection_id = ?2",
+                params![id, connection_id, cleaned],
+            )
+            .map_err(|_| "无法更新文件夹远端绑定")?;
+        if changed == 0 {
+            return Err("文件夹不存在".into());
+        }
+        tx.commit().map_err(|_| "无法保存文件夹远端绑定".into())
+    }
+
+    pub fn reconcile_remote_groups(
+        &self,
+        connection_id: &str,
+        remote_groups: &[ProviderGroup],
+    ) -> Result<Vec<Group>, String> {
+        let provider_id = self.connection_provider(connection_id)?;
+        let mut db = open_database(&self.path)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "无法同步远端分组")?;
+        let mut existing: Vec<ExistingFolderRow> = {
+            let mut stmt = tx
+                .prepare("SELECT id, name, provider_group_id FROM groups WHERE connection_id = ?1 ORDER BY rowid")
+                .map_err(|_| "无法读取现有文件夹")?;
+            stmt.query_map([connection_id], |row| {
+                Ok(ExistingFolderRow {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    provider_group_id: row.get(2)?,
+                })
+            })
+            .map_err(|_| "无法读取现有文件夹")?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "无法读取现有文件夹")?
+        };
+
+        let remote_ids: HashSet<&str> = remote_groups.iter().map(|g| g.id.as_str()).collect();
+        let stale_ids: Vec<String> = existing
+            .iter()
+            .filter(|row| {
+                row.provider_group_id
+                    .as_deref()
+                    .is_some_and(|gid| !remote_ids.contains(gid))
+            })
+            .map(|row| row.id.clone())
+            .collect();
+        for stale_id in &stale_ids {
+            tx.execute(
+                "DELETE FROM shardbrowser_bookmarks WHERE connection_id = ?1 AND folder_id = ?2",
+                params![connection_id, stale_id],
+            )
+            .map_err(|_| "无法清理旧分组书签")?;
+            tx.execute(
+                "DELETE FROM groups WHERE id = ?1 AND connection_id = ?2",
+                params![stale_id, connection_id],
+            )
+            .map_err(|_| "无法清理已删除的远端分组")?;
+        }
+        existing.retain(|row| !stale_ids.contains(&row.id));
+
+        for remote in remote_groups {
+            let base_name = sanitize_remote_folder_name(&remote.name);
+            if let Some(index) = existing
+                .iter()
+                .position(|row| row.provider_group_id.as_deref() == Some(remote.id.as_str()))
+            {
+                let row_id = existing[index].id.clone();
+                let desired = disambiguate_folder_name(&existing, &base_name, Some(&row_id));
+                if existing[index].name != desired {
+                    tx.execute(
+                        "UPDATE groups SET name = ?3 WHERE id = ?1 AND connection_id = ?2",
+                        params![row_id, connection_id, desired],
+                    )
+                    .map_err(|_| "无法同步远端分组名称")?;
+                    existing[index].name = desired;
+                }
+                continue;
+            }
+            if let Some(index) = existing
+                .iter()
+                .position(|row| row.provider_group_id.is_none() && row.name == base_name)
+            {
+                let row_id = existing[index].id.clone();
+                tx.execute(
+                    "UPDATE groups SET provider_group_id = ?3 WHERE id = ?1 AND connection_id = ?2",
+                    params![row_id, connection_id, remote.id],
+                )
+                .map_err(|_| "无法关联现有文件夹与远端分组")?;
+                existing[index].provider_group_id = Some(remote.id.clone());
+                continue;
+            }
+            let new_id = Uuid::new_v4().to_string();
+            let desired = disambiguate_folder_name(&existing, &base_name, None);
+            tx.execute(
+                "INSERT INTO groups (id, provider_id, connection_id, name, note, color, icon, provider_group_id)
+                 VALUES (?1, ?2, ?3, ?4, '', NULL, 'folder', ?5)",
+                params![new_id, provider_id.as_str(), connection_id, desired, remote.id],
+            )
+            .map_err(|_| "无法创建同步文件夹")?;
+            existing.push(ExistingFolderRow {
+                id: new_id,
+                name: desired,
+                provider_group_id: Some(remote.id.clone()),
+            });
+        }
+        tx.commit().map_err(|_| "无法提交远端分组同步")?;
+        self.list_for_connection(connection_id)
     }
 
     pub fn update(
@@ -358,6 +549,51 @@ fn unique_folder_name(
     Ok(())
 }
 
+fn sanitize_remote_folder_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(40)
+        .collect();
+    if cleaned.trim().is_empty() {
+        "默认分组".into()
+    } else {
+        cleaned.trim().into()
+    }
+}
+
+#[derive(Clone)]
+struct ExistingFolderRow {
+    id: String,
+    name: String,
+    provider_group_id: Option<String>,
+}
+
+fn disambiguate_folder_name(
+    rows: &[ExistingFolderRow],
+    base: &str,
+    self_id: Option<&str>,
+) -> String {
+    let taken = |candidate: &str| {
+        rows.iter()
+            .any(|row| self_id != Some(row.id.as_str()) && row.name == candidate)
+    };
+    if !taken(base) {
+        return base.to_owned();
+    }
+    for index in 2..=999 {
+        let suffix = format!(" ({index})");
+        let max_base = 40usize.saturating_sub(suffix.chars().count());
+        let prefix: String = base.chars().take(max_base).collect();
+        let candidate = format!("{prefix}{suffix}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    Uuid::new_v4().to_string()[..8].to_owned()
+}
+
 fn validate(name: &str, note: &str) -> Result<(String, String), String> {
     let name = name.trim();
     let note = note.trim();
@@ -365,6 +601,18 @@ fn validate(name: &str, note: &str) -> Result<(String, String), String> {
         return Err("文件夹名称需要 1 至 40 字，备注最多 120 字".into());
     }
     Ok((name.into(), note.into()))
+}
+
+pub(crate) fn validate_folder_draft(
+    name: &str,
+    note: &str,
+    appearance: Option<&FolderAppearance>,
+) -> Result<(String, String), String> {
+    let validated = validate(name, note)?;
+    if let Some(appearance) = appearance {
+        appearance.validate()?;
+    }
+    Ok(validated)
 }
 
 /// Native Folder response consumed by desktop-v2.
@@ -378,9 +626,11 @@ pub struct Folder {
     pub window_count: u32,
     pub color: Option<String>,
     pub icon: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_group_id: Option<String>,
 }
 
-fn folder_error(message: String) -> BrowserError {
+pub(crate) fn folder_error(message: String) -> BrowserError {
     BrowserError::new("folder_failed", message)
 }
 
@@ -398,6 +648,7 @@ impl From<Group> for Folder {
             window_count: group.window_count,
             color: group.color,
             icon: group.icon,
+            provider_group_id: group.provider_group_id,
         }
     }
 }
@@ -405,22 +656,20 @@ impl From<Group> for Folder {
 #[tauri::command]
 pub async fn browser_folder_list(
     state: tauri::State<'_, GroupStore>,
+    windows: tauri::State<'_, Arc<super::window_service::WindowService>>,
     connection_id: String,
 ) -> BrowserResult<Vec<Folder>> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        store
-            .list_for_connection(&connection_id)
-            .map(|groups| groups.into_iter().map(Folder::from).collect())
-            .map_err(folder_error)
-    })
-    .await
-    .map_err(folder_interrupted)?
+    let windows = Arc::clone(&windows);
+    tauri::async_runtime::spawn_blocking(move || windows.list_folders(&store, &connection_id))
+        .await
+        .map_err(folder_interrupted)?
 }
 
 #[tauri::command]
 pub async fn browser_folder_create(
     state: tauri::State<'_, GroupStore>,
+    windows: tauri::State<'_, Arc<super::window_service::WindowService>>,
     connection_id: String,
     name: String,
     note: Option<String>,
@@ -428,19 +677,18 @@ pub async fn browser_folder_create(
     icon: Option<String>,
 ) -> BrowserResult<Folder> {
     let store = state.inner().clone();
+    let windows = Arc::clone(&windows);
     tauri::async_runtime::spawn_blocking(move || {
-        store
-            .create_with_appearance(
-                &connection_id,
-                &name,
-                note.as_deref().unwrap_or(""),
-                FolderAppearance {
-                    color,
-                    icon: icon.unwrap_or_else(|| "folder".into()),
-                },
-            )
-            .map(Folder::from)
-            .map_err(folder_error)
+        windows.create_folder(
+            &store,
+            &connection_id,
+            &name,
+            note.as_deref().unwrap_or(""),
+            FolderAppearance {
+                color,
+                icon: icon.unwrap_or_else(|| "folder".into()),
+            },
+        )
     })
     .await
     .map_err(folder_interrupted)?
@@ -449,6 +697,7 @@ pub async fn browser_folder_create(
 #[tauri::command]
 pub async fn browser_folder_update(
     state: tauri::State<'_, GroupStore>,
+    windows: tauri::State<'_, Arc<super::window_service::WindowService>>,
     connection_id: String,
     id: String,
     name: String,
@@ -457,6 +706,7 @@ pub async fn browser_folder_update(
     icon: Option<String>,
 ) -> BrowserResult<()> {
     let store = state.inner().clone();
+    let windows = Arc::clone(&windows);
     tauri::async_runtime::spawn_blocking(move || {
         let appearance = if color.is_some() || icon.is_some() {
             Some(FolderAppearance {
@@ -466,15 +716,14 @@ pub async fn browser_folder_update(
         } else {
             None
         };
-        store
-            .update_with_appearance(
-                &connection_id,
-                &id,
-                &name,
-                note.as_deref().unwrap_or(""),
-                appearance,
-            )
-            .map_err(folder_error)
+        windows.update_folder(
+            &store,
+            &connection_id,
+            &id,
+            &name,
+            note.as_deref().unwrap_or(""),
+            appearance,
+        )
     })
     .await
     .map_err(folder_interrupted)?
@@ -483,15 +732,13 @@ pub async fn browser_folder_update(
 #[tauri::command]
 pub async fn browser_folder_delete(
     state: tauri::State<'_, GroupStore>,
+    windows: tauri::State<'_, Arc<super::window_service::WindowService>>,
     connection_id: String,
     id: String,
 ) -> BrowserResult<()> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        store
-            .delete_for_connection(&connection_id, &id)
-            .map_err(folder_error)
-    })
-    .await
-    .map_err(folder_interrupted)?
+    let windows = Arc::clone(&windows);
+    tauri::async_runtime::spawn_blocking(move || windows.delete_folder(&store, &connection_id, &id))
+        .await
+        .map_err(folder_interrupted)?
 }

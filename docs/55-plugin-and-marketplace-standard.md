@@ -8,7 +8,7 @@
 | -------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | 源码     | `plugins/<name>/` 下维护 `package.json`、`nexus.plugin.ts` 和 `src/index.ts`。实现源码和 `market/` 留在本地                      |
 | 公共接口 | 通过 `@nexus/plugin-sdk` 声明 manifest、能力和生命周期。主程序与插件共享的类型和 RPC 契约放在 `packages/plugin-contracts/`       |
-| 安装标识 | `id` 使用发布者域名前缀，例如 `com.example.inventory`。发布后保持稳定。宿主清单中的 11 个官方 `studio.*` ID 保留给官方目录       |
+| 安装标识 | `id` 使用发布者域名前缀，例如 `com.example.inventory`。发布后保持稳定。宿主清单中的官方 `studio.*` ID 保留给官方目录             |
 | 版本     | `apiVersion` 当前为 `1`。`version` 和 `minCoreVersion` 使用完整 SemVer。`package.json`、manifest、安装包及目录所列的插件版本一致 |
 | 权限     | 声明所需能力、精确网络域名、浏览器访问、存储范围和密钥槽。宿主按声明和用户授权执行能力检查                                       |
 | 数据     | 用 Raccoon Profile UUID 关联业务数据。插件读写宿主提供的私有目录。凭据和卡密值不得写入 manifest、目录、包或日志                  |
@@ -103,22 +103,24 @@ rtk proxy pnpm run market:publish --catalog catalog-v2.json --dry-run
 
 正式上传时去掉 `--dry-run`。发布脚本校验签名内条目，检查本地安装包的大小和 SHA-256，先上传包、最后上传所选目录。包使用长缓存，目录使用短缓存。目录内所有包已在线且回读字节一致的情况下，可只写入新的目录对象。字段、路径和签名身份应一并核对。
 
-## 官方 11 个插件接入
+## 官方插件接入
 
-官方 `catalog-v2.json` 使用独立的目录签名密钥，为下列包声明付费授权。
+官方 `catalog-v2.json` 使用独立的目录签名密钥，为 12 个付费包声明卡密授权，`studio.account-pool` 作为免费官方基础插件发布（`requiresLicense: false`）。
 
-| 插件 ID                    | 包版本  | 插件最低主程序版本 |
-| -------------------------- | ------- | ------------------ |
-| `studio.address-generator` | `1.3.0` | `0.1.43`           |
-| `studio.ai-image`          | `1.6.5` | `0.1.38`           |
-| `studio.email`             | `1.2.1` | `0.1.35`           |
-| `studio.products`          | `1.1.1` | `0.1.35`           |
-| `studio.proxy-pool`        | `1.1.0` | `0.1.35`           |
-| `studio.sales-agent`       | `1.1.2` | `0.1.35`           |
-| `studio.shared-supply`     | `1.0.3` | `0.1.35`           |
-| `studio.sim8`              | `1.0.6` | `0.1.35`           |
-| `studio.vinted-accounts`   | `1.6.0` | `0.1.43`           |
-| `studio.vinted-monitor`    | `1.1.5` | `0.1.35`           |
-| `studio.window-sync`       | `1.0.2` | `0.1.35`           |
+| 插件 ID                    | 包版本  | 插件最低主程序版本 | 付费门禁 |
+| -------------------------- | ------- | ------------------ | -------- |
+| `studio.account-pool`      | `1.0.0` | `0.2.15`           | 否       |
+| `studio.address-generator` | `1.3.0` | `0.1.43`           | 是       |
+| `studio.ai-image`          | `1.6.5` | `0.1.38`           | 是       |
+| `studio.email`             | `1.2.1` | `0.1.35`           | 是       |
+| `studio.products`          | `1.1.1` | `0.1.35`           | 是       |
+| `studio.proxy-pool`        | `1.3.0` | `0.1.35`           | 是       |
+| `studio.sales-agent`       | `1.1.2` | `0.1.35`           | 是       |
+| `studio.shared-supply`     | `1.0.3` | `0.1.35`           | 是       |
+| `studio.sim8`              | `1.0.6` | `0.1.35`           | 是       |
+| `studio.vinted-accounts`   | `1.6.0` | `0.1.43`           | 是       |
+| `studio.vinted-monitor`    | `1.1.5` | `0.1.35`           | 是       |
+| `studio.virtual-cards`     | `1.0.0` | `0.2.15`           | 是       |
+| `studio.window-sync`       | `1.0.2` | `0.1.35`           | 是       |
 
 插件最低版本与目录版本是两项独立条件。宿主通过目录签名身份识别官方插件发布者，授权地址、发行方和租约公钥来自签名目录。官方签名目录继续使用已有的设备键、租约及插件私有目录，并验证官方服务已签发的省略 `issuerId` 的租约。第三方签名市场的租约必须携带对应的 `issuerId`。

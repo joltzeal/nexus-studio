@@ -2,7 +2,7 @@ import type { BrowserConnection } from '@nexus/contracts/browser'
 import { isKernelVersion } from './cloakbrowser-contract.ts'
 import type { CloakKernelStatus, KernelStatus, ShardKernelRelease } from './api.ts'
 
-export type KernelProvider = 'shardbrowser' | 'cloakbrowser'
+export type KernelProvider = 'shardbrowser' | 'cloakbrowser' | 'camoufox'
 export type KernelUpdatePhase =
   | 'idle'
   | 'checking'
@@ -42,7 +42,7 @@ type KernelUpdateOptions = {
 
 const CACHE_KEY = 'raccoon.kernelUpdates.v1'
 const SIX_HOURS = 6 * 60 * 60 * 1000
-const PROVIDERS: KernelProvider[] = ['shardbrowser', 'cloakbrowser']
+const PROVIDERS: KernelProvider[] = ['shardbrowser', 'cloakbrowser', 'camoufox']
 
 export const KERNEL_UPDATE_CHECK_INTERVAL_MS = SIX_HOURS
 
@@ -95,6 +95,109 @@ export function isLatestKernelInstalled(
   )
 }
 
+export function isCamoufoxKernelVersion(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64) return false
+  if (!/^[A-Za-z0-9.-]+$/.test(value)) return false
+  const dashIndex = value.indexOf('-')
+  const core = dashIndex === -1 ? value : value.slice(0, dashIndex)
+  const pre = dashIndex === -1 ? null : value.slice(dashIndex + 1)
+  if (pre !== null && (pre.length === 0 || pre.includes('-'))) return false
+  const coreParts = core.split('.')
+  if (coreParts.length < 2 || coreParts.length > 4) return false
+  for (const part of coreParts) {
+    if (!/^(?:0|[1-9]\d{0,8})$/.test(part)) return false
+  }
+  if (Number(coreParts[0]) < 100) return false
+  if (pre !== null) {
+    const preParts = pre.split('.')
+    if (preParts.length === 0 || preParts.length > 4) return false
+    for (const part of preParts) {
+      if (!/^[A-Za-z0-9]+$/.test(part)) return false
+      if (/^\d+$/.test(part) && !/^(?:0|[1-9]\d{0,8})$/.test(part)) return false
+    }
+  }
+  return true
+}
+
+export function compareCamoufoxVersions(left: string, right: string): number | null {
+  if (!isCamoufoxKernelVersion(left) || !isCamoufoxKernelVersion(right)) return null
+  const splitVer = (raw: string) => {
+    const idx = raw.indexOf('-')
+    const coreRaw = idx === -1 ? raw : raw.slice(0, idx)
+    const preRaw = idx === -1 ? null : raw.slice(idx + 1)
+    const core = coreRaw.split('.').map((n) => Number(n))
+    while (core.length < 4) core.push(0)
+    const pre = preRaw ? preRaw.split('.') : null
+    return { core, pre }
+  }
+  const a = splitVer(left)
+  const b = splitVer(right)
+  for (let i = 0; i < 4; i += 1) {
+    if (a.core[i] !== b.core[i]) return a.core[i] > b.core[i] ? 1 : -1
+  }
+  if (a.pre === null && b.pre === null) return 0
+  if (a.pre === null) return 1
+  if (b.pre === null) return -1
+  const len = Math.max(a.pre.length, b.pre.length)
+  for (let i = 0; i < len; i += 1) {
+    const x = a.pre[i]
+    const y = b.pre[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    if (x === y) continue
+    const xNum = /^\d+$/.test(x)
+    const yNum = /^\d+$/.test(y)
+    if (xNum && yNum) return Number(x) > Number(y) ? 1 : -1
+    if (xNum !== yNum) return xNum ? -1 : 1
+    return x > y ? 1 : -1
+  }
+  return 0
+}
+
+function validVersionForProvider(provider: KernelProvider, value: unknown): value is string {
+  return provider === 'camoufox' ? isCamoufoxKernelVersion(value) : isKernelVersion(value)
+}
+
+function compareVersionsForProvider(
+  provider: KernelProvider,
+  left: string,
+  right: string,
+): number | null {
+  return provider === 'camoufox'
+    ? compareCamoufoxVersions(left, right)
+    : compareKernelVersions(left, right)
+}
+
+function highestVersionForProvider(
+  provider: KernelProvider,
+  installed: readonly string[],
+): string | null {
+  let highest: string | null = null
+  for (const version of installed) {
+    if (!validVersionForProvider(provider, version)) continue
+    if (
+      highest === null ||
+      (compareVersionsForProvider(provider, version, highest) ?? 0) > 0
+    )
+      highest = version
+  }
+  return highest
+}
+
+function resolveUpdateForProvider(
+  provider: KernelProvider,
+  installed: readonly string[],
+  latestVersion: string | null,
+): 'up_to_date' | 'update_available' | 'unknown' {
+  if (!latestVersion || !validVersionForProvider(provider, latestVersion)) return 'unknown'
+  const isCurrent = installed.some(
+    (version) =>
+      validVersionForProvider(provider, version) &&
+      (compareVersionsForProvider(provider, version, latestVersion) ?? -1) >= 0,
+  )
+  return isCurrent ? 'up_to_date' : 'update_available'
+}
+
 export function resolveKernelUpdate(
   installed: readonly string[],
   latestVersion: string | null,
@@ -142,7 +245,7 @@ function readCache(storage: CacheStorage | null): KernelUpdateCache {
       if (!row || typeof row !== 'object') continue
       const item = row as Record<string, unknown>
       if (
-        isKernelVersion(item.latestVersion) &&
+        validVersionForProvider(provider, item.latestVersion) &&
         typeof item.checkedAt === 'number' &&
         Number.isFinite(item.checkedAt) &&
         item.checkedAt > 0
@@ -176,6 +279,7 @@ export class KernelAutoUpdater {
   private readonly generations: Record<KernelProvider, number> = {
     shardbrowser: 0,
     cloakbrowser: 0,
+    camoufox: 0,
   }
   private cache: KernelUpdateCache
   private snapshots: Record<KernelProvider, KernelUpdateSnapshot>
@@ -202,6 +306,11 @@ export class KernelAutoUpdater {
         ...emptySnapshot(),
         latestVersion: this.cache.cloakbrowser?.latestVersion ?? null,
         checkedAt: this.cache.cloakbrowser?.checkedAt ?? null,
+      },
+      camoufox: {
+        ...emptySnapshot(),
+        latestVersion: this.cache.camoufox?.latestVersion ?? null,
+        checkedAt: this.cache.camoufox?.checkedAt ?? null,
       },
     }
   }
@@ -296,11 +405,15 @@ export class KernelAutoUpdater {
   private async status(
     provider: KernelProvider,
   ): Promise<KernelStatus | CloakKernelStatus> {
-    return provider === 'shardbrowser'
-      ? ((await this.api.call('shardbrowser_kernel_status')) as KernelStatus)
-      : ((await this.api.call('kernel_status', {
-          refresh: false,
-        })) as CloakKernelStatus)
+    if (provider === 'shardbrowser') {
+      return (await this.api.call('shardbrowser_kernel_status')) as KernelStatus
+    }
+    if (provider === 'camoufox') {
+      return (await this.api.call('camoufox_kernel_status')) as KernelStatus
+    }
+    return (await this.api.call('kernel_status', {
+      refresh: false,
+    })) as CloakKernelStatus
   }
 
   private async latest(
@@ -324,10 +437,15 @@ export class KernelAutoUpdater {
           ? ((await this.api.call(
               'shardbrowser_kernel_check_latest',
             )) as ShardKernelRelease)
-          : ((await this.api.call('kernel_check_latest')) as {
-              version: string
-            })
-      if (!isKernelVersion(release.version)) throw new Error('最新内核版本信息无效')
+          : provider === 'camoufox'
+            ? ((await this.api.call(
+                'camoufox_kernel_check_latest',
+              )) as ShardKernelRelease)
+            : ((await this.api.call('kernel_check_latest')) as {
+                version: string
+              })
+      if (!validVersionForProvider(provider, release.version))
+        throw new Error('最新内核版本信息无效')
       if (this.generations[provider] !== generation) return null
       const value = {
         latestVersion: release.version,
@@ -370,7 +488,9 @@ export class KernelAutoUpdater {
     const request =
       provider === 'shardbrowser'
         ? this.api.call('shardbrowser_kernel_download', { priority: 'background' })
-        : this.api.call('kernel_download')
+        : provider === 'camoufox'
+          ? this.api.call('camoufox_kernel_download', { priority: 'background' })
+          : this.api.call('kernel_download')
     this.downloads.set(provider, request)
     void request.then(
       () => {
@@ -398,7 +518,7 @@ export class KernelAutoUpdater {
       const status = await this.status(provider)
       if (this.generations[provider] !== generation) return
       const installed = status.installed.map((kernel) => kernel.version)
-      const installedVersion = highestKernelVersion(installed)
+      const installedVersion = highestVersionForProvider(provider, installed)
       const cached = this.cache[provider]
       const latestVersion =
         cached?.latestVersion ?? this.snapshots[provider].latestVersion
@@ -430,7 +550,7 @@ export class KernelAutoUpdater {
 
       const release = await this.latest(provider, force, generation)
       if (!release || this.generations[provider] !== generation) return
-      const update = resolveKernelUpdate(installed, release.latestVersion)
+      const update = resolveUpdateForProvider(provider, installed, release.latestVersion)
       if (update === 'up_to_date') {
         if (
           provider === 'shardbrowser' &&

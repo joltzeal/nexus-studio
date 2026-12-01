@@ -325,6 +325,8 @@ fn is_skipped_entry(name: &str, file_type: &fs::FileType) -> bool {
             | "SingletonCookie"
             | "SingletonSocket"
             | "RunningChromeVersion"
+            | "parent.lock"
+            | ".parentlock"
     ) || name.starts_with("raccoon.sqlite-")
     {
         return true;
@@ -631,6 +633,7 @@ fn rebase_workspace_paths(
     rebase_receipt_dir(&profiles, source, destination)?;
     rebase_receipt_dir(&profiles.join("shardbrowser"), source, destination)?;
     rebase_receipt_dir(&profiles.join("aliasmode"), source, destination)?;
+    rebase_receipt_dir(&profiles.join("camoufox"), source, destination)?;
     Ok(())
 }
 

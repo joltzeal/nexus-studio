@@ -1,13 +1,14 @@
 import { t } from "../../shared/i18n";
 import {
-  AddIcon, ChangePasswordIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon, CopyIcon, DeleteIcon, DownloadIcon, EditIcon, FolderIcon, FolderMinusIconApp, IdCardIcon,
-  PasswordIcon, PeekIcon, PinIconApp, PlayIcon, RegenerateIcon, RemovePasswordIcon, RenameIcon, RouteIcon, StopIcon, SyncIcon, SyncedIcon, SyncOffIcon, TagIcon,
+  AddIcon, ChangePasswordIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon, ColumnsIcon, CopyIcon, DeleteIcon, DisplayIcon, DownloadIcon, EditIcon, EyeOffIcon, FolderIcon, FolderMinusIconApp, IdCardIcon,
+  PasswordIcon, PeekIcon, PinIconApp, PlayIcon, RegenerateIcon, RefreshIcon, RemovePasswordIcon, RenameIcon, RouteIcon, StopIcon, SyncIcon, SyncedIcon, SyncOffIcon, TagIcon,
   TemplateIcon, UnpinIconApp, UploadIcon,
 } from "../../shared/icons";
 import { syncConnected, useSync } from "../../entities/sync";
 import { openHereInstead, setProfilesSync } from "../profile-sync";
 import { processList, profileFocusWindow } from "../../entities/profile";
 import { clip } from "../../shared/lib/clipboard";
+import { confirmModal } from "../../shared/lib/confirm";
 import { toast } from "../../shared/model/toast";
 import { useNav } from "../../shared/model/navigation";
 import { defineCommands, type Command, type RunFrom, type Subject } from "../../shared/commands";
@@ -23,6 +24,13 @@ import { passwordsOn } from "../../entities/settings";
 import { isNativeRaccoon } from "../../raccoon/runtime";
 import { workspace } from "../../raccoon/store";
 import { openNativeAttachProfiles } from "../../raccoon/attach/store";
+import { launchNativeHeadless } from "../../raccoon/profile-adapter";
+import {
+  nativeBitBrowserArrange,
+  nativeBitBrowserClearCache,
+  nativeBitBrowserClearCookies,
+  nativeBitBrowserResetClosing,
+} from "../../raccoon/profile-cookies-api";
 
 const data = () => useProfile.getState();
 const ui = () => useProfileUi.getState();
@@ -93,6 +101,8 @@ const stopFirst = (s: Subject) =>
   metas(s).some((p) => isNativeRaccoon() && p.nativeState !== undefined && p.nativeState !== "stopped")
     ? t("profileRow.stopFirst")
     : null;
+const activeNativeProvider = () =>
+  workspace.state.connections.find((row) => row.id === workspace.state.connectionId)?.providerId ?? null;
 
 /// Every run follows the registry's contract (`Command.run`): the ids a run
 /// answers with are the ones that failed, which its own toast already names,
@@ -121,6 +131,24 @@ export const PROFILE_COMMANDS: readonly Command[] = [
       // One: startStop resolves to the reason it failed, or null (C25).
       if (s.ids.length === 1 && idle.length === 1) return (await data().startStop(idle[0])) !== null ? [idle[0].id] : [];
       return data().launchMany(idle.map((p) => p.id));
+    },
+  },
+  {
+    ...LIST, id: "profile.startHeadless", scope: "selection", group: "run", icon: EyeOffIcon,
+    label: () => t("raccoon.bitCommands.startHeadless"),
+    surfaces: ["rowMenu", "bulkMore", "palette", "paletteActions"],
+    when: (s) => {
+      if (!isNativeRaccoon()) return false;
+      const provider = activeNativeProvider();
+      return (provider === "bitbrowser" || provider === "shardbrowser" || provider === "cloakbrowser") && s.ids.some((id) => !isRunning(id));
+    },
+    disabled: (s) => {
+      if (s.ids.length > 0 && s.ids.every(isRunning)) return t("commands.alreadyRunning");
+      return stopFirst({ ids: s.ids.filter((id) => !isRunning(id)) });
+    },
+    run: async (s) => {
+      const idle = s.ids.filter((id) => !isRunning(id));
+      return launchNativeHeadless(idle);
     },
   },
   {
@@ -463,6 +491,79 @@ export const PROFILE_COMMANDS: readonly Command[] = [
     run: async (s) => { const p = metas(s)[0]; if (p) await data().importCookies(p); },
   },
   {
+    ...LIST, id: "profile.clearCookies", scope: "active", group: "copy", icon: DeleteIcon,
+    label: () => t("raccoon.bitCommands.clearCookies"),
+    surfaces: ["rowMenu", "paletteActions", "peekMenu"],
+    when: (s) => isNativeRaccoon() && s.ids.length === 1 && metas(s).some((p) => p.providerId === "bitbrowser"),
+    disabled: stopFirst,
+    run: async (s) => {
+      const p = metas(s)[0];
+      if (!p) return;
+      const yes = await confirmModal({
+        title: t("raccoon.bitCommands.clearCookiesTitle", { name: p.name }),
+        message: t("raccoon.bitCommands.clearCookiesMessage"),
+        confirmLabel: t("raccoon.bitCommands.clearCookiesConfirm"),
+        danger: true,
+      });
+      if (!yes) return;
+      try {
+        await nativeBitBrowserClearCookies(p.id);
+        toast.ok(t("raccoon.bitCommands.cookiesCleared", { name: p.name }));
+      } catch (error) {
+        toast.fail({ title: t("raccoon.bitCommands.clearCookiesFailed"), detail: error });
+        return [p.id];
+      }
+    },
+  },
+  {
+    ...LIST, id: "profile.clearCache", scope: "selection", group: "organize", icon: DeleteIcon,
+    label: () => t("raccoon.bitCommands.clearCache"),
+    surfaces: ["rowMenu", "bulkMore", "paletteActions", "peekMenu"],
+    when: (s) => isNativeRaccoon() && s.ids.length > 0 && metas(s).every((p) => p.providerId === "bitbrowser"),
+    disabled: stopFirst,
+    run: async (s) => {
+      const list = metas(s);
+      if (list.length === 0) return;
+      const yes = await confirmModal({
+        title: list.length === 1
+          ? t("raccoon.bitCommands.clearCacheOneTitle", { name: list[0].name })
+          : t("raccoon.bitCommands.clearCacheManyTitle", { n: list.length }),
+        message: t("raccoon.bitCommands.clearCacheMessage"),
+        confirmLabel: t("raccoon.bitCommands.clearCacheConfirm"),
+        danger: true,
+      });
+      if (!yes) return;
+      try {
+        const cleared = await nativeBitBrowserClearCache(list.map((p) => p.id));
+        toast.ok(
+          cleared === 1
+            ? t("raccoon.bitCommands.cacheClearedOne")
+            : t("raccoon.bitCommands.cacheClearedMany", { n: cleared }),
+        );
+      } catch (error) {
+        toast.fail({ title: t("raccoon.bitCommands.clearCacheFailed"), detail: error });
+        return list.map((p) => p.id);
+      }
+    },
+  },
+  {
+    ...LIST, id: "profile.resetClosingState", scope: "active", group: "run", icon: RefreshIcon,
+    label: () => t("raccoon.bitCommands.resetClosingState"),
+    surfaces: ["rowMenu", "paletteActions", "peekMenu"],
+    when: (s) => isNativeRaccoon() && s.ids.length === 1 && !s.ids.some(isLive) && metas(s).some((p) => p.providerId === "bitbrowser"),
+    run: async (s) => {
+      const p = metas(s)[0];
+      if (!p) return;
+      try {
+        await nativeBitBrowserResetClosing(p.id);
+        toast.ok(t("raccoon.bitCommands.closingStateReset", { name: p.name }));
+      } catch (error) {
+        toast.fail({ title: t("raccoon.bitCommands.resetClosingFailed"), detail: error });
+        return [p.id];
+      }
+    },
+  },
+  {
     ...LIST, id: "profile.trash", scope: "selection", group: "danger", icon: DeleteIcon, danger: true,
     // A team's go to its server's Trash for 30 days, after a question.
     label: () => (inTeam() ? t("commands.delete") : t("commands.moveToTrash")), keys: ["Delete", "Backspace"], keysJoin: "or",
@@ -557,6 +658,79 @@ export const PROFILE_COMMANDS: readonly Command[] = [
     disabled: () => workspace.attachBlockReason(),
     run: async () => {
       if (await useNav.getState().setSection("profiles")) openNativeAttachProfiles();
+    },
+  },
+  {
+    ...LIST, id: "profile.syncAllVendor", scope: "page", group: "create", icon: SyncedIcon,
+    label: () => t("raccoon.bitCommands.syncAllVendor"),
+    surfaces: ["pageMenu", "palette"],
+    when: () => {
+      if (!isNativeRaccoon()) return false;
+      const conn = workspace.state.connections.find((row) => row.id === workspace.state.connectionId);
+      return !!conn?.capabilities.attach;
+    },
+    disabled: () => workspace.attachBlockReason(),
+    run: async () => {
+      try {
+        const created = await workspace.syncAllVendorProfiles();
+        toast.saved(
+          created.length === 0
+            ? t("raccoon.attach.syncAllUpToDate")
+            : created.length === 1
+              ? t("raccoon.attach.attachedOne")
+              : t("raccoon.attach.attachedMany", { n: created.length }),
+        );
+      } catch (error) {
+        toast.fail({ title: t("raccoon.attach.failed"), detail: error });
+      }
+    },
+  },
+  {
+    ...LIST, id: "profile.arrangeGrid", scope: "page", group: "run", icon: ColumnsIcon,
+    label: () => t("raccoon.bitCommands.arrangeGrid"),
+    surfaces: ["pageMenu", "bulkMore", "palette"],
+    when: () => isNativeRaccoon() && activeNativeProvider() === "bitbrowser",
+    disabled: (s) => {
+      if (!workspace.state.probe?.connected) return workspace.state.probe?.message ?? null;
+      if (s.ids.length > 0 && !s.ids.some(isLive)) return t("commands.notRunning");
+      return null;
+    },
+    run: async (s) => {
+      try {
+        const ids = s.ids.length > 0 ? s.ids.filter(isLive) : undefined;
+        const count = await nativeBitBrowserArrange("box", ids);
+        toast.ok(
+          count === 1
+            ? t("raccoon.bitCommands.arrangedOne")
+            : t("raccoon.bitCommands.arrangedMany", { n: count }),
+        );
+      } catch (error) {
+        toast.fail({ title: t("raccoon.bitCommands.arrangeFailed"), detail: error });
+      }
+    },
+  },
+  {
+    ...LIST, id: "profile.arrangeDiagonal", scope: "page", group: "run", icon: DisplayIcon,
+    label: () => t("raccoon.bitCommands.arrangeDiagonal"),
+    surfaces: ["pageMenu", "bulkMore", "palette"],
+    when: () => isNativeRaccoon() && activeNativeProvider() === "bitbrowser",
+    disabled: (s) => {
+      if (!workspace.state.probe?.connected) return workspace.state.probe?.message ?? null;
+      if (s.ids.length > 0 && !s.ids.some(isLive)) return t("commands.notRunning");
+      return null;
+    },
+    run: async (s) => {
+      try {
+        const ids = s.ids.length > 0 ? s.ids.filter(isLive) : undefined;
+        const count = await nativeBitBrowserArrange("diagonal", ids);
+        toast.ok(
+          count === 1
+            ? t("raccoon.bitCommands.arrangedOne")
+            : t("raccoon.bitCommands.arrangedMany", { n: count }),
+        );
+      } catch (error) {
+        toast.fail({ title: t("raccoon.bitCommands.arrangeFailed"), detail: error });
+      }
     },
   },
   // Edit view: a custom View's own filters are locked on the list; this opens

@@ -12,8 +12,8 @@
 
 旧桌面入口 `apps/desktop/src/lib/platform/kernel-auto-update.ts` 和 v2
 `apps/desktop-v2/src/raccoon/kernel-update.ts` 实现同一套 `KernelAutoUpdater`
-规则；实验室页面只消费状态快照，不各自发起版本检查或下载。规则适用于
-ShardBrowser 与 CloakBrowser：
+规则；实验室页面只消费状态快照（v2 的 Camoufox 另保留显式检查更新与前台下载最新按钮）。规则适用于
+ShardBrowser、CloakBrowser 与 v2 中的 Camoufox：
 
 - 应用加载已启用连接后静默检查；每个 Provider 最多每 6 小时重新查询一次官方版本，
   成功结果只缓存版本和检查时间，不把缓存当成内核或安装证据。
@@ -60,8 +60,10 @@ v2 其他 Provider 标签的禁用状态按现有接入范围保留。
 已安装清单；AliasMode Chromium / Firefox 仍沿用各自页面进度，已知百分比使用后端
 上报值。AliasMode 重访时也轮询准备阶段，完成后刷新本机清单。
 
-> 0.2 页面现状：在「应用设置 → 实验室」的 CloakBrowser、ShardBrowser 与 AliasMode
-> 标签页分别启用接入、查看自动更新状态并删除已安装版本；AliasMode 内按 Chromium / Firefox 分开管理。Camoufox 标签页仅占位。
+> 0.2 页面现状：在「应用设置 → 实验室」的 CloakBrowser、ShardBrowser、AliasMode 与 Camoufox
+> 标签页分别启用接入、查看更新状态并删除已安装版本；AliasMode 内按 Chromium / Firefox 分开管理。
+> 四个受管内核的检查更新、下载、前台准备与官方指纹库同步命令均受 `raccoon.laboratory` 卡密租约门禁保护；
+> 未激活或到期时应用壳不发起后台静默检查/下载，Rust 命令入口亦直接拒绝，但保留本地清单读取（`*_status`）与未绑定版本删除。
 > 旧桌面入口采用同一静默更新规则，页面只显示状态、进度和删除，不提供更新或版本输入。
 > 页面不展示缓存目录、可执行文件路径。下文的「应用设置 → 浏览器内核」指
 > 0.1 版历史页面位置，不代表 0.2 的独立设置入口。
@@ -105,12 +107,13 @@ SDK 未报告传输量时只显示阶段，不生成估计进度。离开设置�
 
 内置 Provider 的 `KernelService` 托管 Node 适配器，提供以下命令：
 
-| 命令                  | 输入                       | 结果                                               |
-| --------------------- | -------------------------- | -------------------------------------------------- |
-| `kernel_status`       | `refresh: boolean`         | 本地目录、平台、安装清单、激活码配置标志和当前任务 |
-| `kernel_check_latest` | 无                         | 官方当前平台的 `{ version, platform, checkedAt }`  |
-| `kernel_download`     | `version?: string \| null` | 成功准备后的 Chrome 显示版本；失败返回可操作错误   |
-| `kernel_delete`       | `version: string`          | 确认无窗口绑定和待确认操作后删除本机版本           |
+| 命令                            | 输入                                                        | 结果                                                      |
+| ------------------------------- | ----------------------------------------------------------- | --------------------------------------------------------- |
+| `kernel_status`                 | `refresh: boolean`                                          | 本地目录、平台、安装清单、激活码配置标志和当前任务        |
+| `kernel_check_latest`           | `channel?: "stable" \| "preview"`（默认 `"stable"`）        | 官方当前平台对应通道的 `{ version, platform, checkedAt }` |
+| `kernel_download`               | `version?: string \| null, channel?: "stable" \| "preview"` | 成功准备后的 Chrome 显示版本；失败返回可操作错误          |
+| `kernel_delete`                 | `version: string`                                           | 确认无窗口绑定和待确认操作后删除本机版本                  |
+| `cloakbrowser_font_diagnostics` | 无                                                          | 宿主机各目标操作系统常用字体覆盖率与缺失字体诊断          |
 
 ShardBrowser 使用独立命令：
 
@@ -166,6 +169,17 @@ Firefox 的官方发行仓库为 [AliasMode Firefox](https://github.com/aliasmod
 已创建窗口的引擎、内核版本、操作系统、CPU 数量与种子固定；删除内核前检查
 该引擎下的窗口绑定。Firefox 不提供 CDP 自动化能力。
 
+Camoufox 使用独立命令管理官方 [daijro/camoufox](https://github.com/daijro/camoufox) 发行包（无需激活码，支持 SemVer 预发布版本如 `135.0.1-beta.24` / `146.0-beta.25`）：
+
+| 命令                           | 输入        | 结果                                                                        |
+| ------------------------------ | ----------- | --------------------------------------------------------------------------- |
+| `camoufox_kernel_status`       | 无          | 平台、已安装完整版本清单、活动下载阶段、字节进度和错误                      |
+| `camoufox_kernel_check_latest` | 无          | 读取 GitHub Releases 最新支持构建 `{ version, platform, checkedAt }`        |
+| `camoufox_kernel_download`     | `priority?` | 后台或前台（`foreground` 可抢占静默更新）下载、SHA-256 与 `properties` 校验 |
+| `camoufox_kernel_ensure`       | `version?`  | 前台解析可用内核；显式版本必须已安装，空选择可等待前台下载完成              |
+| `camoufox_kernel_cancel`       | 无          | 请求取消活动任务；清理临时目录后进入 `cancelled`                            |
+| `camoufox_kernel_delete`       | `version`   | 确认无 Profile 绑定和待确认操作后删除本机版本                               |
+
 `kernel_download` 省略版本或传 `null` 时重新检查并下载最新稳定版；
 传完整包版本时只准备该包，不因失败回退最新版本。后一种精确能力仅用于内部窗口
 创建/恢复或测试契约，实验室自动更新只调用无版本的最新稳定版下载，不暴露版本输入。
@@ -187,8 +201,8 @@ Firefox 的官方发行仓库为 [AliasMode Firefox](https://github.com/aliasmod
 任务状态是内存状态，内核文件保存在磁盘，激活码继续由 Rust 从明文 SQLite 读取。
 
 桌面 v2 的 Tauri 标识固定为 `com.raccoon.desktop`，实验室内核位于系统应用数据目录的
-`v2/cloakbrowser/`、`v2/shardbrowser-kernels/`、`v2/aliasmode-kernels/` 和
-`v2/aliasmode-firefox-kernels/`。macOS 的根目录为
+`v2/cloakbrowser/`、`v2/shardbrowser-kernels/`、`v2/aliasmode-kernels/`、
+`v2/aliasmode-firefox-kernels/` 和 `v2/camoufox-kernels/`。macOS 的根目录为
 `~/Library/Application Support/com.raccoon.desktop/v2/`。同一标识启动的 dev 实例重用这些目录，
 退出应用不会删除已完成并通过完整性检查的内核；下载进度与临时解压目录不作为已安装版本保留。
 这只保存内核文件，不改变 Profile、SQLite、授权或其他应用数据的目录与归属。
@@ -218,11 +232,11 @@ Rust 同时排空 stdout 和 stderr，避免下载过程因管道写满卡住，
 
 ## 最新版本检查与后台下载
 
-版本查询使用 SDK 0.6.3 本身使用的官方接口
-`https://cloakbrowser.dev/api/download/version`，通过 `X-Platform` 指定当前平台，
-只接受稳定通道的完整数字包版本。查询由 Rust 启动 Node 的 `latest` 操作，
+版本查询使用 SDK 0.7.3 本身使用的官方接口
+`https://cloakbrowser.dev/api/download/version`（`preview` 通道附加 `?channel=preview`），通过 `X-Platform` 指定当前平台，
+只接受完整数字包版本。应用后台静默更新固定查询并下载 `stable` 通道；v2 实验室支持显式切换 `stable` / `preview` 通道查看与获取对应通道的最新内核，同时提供宿主机跨平台字体完备性诊断（`cloakbrowser_font_diagnostics`）。查询由 Rust 启动 Node 的 `latest` 操作，
 沿用应用代理；15 秒请求截止时间覆盖响应读取，元数据最多 16 KiB，
-拒绝重定向、非成功状态、无效版本与非稳定通道。查询不使用 SDK 的一小时磁盘缓存。
+拒绝重定向、非成功状态与无效版本。查询不使用 SDK 的一小时磁盘缓存。
 
 静默更新检测到本机版本低于最新版本后，通过 `KernelService::download(None)` 进入
 Node 的 `download` 操作；用户不需要点击按钮或指定版本。

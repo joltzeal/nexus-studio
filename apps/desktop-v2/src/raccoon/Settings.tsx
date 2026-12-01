@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Button,
   DialogModal,
+  Input,
   ProgressBar,
   SegmentControl,
   Switch,
@@ -47,7 +48,15 @@ import { useMotion } from '../shared/model/motion'
 import { NativeAutomationApiSettings } from './automation/ApiSettings'
 import { CloakBrowserLab } from './CloakBrowserLab'
 import { AliasModeLab } from './AliasModeLab'
-import { BitBrowserGuide, useBitBrowserLauncher } from './BitBrowserGuide'
+import { CamoufoxLab } from './CamoufoxLab'
+import { LaboratoryGate } from './LaboratoryGate'
+import { isLaboratoryLicensed, useLaboratoryLicense } from './laboratory-license'
+import {
+  BitBrowserGuide,
+  useBitBrowserEndpointEditor,
+  useBitBrowserLauncher,
+} from './BitBrowserGuide'
+import { toast } from '../shared/model/toast'
 import { useLabUnlock } from './app-meta'
 import { useKernelUpdate } from './kernel-updates'
 
@@ -196,6 +205,9 @@ export function NativeSettingsPage() {
     (row) => row.providerId === 'cloakbrowser',
   )
   const aliasConnection = state.connections.find((row) => row.providerId === 'aliasmode')
+  const camoufoxConnection = state.connections.find(
+    (row) => row.providerId === 'camoufox',
+  )
   const bitConnection = state.connections.find((row) => row.providerId === 'bitbrowser')
   const workspaceBitProbe =
     bitConnection && state.connectionId === bitConnection.id ? state.probe : null
@@ -208,7 +220,8 @@ export function NativeSettingsPage() {
   const t = useT()
   const settingsTabs = getSettingsTabs(t)
   const labUnlocked = useLabUnlock((state) => state.unlocked)
-  const unlockLab = useLabUnlock((state) => state.unlock)
+  const labStatus = useLaboratoryLicense((state) => state.status)
+  const labLicensed = isLaboratoryLicensed(labStatus)
   const tabs = labUnlocked
     ? settingsTabs
     : settingsTabs.filter((row) => row.value !== 'laboratory')
@@ -216,12 +229,31 @@ export function NativeSettingsPage() {
     void useNav.getState().openSettings(value)
   }
   useEffect(() => {
-    if (tab === 'laboratory' && !labUnlocked) unlockLab()
-  }, [tab, labUnlocked, unlockLab])
+    if (tab === 'laboratory' && !labUnlocked) {
+      void useNav.getState().openSettings('general')
+    }
+  }, [tab, labUnlocked])
   const [draftEnabled, setDraftEnabled] = useState<boolean | null>(null)
   const [draftCloakEnabled, setDraftCloakEnabled] = useState<boolean | null>(null)
   const [draftAliasEnabled, setDraftAliasEnabled] = useState<boolean | null>(null)
+  const [draftCamoufoxEnabled, setDraftCamoufoxEnabled] = useState<boolean | null>(null)
+  useEffect(() => {
+    if (labLicensed) return
+    if (draftEnabled === true) setDraftEnabled(null)
+    if (draftCloakEnabled === true) setDraftCloakEnabled(null)
+    if (draftAliasEnabled === true) setDraftAliasEnabled(null)
+    if (draftCamoufoxEnabled === true) setDraftCamoufoxEnabled(null)
+    setDeleteBlocked(false)
+    setCamoufoxBlocked(false)
+  }, [
+    labLicensed,
+    draftEnabled,
+    draftCloakEnabled,
+    draftAliasEnabled,
+    draftCamoufoxEnabled,
+  ])
   const [deleteBlocked, setDeleteBlocked] = useState(false)
+  const [camoufoxBlocked, setCamoufoxBlocked] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [kernelAction, setKernelAction] = useState<KernelAction | null>(null)
@@ -236,13 +268,17 @@ export function NativeSettingsPage() {
   const [bitGroups, setBitGroups] = useState<{ id: string; name: string }[]>([])
   const [bitError, setBitError] = useState<string | null>(null)
   const [bitProbe, setBitProbe] = useState<typeof workspaceBitProbe>(workspaceBitProbe)
+  const [syncingBit, setSyncingBit] = useState(false)
   const bitLauncher = useBitBrowserLauncher()
+  const bitEndpoint = useBitBrowserEndpointEditor()
   const actionLock = useRef(false)
   const savingLock = useRef(false)
   const enabled = draftEnabled ?? savedEnabled
   const cloakEnabled = draftCloakEnabled ?? savedCloakEnabled
   const savedAliasEnabled = aliasConnection?.enabled ?? false
   const aliasEnabled = draftAliasEnabled ?? savedAliasEnabled
+  const savedCamoufoxEnabled = camoufoxConnection?.enabled ?? false
+  const camoufoxEnabled = draftCamoufoxEnabled ?? savedCamoufoxEnabled
   // A failed save can already have persisted the switch before its readback
   // fails. Keep the draft and Save bar until a complete save succeeds.
   const settingsDirty =
@@ -252,6 +288,9 @@ export function NativeSettingsPage() {
   const cloakDirty =
     draftCloakEnabled !== null &&
     (cloakEnabled !== savedCloakEnabled || saveError !== null || saving)
+  const camoufoxDirty =
+    draftCamoufoxEnabled !== null &&
+    (camoufoxEnabled !== savedCamoufoxEnabled || saveError !== null || saving)
   const dirty =
     settingsDirty ||
     networkDirty ||
@@ -259,7 +298,8 @@ export function NativeSettingsPage() {
       (enabled !== savedEnabled || saveError !== null || saving)) ||
     (draftAliasEnabled !== null &&
       (aliasEnabled !== savedAliasEnabled || saveError !== null || saving)) ||
-    cloakDirty
+    cloakDirty ||
+    camoufoxDirty
   const currentSettings = draftSettings ?? settings
   const currentNetwork = draftNetwork ?? network
   const probeProblem = currentSettings
@@ -415,6 +455,28 @@ export function NativeSettingsPage() {
     }
   }
 
+  const syncAllBitProfiles = async () => {
+    if (!bitConnection || syncingBit || saving) return
+    setSyncingBit(true)
+    setBitError(null)
+    try {
+      const created = await workspace.syncAllVendorProfiles(bitConnection.id)
+      toast.saved(
+        created.length === 0
+          ? t('raccoon.attach.syncAllUpToDate')
+          : created.length === 1
+            ? t('raccoon.attach.attachedOne')
+            : t('raccoon.attach.attachedMany', { n: created.length }),
+      )
+    } catch (error) {
+      const parsed = nativeError(error)
+      setBitError(parsed.message)
+      toast.fail({ title: t('raccoon.attach.failed'), detail: parsed })
+    } finally {
+      setSyncingBit(false)
+    }
+  }
+
   useEffect(() => {
     let active = true
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -443,7 +505,13 @@ export function NativeSettingsPage() {
   }, [state.kernels?.downloading, updateDownloading])
 
   useEffect(() => {
-    if (tab !== 'laboratory' || labTab !== 'shardbrowser' || !connection?.enabled) return
+    if (
+      !labLicensed ||
+      tab !== 'laboratory' ||
+      labTab !== 'shardbrowser' ||
+      !connection?.enabled
+    )
+      return
     let active = true
     let timer: ReturnType<typeof setTimeout> | undefined
     const read = async () => {
@@ -477,7 +545,7 @@ export function NativeSettingsPage() {
       active = false
       clearTimeout(timer)
     }
-  }, [tab, labTab, connection?.enabled, connection?.id])
+  }, [labLicensed, tab, labTab, connection?.enabled, connection?.id])
 
   const save = async () => {
     if (savingLock.current || actionLock.current || probeProblem !== null) return false
@@ -520,6 +588,10 @@ export function NativeSettingsPage() {
         await workspace.enable('shardbrowser', enabled)
         setDraftEnabled(null)
       }
+      if (draftCamoufoxEnabled !== null) {
+        await workspace.enable('camoufox', camoufoxEnabled)
+        setDraftCamoufoxEnabled(null)
+      }
       return true
     } catch (error) {
       setSaveError(nativeError(error).message)
@@ -535,6 +607,7 @@ export function NativeSettingsPage() {
     setDraftEnabled(null)
     setDraftCloakEnabled(null)
     setDraftAliasEnabled(null)
+    setDraftCamoufoxEnabled(null)
     setDraftSettings(null)
     setDraftNetwork(null)
     setSaveError(null)
@@ -585,6 +658,49 @@ export function NativeSettingsPage() {
     setDeleteError(null)
   }
 
+  const labTabMeta = {
+    cloakbrowser: {
+      name: 'CloakBrowser',
+      enableTitle: t('raccoon.cloakLab.enableTitle'),
+      savedEnabled: savedCloakEnabled,
+      draftEnabled: cloakEnabled,
+      setDraft: (value: boolean) => {
+        setDraftCloakEnabled(value ? null : false)
+        setSaveError(null)
+      },
+    },
+    aliasmode: {
+      name: 'AliasMode',
+      enableTitle: t('raccoon.aliasLab.enableTitle'),
+      savedEnabled: savedAliasEnabled,
+      draftEnabled: aliasEnabled,
+      setDraft: (value: boolean) => {
+        setDraftAliasEnabled(value ? null : false)
+        setSaveError(null)
+      },
+    },
+    shardbrowser: {
+      name: 'ShardBrowser',
+      enableTitle: t('raccoon.settings.enableShardBrowserTitle'),
+      savedEnabled,
+      draftEnabled: enabled,
+      setDraft: (value: boolean) => {
+        setDraftEnabled(value ? null : false)
+        setSaveError(null)
+      },
+    },
+    camoufox: {
+      name: 'Camoufox',
+      enableTitle: t('raccoon.camoufoxLab.enableTitle'),
+      savedEnabled: savedCamoufoxEnabled,
+      draftEnabled: camoufoxEnabled,
+      setDraft: (value: boolean) => {
+        setDraftCamoufoxEnabled(value ? null : false)
+        setSaveError(null)
+      },
+    },
+  }[labTab]
+
   return (
     <>
       <PageHeader title={t('settings.title')} />
@@ -629,34 +745,77 @@ export function NativeSettingsPage() {
                   {bitProbe && !bitProbe.connected ? (
                     <BitBrowserGuide variant="settings" />
                   ) : (
+                    <SettingRow
+                      id="native-bitbrowser-status"
+                      title={t('raccoon.settings.bitBrowserTitle')}
+                      help={
+                        bitConnection?.endpoint
+                          ? t('raccoon.settings.bitLocalApi', {
+                              endpoint: bitConnection.endpoint,
+                            })
+                          : t('raccoon.settings.bitAlwaysOnHelp')
+                      }
+                      control={() => (
+                        <Button
+                          size="xsmall"
+                          isLoading={bitLauncher.launching}
+                          onClick={() => void bitLauncher.launch()}
+                        >
+                          {t('raccoon.bitGuide.openBitBrowser')}
+                        </Button>
+                      )}
+                      below={
+                        bitError ? (
+                          <p role="alert" className="m-0 text-help text-error-text">
+                            {bitError}
+                          </p>
+                        ) : undefined
+                      }
+                    />
+                  )}
+                  <SettingRow
+                    id="native-bitbrowser-endpoint"
+                    title={t('raccoon.settings.bitEndpointTitle')}
+                    help={t('raccoon.settings.bitEndpointHelp')}
+                    control={({ labelId }) => (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="w-[200px]">
+                          <Input
+                            aria-labelledby={labelId}
+                            value={bitEndpoint.draft}
+                            placeholder={t('raccoon.settings.bitEndpointPlaceholder')}
+                            disabled={bitEndpoint.busy || saving}
+                            onChange={(event) => bitEndpoint.setDraft(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') void bitEndpoint.save()
+                            }}
+                          />
+                        </div>
+                        <Button
+                          size="xsmall"
+                          mode="stroke"
+                          variant="neutral"
+                          isLoading={bitEndpoint.saving}
+                          disabled={!bitEndpoint.dirty || bitEndpoint.detecting || saving}
+                          onClick={() => void bitEndpoint.save()}
+                        >
+                          {t('profileForm.save')}
+                        </Button>
+                        <Button
+                          size="xsmall"
+                          mode="stroke"
+                          variant="neutral"
+                          isLoading={bitEndpoint.detecting}
+                          disabled={bitEndpoint.saving || saving}
+                          onClick={() => void bitEndpoint.detect()}
+                        >
+                          {t('raccoon.bitGuide.autoDetect')}
+                        </Button>
+                      </div>
+                    )}
+                  />
+                  {(!bitProbe || bitProbe.connected) && (
                     <>
-                      <SettingRow
-                        id="native-bitbrowser-status"
-                        title={t('raccoon.settings.bitBrowserTitle')}
-                        help={
-                          bitConnection?.endpoint
-                            ? t('raccoon.settings.bitLocalApi', {
-                                endpoint: bitConnection.endpoint,
-                              })
-                            : t('raccoon.settings.bitAlwaysOnHelp')
-                        }
-                        control={() => (
-                          <Button
-                            size="xsmall"
-                            isLoading={bitLauncher.launching}
-                            onClick={() => void bitLauncher.launch()}
-                          >
-                            {t('raccoon.bitGuide.openBitBrowser')}
-                          </Button>
-                        )}
-                        below={
-                          bitError ? (
-                            <p role="alert" className="m-0 text-help text-error-text">
-                              {bitError}
-                            </p>
-                          ) : undefined
-                        }
-                      />
                       <SettingRow
                         id="native-bitbrowser-group"
                         title={t('raccoon.settings.bitDefaultGroupTitle')}
@@ -684,6 +843,23 @@ export function NativeSettingsPage() {
                               }}
                             />
                           </div>
+                        )}
+                      />
+                      <SettingRow
+                        id="native-bitbrowser-sync"
+                        title={t('raccoon.settings.bitSyncAllTitle')}
+                        help={t('raccoon.settings.bitSyncAllHelp')}
+                        control={() => (
+                          <Button
+                            size="xsmall"
+                            mode="stroke"
+                            variant="neutral"
+                            isLoading={syncingBit}
+                            disabled={!bitProbe?.connected || saving}
+                            onClick={() => void syncAllBitProfiles()}
+                          >
+                            {t('raccoon.settings.bitSyncAllButton')}
+                          </Button>
                         )}
                       />
                     </>
@@ -792,6 +968,7 @@ export function NativeSettingsPage() {
             {tab === 'appearance' && <NativeAppearance />}
             {tab === 'laboratory' && (
               <>
+                <LaboratoryGate disabled={saving} />
                 <Tabs
                   idBase="native-laboratory"
                   aria-label={t('raccoon.settings.labBrowsersLabel')}
@@ -804,7 +981,41 @@ export function NativeSettingsPage() {
                     { value: 'camoufox', label: 'Camoufox' },
                   ]}
                 />
-                {labTab === 'cloakbrowser' && (
+                {!labLicensed ? (
+                  <TabPanel
+                    tabsId="native-laboratory"
+                    value={labTab}
+                    className="flex min-w-0 flex-col gap-3.5"
+                  >
+                    <SettingsGroup title={labTabMeta.name}>
+                      <SettingRow
+                        id={`native-lab-locked-${labTab}`}
+                        title={t('raccoon.labGate.groupTitle')}
+                        help={t('raccoon.labGate.lockedBrowserHelp', {
+                          name: labTabMeta.name,
+                        })}
+                      />
+                      {labTabMeta.savedEnabled && (
+                        <SettingRow
+                          id={`native-lab-locked-disable-${labTab}`}
+                          title={labTabMeta.enableTitle}
+                          help={t('raccoon.labGate.disableWhileLockedHelp')}
+                          control={({ labelId, helpId }) => (
+                            <Switch
+                              aria-labelledby={labelId}
+                              aria-describedby={helpId}
+                              checked={labTabMeta.draftEnabled}
+                              disabled={saving || state.loading}
+                              onChange={(value) => labTabMeta.setDraft(value)}
+                            />
+                          )}
+                        />
+                      )}
+                    </SettingsGroup>
+                  </TabPanel>
+                ) : (
+                  <>
+                    {labTab === 'cloakbrowser' && (
                   <TabPanel
                     tabsId="native-laboratory"
                     value="cloakbrowser"
@@ -852,28 +1063,20 @@ export function NativeSettingsPage() {
                     value="camoufox"
                     className="flex min-w-0 flex-col gap-3.5"
                   >
-                    <SettingsGroup title="Camoufox">
-                      <SettingRow
-                        id="native-camoufox-status"
-                        title={t('raccoon.settings.providerStatusTitle')}
-                        help={t('raccoon.settings.camoufoxStatusHelp')}
-                        control={() => (
-                          <span className="text-help text-text-soft-400">
-                            {t('raccoon.settings.unavailableNow')}
-                          </span>
-                        )}
-                      />
-                      <SettingRow
-                        id="native-camoufox-create"
-                        title={t('raccoon.settings.profileCreationTitle')}
-                        help={t('raccoon.settings.camoufoxCreateHelp')}
-                        control={() => (
-                          <span className="text-help text-text-soft-400">
-                            {t('raccoon.settings.notOpenYet')}
-                          </span>
-                        )}
-                      />
-                    </SettingsGroup>
+                    <CamoufoxLab
+                      connection={camoufoxConnection}
+                      savedEnabled={savedCamoufoxEnabled}
+                      enabled={camoufoxEnabled}
+                      saving={saving}
+                      probe={
+                        state.connectionId === camoufoxConnection?.id ? state.probe : null
+                      }
+                      onToggle={(value) => {
+                        setDraftCamoufoxEnabled(value)
+                        setSaveError(null)
+                      }}
+                      onBlockChange={setCamoufoxBlocked}
+                    />
                   </TabPanel>
                 )}
                 {labTab === 'shardbrowser' && (
@@ -1116,6 +1319,8 @@ export function NativeSettingsPage() {
                     </SettingsGroup>
                   </TabPanel>
                 )}
+                  </>
+                )}
               </>
             )}
           </TabPanel>
@@ -1127,7 +1332,7 @@ export function NativeSettingsPage() {
         error={saveError}
         held={
           probeProblem ??
-          (kernelAction !== null || deleteBlocked
+          (kernelAction !== null || deleteBlocked || camoufoxBlocked
             ? t('raccoon.settings.waitForEngineOp')
             : null)
         }

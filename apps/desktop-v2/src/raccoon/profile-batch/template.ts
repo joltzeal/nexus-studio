@@ -31,7 +31,8 @@ export function initialBatchFields(context: ProfileBatchContext): ProfileBatchFi
     aliasEngine: 'chromium',
     kernelVersion: ['cloakbrowser', 'aliasmode'].includes(context.connection.providerId)
       ? '__latest'
-      : context.connection.providerId === 'shardbrowser'
+      : context.connection.providerId === 'shardbrowser' ||
+          context.connection.providerId === 'camoufox'
         ? (context.kernels[0] ?? '')
         : '',
     note: '',
@@ -81,6 +82,28 @@ export function buildBatchTemplate(
     fingerprintSeed: null,
     aliasEngine: connection.providerId === 'aliasmode' ? fields.aliasEngine : null,
   })
+  if (settings.timezone) {
+    if (settings.timezone.length > 128) throw new Error('时区最多 128 个字符')
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: settings.timezone })
+    } catch {
+      throw new Error('请输入有效的 IANA 时区，例如 Europe/London')
+    }
+  }
+  if (settings.locale) {
+    if (settings.locale.length > 64) throw new Error('语言最多 64 个字符')
+    const tags = settings.locale
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+    if (
+      tags.length === 0 ||
+      tags.length > 8 ||
+      tags.some((tag) => !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(tag))
+    ) {
+      throw new Error('请输入有效语言标签，多语言用逗号分隔，例如 en-US, el-GR')
+    }
+  }
   if (settings.startUrl) {
     const url = new URL(settings.startUrl)
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password)
@@ -129,19 +152,28 @@ export function buildBatchTemplate(
         : {}
     stored._meta = { ...meta, pinned: false, raccoon_tag_ids: tagIds }
     settings.shardbrowser = stored
+    settings.camoufox = null
     if (!context.kernels.includes(fields.kernelVersion))
       throw new Error('请选择已安装的完整内核版本')
   } else if (connection.providerId === 'cloakbrowser') {
     settings.shardbrowser = null
     settings.bitbrowser = null
+    settings.camoufox = null
     if (
       fields.kernelVersion !== '__latest' &&
       !/^\d+(?:\.\d+){3,4}$/.test(fields.kernelVersion)
     )
       throw new Error('请选择完整的 CloakBrowser 内核版本')
+  } else if (connection.providerId === 'camoufox') {
+    settings.shardbrowser = null
+    settings.cloakbrowser = null
+    settings.bitbrowser = null
+    if (!context.kernels.includes(fields.kernelVersion))
+      throw new Error('请选择已安装的完整内核版本')
   } else {
     settings.shardbrowser = null
     settings.cloakbrowser = null
+    settings.camoufox = null
     if (connection.providerId === 'adspower') settings.bitbrowser = null
     if (connection.providerId === 'aliasmode') {
       settings.bitbrowser = null

@@ -661,15 +661,9 @@ pub async fn shardbrowser_profile_cdp(
     profile_id: String,
 ) -> BrowserResult<CdpInfo> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || {
-        state.with_profile_access(&profile_id, || {
-            let connection = connection(&state, &connection_id)?;
-            let record = record(&state, &connection_id, &profile_id)?;
-            state.shard.with_profile_cdp(&connection, &record, Ok)
-        })
-    })
-    .await
-    .map_err(|_| BrowserError::new("task_interrupted", "调试地址读取中断"))?
+    tauri::async_runtime::spawn_blocking(move || state.cdp_info(&connection_id, &profile_id))
+        .await
+        .map_err(|_| BrowserError::new("task_interrupted", "调试地址读取中断"))?
 }
 
 #[tauri::command]
@@ -680,20 +674,34 @@ pub async fn shardbrowser_profile_focus(
 ) -> BrowserResult<()> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
+        let focus_cdp = |info: CdpInfo| -> BrowserResult<()> {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| BrowserError::new("unavailable", "无法初始化窗口显示操作"))?;
+            runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), focus(info))
+                    .await
+                    .map_err(|_| BrowserError::new("unavailable", "显示窗口操作超时"))?
+            })
+        };
+        let target = state
+            .store
+            .get(&profile_id)
+            .map_err(|_| BrowserError::new("not_found", "Profile 不存在"))?;
+        if matches!(
+            target.binding.provider_id,
+            BrowserProviderId::CloakBrowser | BrowserProviderId::BitBrowser
+        ) {
+            let info = state.cdp_info(&connection_id, &profile_id)?;
+            return focus_cdp(info);
+        }
         state.with_profile_access(&profile_id, || {
             let connection = connection(&state, &connection_id)?;
             let record = record(&state, &connection_id, &profile_id)?;
-            state.shard.with_profile_cdp(&connection, &record, |info| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|_| BrowserError::new("unavailable", "无法初始化窗口显示操作"))?;
-                runtime.block_on(async {
-                    tokio::time::timeout(Duration::from_secs(5), focus(info))
-                        .await
-                        .map_err(|_| BrowserError::new("unavailable", "显示窗口操作超时"))?
-                })
-            })
+            state
+                .shard
+                .with_profile_cdp(&connection, &record, focus_cdp)
         })
     })
     .await
@@ -707,14 +715,9 @@ pub async fn shardbrowser_cookies_import(
     profile_id: String,
     cookies: Vec<Cookie>,
 ) -> BrowserResult<usize> {
-    validate(&cookies)?;
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        state.with_profile_access(&profile_id, || {
-            let connection = connection(&state, &connection_id)?;
-            let record = record(&state, &connection_id, &profile_id)?;
-            state.shard.import_cookies(&connection, &record, &cookies)
-        })
+        state.import_profile_cookies(&connection_id, &profile_id, &cookies)
     })
     .await
     .map_err(|_| BrowserError::new("task_interrupted", "Cookie 导入任务中断"))?
@@ -729,43 +732,39 @@ pub async fn shardbrowser_cookies_export_to_file(
 ) -> BrowserResult<usize> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        state.with_profile_access(&profile_id, || {
-            let connection = connection(&state, &connection_id)?;
-            let record = record(&state, &connection_id, &profile_id)?;
-            let parent = path
-                .parent()
-                .filter(|_| path.is_absolute())
-                .ok_or_else(invalid)?;
-            let directory = std::fs::canonicalize(parent).map_err(|_| storage())?;
-            // A JSON export must never replace managed databases, kernel files
-            // or a Profile's receipts when the user chooses a destination.
-            let managed = state.store.root().parent().ok_or_else(storage)?;
-            if directory.starts_with(std::fs::canonicalize(managed).map_err(|_| storage())?) {
-                return Err(BrowserError::new(
-                    "invalid_config",
-                    "请将 Cookie 导出到应用数据目录以外",
-                ));
+        let parent = path
+            .parent()
+            .filter(|_| path.is_absolute())
+            .ok_or_else(invalid)?;
+        let directory = std::fs::canonicalize(parent).map_err(|_| storage())?;
+        // A JSON export must never replace managed databases, kernel files
+        // or a Profile's receipts when the user chooses a destination.
+        let managed = state.store.root().parent().ok_or_else(storage)?;
+        if directory.starts_with(std::fs::canonicalize(managed).map_err(|_| storage())?) {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "请将 Cookie 导出到应用数据目录以外",
+            ));
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
+                return Err(storage());
             }
-            match std::fs::symlink_metadata(&path) {
-                Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
-                    return Err(storage());
-                }
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Err(storage()),
-            }
-            let cookies = state.shard.export_cookies(&connection, &record)?;
-            let mut file = tempfile::NamedTempFile::new_in(&directory).map_err(|_| storage())?;
-            serde_json::to_writer_pretty(file.as_file_mut(), &cookies).map_err(|_| storage())?;
-            file.flush().map_err(|_| storage())?;
-            file.as_file().sync_all().map_err(|_| storage())?;
-            file.persist(&path).map_err(|_| storage())?;
-            #[cfg(unix)]
-            std::fs::File::open(&directory)
-                .and_then(|file| file.sync_all())
-                .map_err(|_| storage())?;
-            Ok(cookies.len())
-        })
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(storage()),
+        }
+        let cookies = state.export_profile_cookies(&connection_id, &profile_id)?;
+        let mut file = tempfile::NamedTempFile::new_in(&directory).map_err(|_| storage())?;
+        serde_json::to_writer_pretty(file.as_file_mut(), &cookies).map_err(|_| storage())?;
+        file.flush().map_err(|_| storage())?;
+        file.as_file().sync_all().map_err(|_| storage())?;
+        file.persist(&path).map_err(|_| storage())?;
+        #[cfg(unix)]
+        std::fs::File::open(&directory)
+            .and_then(|file| file.sync_all())
+            .map_err(|_| storage())?;
+        Ok(cookies.len())
     })
     .await
     .map_err(|_| BrowserError::new("task_interrupted", "Cookie 导出任务中断"))?

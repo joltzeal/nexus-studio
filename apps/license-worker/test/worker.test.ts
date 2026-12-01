@@ -93,7 +93,11 @@ beforeEach(async () => {
     ],
   })
   const db = await runtime.getD1Database('DB')
-  for (const migrationName of ['0001_init.sql', '0002_all_plugin_products.sql']) {
+  for (const migrationName of [
+    '0001_init.sql',
+    '0002_all_plugin_products.sql',
+    '0003_virtual_cards_product.sql',
+  ]) {
     const migration = await readFile(
       fileURLToPath(new URL(`../migrations/${migrationName}`, import.meta.url)),
       'utf8',
@@ -157,6 +161,7 @@ describe('license Worker with D1', () => {
       'studio.sim8',
       'studio.vinted-accounts',
       'studio.vinted-monitor',
+      'studio.virtual-cards',
       'studio.window-sync',
     ]
     for (const pluginId of plugins) {
@@ -181,6 +186,46 @@ describe('license Worker with D1', () => {
     }
     expect(payload.pluginId).toBe('studio.sim8')
     expect(payload.expiresAt).toBeGreaterThan(Math.floor(Date.now() / 1000))
+  })
+
+  it('lists enabled plugin products and revokes cards before or after redemption', async () => {
+    const listResponse = await worker.fetch(
+      new Request(`${origin}/v1/admin/products`, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${adminToken}` },
+      }),
+      env,
+    )
+    expect(listResponse.status).toBe(200)
+    const { products } = (await listResponse.json()) as {
+      products: Array<{ sku: string; pluginId: string }>
+    }
+    expect(products).toHaveLength(36)
+    expect(products.some((row) => row.pluginId === 'raccoon.laboratory')).toBe(false)
+    expect(products.some((row) => row.pluginId === 'studio.account-pool')).toBe(false)
+
+    const unredeemed = await issueCard('sim8-month')
+    const revokeUnused = await call('/v1/admin/cards/revoke', { card: unredeemed })
+    expect(revokeUnused.status).toBe(200)
+    expect(await revokeUnused.json()).toEqual({ revoked: true, licenseRevoked: false })
+    expect((await redeem(unredeemed, device, undefined, 'studio.sim8')).status).toBe(403)
+
+    const redeemedCard = await issueCard('sales-agent-month')
+    const redeemedRes = await redeem(redeemedCard)
+    expect(redeemedRes.status).toBe(200)
+    const { payload } = (await redeemedRes.json()) as { payload: { licenseId: string } }
+    const revokeUsed = await call('/v1/admin/cards/revoke', { card: redeemedCard })
+    expect(revokeUsed.status).toBe(200)
+    expect(await revokeUsed.json()).toEqual({ revoked: true, licenseRevoked: true })
+    expect(
+      (
+        await call(
+          '/v1/leases/refresh',
+          { licenseId: payload.licenseId, devicePublicKey: await publicKey(device) },
+          device,
+        )
+      ).status,
+    ).toBe(403)
   })
   it('redeems once, refreshes, and recovers a lost response on the same device', async () => {
     const card = await issueCard()

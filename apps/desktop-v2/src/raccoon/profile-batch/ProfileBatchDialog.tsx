@@ -586,12 +586,14 @@ function BatchSession(props: ProfileBatchDialogProps) {
                 ) : null}
                 {connection?.providerId === 'cloakbrowser' ||
                 connection?.providerId === 'shardbrowser' ||
-                connection?.providerId === 'aliasmode' ? (
+                connection?.providerId === 'aliasmode' ||
+                connection?.providerId === 'camoufox' ? (
                   <SelectField
                     label={t('raccoon.profileDetails.engineVersion')}
                     value={fields.kernelVersion}
                     options={[
-                      ...(connection.providerId !== 'shardbrowser'
+                      ...(connection.providerId !== 'shardbrowser' &&
+                      connection.providerId !== 'camoufox'
                         ? [{ value: '__latest', label: t('raccoon.form.latestStable') }]
                         : []),
                       ...(connection.providerId === 'aliasmode'
@@ -661,6 +663,24 @@ function BatchSession(props: ProfileBatchDialogProps) {
                   value={fields.startUrl}
                   onChange={(event) => patch({ startUrl: event.target.value })}
                 />
+                {connection?.providerId === 'cloakbrowser' &&
+                fields.templateId &&
+                (() => {
+                  const source = context.profiles.find(
+                    (profile) => profile.id === fields.templateId,
+                  )
+                  const count = source?.settings.cloakbrowser
+                    ? Object.keys(source.settings.cloakbrowser).length
+                    : 0
+                  return source && count > 0 ? (
+                    <p className="m-0 text-help text-text-sub-600">
+                      {t('raccoon.batchDialog.cloakInheritedNote', {
+                        name: source.name,
+                        count,
+                      })}
+                    </p>
+                  ) : null
+                })()}
                 <p className="m-0 text-help text-text-sub-600">
                   {t('raccoon.batchDialog.batchSummaryNote')}
                 </p>

@@ -312,7 +312,22 @@ impl KernelService {
     }
 
     pub fn check_latest(&self) -> Result<KernelRelease, KernelFailure> {
+        self.check_latest_channel(None)
+    }
+
+    pub fn check_latest_channel(
+        &self,
+        channel: Option<&str>,
+    ) -> Result<KernelRelease, KernelFailure> {
+        let resolved_channel = normalize_channel(channel).map_err(|message| KernelFailure {
+            code: "VERSION".into(),
+            message,
+            retryable: false,
+        })?;
         let mut command = self.command("latest").map_err(KernelFailure::operation)?;
+        if resolved_channel == "preview" {
+            command.env("CLOAKBROWSER_RELEASE_CHANNEL", "preview");
+        }
         let output = run_preparation(&mut command, Duration::from_secs(25), None)
             .map_err(KernelFailure::operation)?;
         if !output.status.success() {
@@ -327,11 +342,19 @@ impl KernelService {
 
     /// Settings downloads and window creation share the same SDK cache and lock.
     pub fn prepare(&self, version: Option<&str>) -> Result<PreparedBinary, String> {
-        self.run_prepare("prepare", version)
+        self.run_prepare("prepare", version, None)
     }
 
     pub fn download(&self, version: Option<&str>) -> Result<PreparedBinary, String> {
-        self.run_prepare("download", version)
+        self.run_prepare("download", version, None)
+    }
+
+    pub fn download_channel(
+        &self,
+        version: Option<&str>,
+        channel: Option<&str>,
+    ) -> Result<PreparedBinary, String> {
+        self.run_prepare("download", version, channel)
     }
 
     pub fn remove(&self, version: &str) -> Result<(), String> {
@@ -358,7 +381,13 @@ impl KernelService {
         Ok(())
     }
 
-    fn run_prepare(&self, action: &str, version: Option<&str>) -> Result<PreparedBinary, String> {
+    fn run_prepare(
+        &self,
+        action: &str,
+        version: Option<&str>,
+        channel: Option<&str>,
+    ) -> Result<PreparedBinary, String> {
+        let resolved_channel = normalize_channel(channel)?;
         if let Some(version) = version {
             validate_kernel_version(version)?;
         }
@@ -371,7 +400,7 @@ impl KernelService {
             requested_version: version.map(str::to_owned),
             ..KernelJob::default()
         };
-        let result = self.prepare_inner(action, version);
+        let result = self.prepare_inner(action, version, resolved_channel);
         let mut job = self.job.lock().map_err(|_| "内核状态不可用")?;
         match &result {
             Ok(binary) => {
@@ -395,7 +424,12 @@ impl KernelService {
         result
     }
 
-    fn prepare_inner(&self, action: &str, version: Option<&str>) -> Result<PreparedBinary, String> {
+    fn prepare_inner(
+        &self,
+        action: &str,
+        version: Option<&str>,
+        channel: &str,
+    ) -> Result<PreparedBinary, String> {
         let key = self.license_store.require_key().inspect_err(|message| {
             if let Ok(mut job) = self.job.lock() {
                 job.error = Some(KernelFailure {
@@ -409,6 +443,9 @@ impl KernelService {
         command
             .env("CLOAKBROWSER_AUTO_UPDATE", "true")
             .env("CLOAKBROWSER_LICENSE_KEY", key);
+        if channel == "preview" {
+            command.env("CLOAKBROWSER_RELEASE_CHANNEL", "preview");
+        }
         if let Some(version) = version {
             command.env("CLOAKBROWSER_VERSION", version);
         }
@@ -570,7 +607,157 @@ pub(super) fn sanitize_kernel_error(detail: &str) -> String {
     }
 }
 
+fn normalize_channel(channel: Option<&str>) -> Result<&'static str, String> {
+    match channel.map(str::trim).filter(|value| !value.is_empty()) {
+        None | Some("stable") => Ok("stable"),
+        Some("preview") => Ok("preview"),
+        Some(_) => Err("内核更新通道仅支持 stable 或 preview".into()),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloakFontDiagnostics {
+    pub host_os: &'static str,
+    pub windows_installed: usize,
+    pub windows_total: usize,
+    pub windows_missing: Vec<String>,
+    pub macos_installed: usize,
+    pub macos_total: usize,
+    pub macos_missing: Vec<String>,
+}
+
+fn collect_font_inventory() -> String {
+    if cfg!(target_os = "linux")
+        && let Ok(output) = Command::new("fc-list").output()
+        && output.status.success()
+    {
+        return String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+    }
+    let mut dirs = Vec::new();
+    if cfg!(target_os = "macos") {
+        dirs.push(std::path::PathBuf::from("/System/Library/Fonts"));
+        dirs.push(std::path::PathBuf::from(
+            "/System/Library/Fonts/Supplemental",
+        ));
+        dirs.push(std::path::PathBuf::from("/Library/Fonts"));
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(std::path::PathBuf::from(home).join("Library/Fonts"));
+        }
+    } else if cfg!(target_os = "windows") {
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            dirs.push(std::path::PathBuf::from(root).join("Fonts"));
+        } else {
+            dirs.push(std::path::PathBuf::from(r"C:\Windows\Fonts"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(
+                std::path::PathBuf::from(local)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Fonts"),
+            );
+        }
+    } else {
+        dirs.push(std::path::PathBuf::from("/usr/share/fonts"));
+        dirs.push(std::path::PathBuf::from("/usr/local/share/fonts"));
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(std::path::PathBuf::from(home).join(".local/share/fonts"));
+        }
+    }
+    let mut names = String::new();
+    let mut stack = dirs;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                names.push_str(&name.to_ascii_lowercase());
+                names.push('\n');
+            }
+        }
+    }
+    names
+}
+
+pub fn inspect_host_fonts() -> CloakFontDiagnostics {
+    const WINDOWS_FONTS: &[(&str, &[&str])] = &[
+        ("Segoe UI", &["segoe ui", "segoeui"]),
+        ("Segoe UI Light", &["segoe ui light", "segoeuil"]),
+        ("Calibri", &["calibri"]),
+        ("Marlett", &["marlett"]),
+        ("MS UI Gothic", &["ms ui gothic", "msgothic"]),
+        ("Franklin Gothic", &["franklin gothic", "framd"]),
+        ("Consolas", &["consolas", "consola"]),
+        ("Courier New", &["courier new", "cour."]),
+    ];
+    const MACOS_FONTS: &[(&str, &[&str])] = &[
+        ("Apple Color Emoji", &["apple color emoji"]),
+        ("Arial", &["arial."]),
+        ("Arial Narrow", &["arial narrow", "arialn"]),
+        ("Arial Unicode MS", &["arial unicode"]),
+        ("Comic Sans MS", &["comic sans", "comic."]),
+        ("Courier", &["courier."]),
+        ("Courier New", &["courier new", "cour."]),
+        ("Georgia", &["georgia"]),
+        ("Gill Sans", &["gill sans", "gillsans"]),
+        ("Helvetica", &["helvetica."]),
+        ("Helvetica Neue", &["helvetica neue", "helveticaneue"]),
+        ("Impact", &["impact"]),
+        ("Menlo", &["menlo"]),
+        ("Microsoft Sans Serif", &["microsoft sans serif", "micross"]),
+        ("Monaco", &["monaco"]),
+        ("Tahoma", &["tahoma"]),
+        ("Times New Roman", &["times new roman", "times."]),
+        ("Trebuchet MS", &["trebuchet", "trebuc"]),
+        ("Webdings", &["webdings"]),
+        ("Wingdings", &["wingdings", "wingding"]),
+    ];
+    let inventory = collect_font_inventory();
+    let check = |list: &[(&str, &[&str])], native: bool| -> (usize, Vec<String>) {
+        if native && inventory.is_empty() {
+            return (list.len(), Vec::new());
+        }
+        let mut missing = Vec::new();
+        for &(label, tokens) in list {
+            if !tokens.iter().any(|token| inventory.contains(token)) {
+                missing.push(label.to_owned());
+            }
+        }
+        (list.len() - missing.len(), missing)
+    };
+    let host_os = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    };
+    let (windows_installed, windows_missing) = check(WINDOWS_FONTS, host_os == "windows");
+    let (macos_installed, macos_missing) = check(MACOS_FONTS, host_os == "macos");
+    CloakFontDiagnostics {
+        host_os,
+        windows_installed,
+        windows_total: WINDOWS_FONTS.len(),
+        windows_missing,
+        macos_installed,
+        macos_total: MACOS_FONTS.len(),
+        macos_missing,
+    }
+}
+
 use tauri::State;
+#[tauri::command]
+pub async fn cloakbrowser_font_diagnostics() -> Result<CloakFontDiagnostics, String> {
+    tauri::async_runtime::spawn_blocking(inspect_host_fonts)
+        .await
+        .map_err(|_| "字体检测任务中断".to_string())
+}
+
 #[tauri::command]
 pub async fn kernel_status(
     state: State<'_, Arc<super::window_service::WindowService>>,
@@ -591,24 +778,45 @@ pub async fn kernel_status(
 #[tauri::command]
 pub async fn kernel_check_latest(
     state: State<'_, Arc<super::window_service::WindowService>>,
+    channel: Option<String>,
 ) -> Result<KernelRelease, KernelFailure> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.builtin.kernels.check_latest())
-        .await
-        .map_err(|_| KernelFailure::operation("内核版本检查中断"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        state
+            .require_laboratory_license()
+            .map_err(|error| KernelFailure {
+                code: "PERMISSION_DENIED".into(),
+                message: error.message,
+                retryable: false,
+            })?;
+        state
+            .builtin
+            .kernels
+            .check_latest_channel(channel.as_deref())
+    })
+    .await
+    .map_err(|_| KernelFailure::operation("内核版本检查中断"))?
 }
 
 #[tauri::command]
 pub async fn kernel_download(
     state: State<'_, Arc<super::window_service::WindowService>>,
     version: Option<String>,
+    channel: Option<String>,
 ) -> Result<String, KernelFailure> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
         state
+            .require_laboratory_license()
+            .map_err(|error| KernelFailure {
+                code: "PERMISSION_DENIED".into(),
+                message: error.message,
+                retryable: false,
+            })?;
+        state
             .builtin
             .kernels
-            .download(version.as_deref())
+            .download_channel(version.as_deref(), channel.as_deref())
             .map(|binary| binary.version)
             .map_err(|message| state.builtin.kernels.failure(message))
     })

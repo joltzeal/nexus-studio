@@ -28,6 +28,21 @@
       "development": "./src/vinted-accounts.ts",
       "types": "./dist/vinted-accounts.d.ts",
       "import": "./dist/vinted-accounts.js"
+    },
+    "./entity-ref": {
+      "development": "./src/entity-ref.ts",
+      "types": "./dist/entity-ref.d.ts",
+      "import": "./dist/entity-ref.js"
+    },
+    "./account-pool": {
+      "development": "./src/account-pool.ts",
+      "types": "./dist/account-pool.d.ts",
+      "import": "./dist/account-pool.js"
+    },
+    "./virtual-cards": {
+      "development": "./src/virtual-cards.ts",
+      "types": "./dist/virtual-cards.d.ts",
+      "import": "./dist/virtual-cards.js"
     }
   },
   "files": [

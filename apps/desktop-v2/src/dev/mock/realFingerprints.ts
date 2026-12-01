@@ -108,7 +108,7 @@ async function unzipJsonFiles(zipBytes: Uint8Array): Promise<Map<string, string>
     } else if (compMethod === 8) {
       // Deflate (raw, no zlib header)
       const ds = new DecompressionStream("deflate-raw");
-      const stream = new Blob([compData]).stream().pipeThrough(ds);
+      const stream = new Blob([new Uint8Array(compData)]).stream().pipeThrough(ds);
       const decompressed = await new Response(stream).arrayBuffer();
       text = new TextDecoder().decode(decompressed);
     } else {

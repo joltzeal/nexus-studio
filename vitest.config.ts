@@ -26,6 +26,18 @@ export const sharedAliases = [
     replacement: rootPath('./packages/plugin-contracts/src/vinted-accounts.ts'),
   },
   {
+    find: '@nexus/plugin-contracts/entity-ref',
+    replacement: rootPath('./packages/plugin-contracts/src/entity-ref.ts'),
+  },
+  {
+    find: '@nexus/plugin-contracts/account-pool',
+    replacement: rootPath('./packages/plugin-contracts/src/account-pool.ts'),
+  },
+  {
+    find: '@nexus/plugin-contracts/virtual-cards',
+    replacement: rootPath('./packages/plugin-contracts/src/virtual-cards.ts'),
+  },
+  {
     find: '@nexus/plugin-sdk/ui',
     replacement: rootPath('./packages/plugin-sdk/src/ui.ts'),
   },
@@ -138,6 +150,8 @@ export default defineConfig({
             'apps/desktop-v2/src/features/manage-profiles/ui/ProxyChoiceList.test.tsx',
             'apps/desktop-v2/src/pages/plugins/PluginConfigurationDialog.test.tsx',
             'apps/desktop-v2/src/pages/plugins/products/**/*.test.tsx',
+            'apps/desktop-v2/src/pages/plugins/account-pool/*.test.tsx',
+            'apps/desktop-v2/src/pages/plugins/virtual-cards/*.test.tsx',
             'apps/desktop-v2/src/pages/plugins/vinted-accounts/*.test.tsx',
             'apps/desktop-v2/src/pages/plugins/vinted-accounts/{AccountForm,Sim8NumberPicker}.vitest.ts',
             'apps/desktop-v2/src/pages/plugins/proxy-pool/*.test.tsx',

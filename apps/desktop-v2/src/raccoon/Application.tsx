@@ -47,6 +47,12 @@ import {
 import { startAgentDeepLinks } from './plugins/agent-deep-links'
 import { findDetailProfile } from './plugins/detail-profile'
 import { selectNativeWorkspace } from './workspace-nav'
+import { useLabUnlock } from './app-meta'
+import {
+  isLaboratoryLicensed,
+  loadLaboratoryLicense,
+  useLaboratoryLicense,
+} from './laboratory-license'
 
 const FingerprintsPage = lazy(() =>
   import('../pages/fingerprints').then((m) => ({ default: m.FingerprintsPage })),
@@ -145,9 +151,15 @@ export function NativeApplication() {
   const t = useT()
   const plugins = usePluginCatalog((current) => current.plugins)
   const activePluginId = usePluginCatalog((current) => current.activeId)
+  const labUnlocked = useLabUnlock((current) => current.unlocked)
+  const labStatus = useLaboratoryLicense((current) => current.status)
+  const labLicensed = isLaboratoryLicensed(labStatus)
   const navigatingDetail = useRef<number | null>(null)
   useEffect(() => watchPluginCatalog(), [])
   useEffect(() => startAgentDeepLinks(), [])
+  useEffect(() => {
+    void loadLaboratoryLicense().catch(() => {})
+  }, [])
   const state = useWorkspace()
   const [section, setSection] = useState<Section>(() => {
     const initial = useNav.getState().section
@@ -163,7 +175,8 @@ export function NativeApplication() {
     if (state.loading) return
     let active = true
     const sync = () => {
-      if (active) void kernelUpdates.sync(state.connections).catch(() => {})
+      if (active)
+        void kernelUpdates.sync(labLicensed ? state.connections : []).catch(() => {})
     }
     sync()
     const interval = setInterval(sync, KERNEL_UPDATE_CHECK_INTERVAL_MS)
@@ -175,9 +188,9 @@ export function NativeApplication() {
       clearInterval(interval)
       clearInterval(progress)
     }
-  }, [state.connections, state.loading])
+  }, [labLicensed, state.connections, state.loading])
   useEffect(() => {
-    if (state.loading) return
+    if (state.loading || !labLicensed) return
     const shardbrowser = state.connections.some(
       (row) => row.providerId === 'shardbrowser' && row.enabled,
     )
@@ -206,7 +219,7 @@ export function NativeApplication() {
       clearTimeout(first)
       clearInterval(interval)
     }
-  }, [state.connections, state.loading])
+  }, [labLicensed, state.connections, state.loading])
   useEffect(
     () =>
       watchDetailNavigation((request) => {
@@ -689,6 +702,7 @@ export function NativeApplication() {
                 'bitbrowser',
                 'adspower',
                 'aliasmode',
+                'camoufox',
               ].includes(connection?.providerId ?? '') ? (
                 <ProfilesPage />
               ) : (
@@ -716,10 +730,14 @@ export function NativeApplication() {
                         <Button
                           size="xsmall"
                           onClick={() => {
-                            void useNav.getState().openSettings('laboratory')
+                            void useNav
+                              .getState()
+                              .openSettings(labUnlocked ? 'laboratory' : 'other')
                           }}
                         >
-                          {t('raccoon.shell.openLaboratory')}
+                          {labUnlocked
+                            ? t('raccoon.shell.openLaboratory')
+                            : t('sidebar.connectionSettings')}
                         </Button>
                       }
                     />

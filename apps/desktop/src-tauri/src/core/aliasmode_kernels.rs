@@ -761,26 +761,40 @@ pub fn aliasmode_kernel_job(
 }
 #[tauri::command]
 pub async fn aliasmode_kernel_check_latest(
+    windows: State<'_, std::sync::Arc<crate::core::window_service::WindowService>>,
     state: State<'_, std::sync::Arc<AliasModeKernelService>>,
     firefox: State<'_, std::sync::Arc<FirefoxKernelService>>,
     engine: String,
 ) -> Result<AliasRelease, String> {
+    let windows = std::sync::Arc::clone(&windows);
     let service = select_kernel(&state, &firefox, &engine)?;
-    tauri::async_runtime::spawn_blocking(move || service.check_latest())
-        .await
-        .map_err(|_| "版本查询中断".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        windows
+            .require_laboratory_license()
+            .map_err(|error| error.message)?;
+        service.check_latest()
+    })
+    .await
+    .map_err(|_| "版本查询中断".to_string())?
 }
 #[tauri::command]
 pub async fn aliasmode_kernel_download(
+    windows: State<'_, std::sync::Arc<crate::core::window_service::WindowService>>,
     state: State<'_, std::sync::Arc<AliasModeKernelService>>,
     firefox: State<'_, std::sync::Arc<FirefoxKernelService>>,
     engine: String,
     version: Option<String>,
 ) -> Result<String, String> {
+    let windows = std::sync::Arc::clone(&windows);
     let service = select_kernel(&state, &firefox, &engine)?;
-    tauri::async_runtime::spawn_blocking(move || service.download(version))
-        .await
-        .map_err(|_| "内核下载中断，请刷新状态".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        windows
+            .require_laboratory_license()
+            .map_err(|error| error.message)?;
+        service.download(version)
+    })
+    .await
+    .map_err(|_| "内核下载中断，请刷新状态".to_string())?
 }
 #[tauri::command]
 pub async fn aliasmode_kernel_delete(

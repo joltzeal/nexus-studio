@@ -9,12 +9,17 @@ import {
   BIT_FORM_TABS,
   bitChangedTabs,
   bitProblems,
+  CAMOUFOX_FORM_TABS,
+  camoufoxChangedTabs,
+  camoufoxProblems,
+  camoufoxTabProblems,
   CLOAK_FORM_TABS,
   cloakChanged,
   cloakChangedTabs,
   cloakProblems,
   type AliasProfileFields,
   type BitProfileFields,
+  type CamoufoxProfileFields,
   type CloakProfileFields,
 } from './profile-form-rules.ts'
 
@@ -45,6 +50,12 @@ const cloak = (changes: Partial<CloakProfileFields> = {}): CloakProfileFields =>
   transparentProxyDns: '',
   portableCookies: false,
   nativeFingerprint: false,
+  humanize: false,
+  humanPreset: 'default',
+  licenseRoute: 'auto',
+  colorScheme: '',
+  extensionPaths: [],
+  extraLaunchArgs: '',
   startUrl: '',
   ...changes,
 })
@@ -74,6 +85,13 @@ test('CloakBrowser validates explicit fingerprint overrides', () => {
   assert.ok(cloakProblems(cloak({ webrtcIp: 'not-an-ip' })).webrtcIp)
   assert.ok(cloakProblems(cloak({ searchEngine: 'ftp://example.com' })).searchEngine)
   assert.ok(cloakProblems(cloak({ transparentProxyDns: 'dns' })).transparentProxyDns)
+  assert.ok(cloakProblems(cloak({ screenWidth: '1920' })).screenHeight)
+  assert.ok(cloakProblems(cloak({ timezone: 'Not/A_Timezone' })).timezone)
+  assert.ok(cloakProblems(cloak({ locale: '!!!' })).locale)
+  assert.ok(cloakProblems(cloak({ licenseRoute: 'proxy' }), false).licenseRoute)
+  assert.ok(
+    cloakProblems(cloak({ extraLaunchArgs: '--fingerprint=12345' })).extraLaunchArgs,
+  )
   assert.deepEqual(
     cloakProblems(
       cloak({
@@ -84,7 +102,16 @@ test('CloakBrowser validates explicit fingerprint overrides', () => {
         webrtcIp: 'auto',
         searchEngine: 'https://search.example/?q=%s',
         transparentProxyDns: 'local',
+        timezone: 'Europe/London',
+        locale: 'en-US, el-GR',
+        humanize: true,
+        humanPreset: 'careful',
+        licenseRoute: 'proxy',
+        colorScheme: 'dark',
+        extensionPaths: ['/opt/extensions/ublock'],
+        extraLaunchArgs: '--disable-http2',
       }),
+      true,
     ),
     {},
   )
@@ -270,4 +297,82 @@ test('AdsPower and AliasMode validation and changed-tab tracking cover provider 
     aliasChangedTabs(alias({ operatingSystem: 'macos' }), opened),
     new Set(['fingerprint']),
   )
+})
+
+const camoufox = (
+  changes: Partial<CamoufoxProfileFields> = {},
+): CamoufoxProfileFields => ({
+  kernel: '135.0.1-beta.24',
+  operatingSystem: 'host',
+  viewport: 'default',
+  cpuCores: '',
+  seed: '',
+  startUrl: '',
+  geoip: true,
+  timezone: '',
+  locale: '',
+  webglVendor: '',
+  webglRenderer: '',
+  screenWidth: '',
+  screenHeight: '',
+  devicePixelRatio: '',
+  webrtc: 'auto',
+  canvasNoise: 'auto',
+  fontSpacingSeed: false,
+  doNotTrack: false,
+  globalPrivacyControl: false,
+  latitude: '',
+  longitude: '',
+  accuracy: '',
+  ublockOrigin: false,
+  ...changes,
+})
+
+test('Camoufox validation and changed-tab tracking enforce paired overrides', () => {
+  assert.deepEqual(CAMOUFOX_FORM_TABS, ['basics', 'proxy', 'fingerprint'])
+  assert.ok(camoufoxProblems(camoufox({ kernel: '' })).kernel)
+  assert.ok(camoufoxProblems(camoufox({ cpuCores: '65' })).cpuCores)
+  assert.ok(camoufoxProblems(camoufox({ seed: '0' })).seed)
+  assert.ok(camoufoxProblems(camoufox({ webglVendor: 'Google Inc.' })).webglRenderer)
+  assert.ok(camoufoxProblems(camoufox({ screenWidth: '1920' })).screenHeight)
+  assert.ok(camoufoxProblems(camoufox({ latitude: '35.68' })).longitude)
+  assert.ok(camoufoxProblems(camoufox({ timezone: 'Not/Zone' })).timezone)
+  assert.ok(camoufoxProblems(camoufox({ locale: '!!!' })).locale)
+  assert.ok(camoufoxProblems(camoufox({ startUrl: 'ftp://example.com' })).startUrl)
+
+  const badWebgl = camoufoxProblems(camoufox({ webglVendor: 'Google Inc.' }))
+  assert.equal(camoufoxTabProblems(badWebgl, 'fingerprint'), true)
+  assert.equal(camoufoxTabProblems(badWebgl, 'basics'), false)
+
+  assert.deepEqual(
+    camoufoxProblems(
+      camoufox({
+        cpuCores: '8',
+        seed: '102400',
+        webglVendor: 'Google Inc. (Apple)',
+        webglRenderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)',
+        screenWidth: '1920',
+        screenHeight: '1080',
+        devicePixelRatio: '2',
+        timezone: 'Asia/Tokyo',
+        locale: 'ja-JP, en-US',
+        latitude: '35.6895',
+        longitude: '139.6917',
+        accuracy: '50',
+        startUrl: 'https://example.com',
+      }),
+    ),
+    {},
+  )
+
+  const opened = camoufox()
+  assert.deepEqual(
+    camoufoxChangedTabs(camoufox({ ublockOrigin: true }), opened),
+    new Set(['basics']),
+  )
+  assert.deepEqual(
+    camoufoxChangedTabs(camoufox({ webrtc: 'block' }), opened),
+    new Set(['fingerprint']),
+  )
+  assert.equal(camoufoxChangedTabs(opened, opened).size, 0)
 })

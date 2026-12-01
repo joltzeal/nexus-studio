@@ -2,6 +2,7 @@ pub mod agent;
 pub mod aliasmode_kernels;
 pub mod automation;
 pub mod browser;
+pub mod camoufox_kernels;
 pub mod clipboard;
 pub mod configuration_service;
 pub mod data_root;
@@ -9,6 +10,7 @@ pub mod database;
 pub mod external_url;
 pub mod group_store;
 pub mod kernel_service;
+pub mod laboratory_gate;
 pub mod launch_args;
 pub mod license_service;
 #[cfg(test)]

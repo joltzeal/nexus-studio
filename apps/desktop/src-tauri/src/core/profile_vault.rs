@@ -363,6 +363,7 @@ pub fn stub_of(record: &WindowRecord) -> WindowRecord {
         shardbrowser: None,
         cloakbrowser: None,
         bitbrowser: None,
+        camoufox: None,
     };
     stub
 }

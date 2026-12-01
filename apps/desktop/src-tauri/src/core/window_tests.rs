@@ -748,6 +748,11 @@ fn cloak_fingerprint_overrides_are_validated_at_their_documented_bounds() {
         transparent_proxy: Some(true),
         transparent_proxy_dns: Some("local".into()),
         portable_cookies: Some(true),
+        humanize: Some(true),
+        human_preset: Some("careful".into()),
+        license_route: Some("auto".into()),
+        color_scheme: Some("dark".into()),
+        extension_paths: None,
     };
     assert!(validate_cloak_fingerprint(&allowed).is_ok());
     for invalid in [
@@ -761,6 +766,19 @@ fn cloak_fingerprint_overrides_are_validated_at_their_documented_bounds() {
         },
         CloakFingerprintConfig {
             screen_width: Some(799),
+            screen_height: Some(600),
+            ..Default::default()
+        },
+        CloakFingerprintConfig {
+            screen_width: Some(1920),
+            ..Default::default()
+        },
+        CloakFingerprintConfig {
+            license_route: Some("tunnel".into()),
+            ..Default::default()
+        },
+        CloakFingerprintConfig {
+            extension_paths: Some(vec!["relative/ext".into()]),
             ..Default::default()
         },
         CloakFingerprintConfig {

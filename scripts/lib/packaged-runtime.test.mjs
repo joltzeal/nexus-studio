@@ -154,4 +154,71 @@ describe('packaged macOS signatures', () => {
       rmSync(temporary, { recursive: true, force: true })
     }
   })
+
+  it('requires camera and microphone Hardened Runtime entitlements on the macOS application process', () => {
+    const temporary = mkdtempSync(join(tmpdir(), 'nexus-runtime-test-'))
+    const paths = {
+      appBundle: temporary,
+      appExecutable: join(temporary, 'nexus-desktop'),
+      node: process.execPath,
+      networkPreload: join(temporary, 'network-preload.js'),
+      browserModule: join(temporary, 'profile-runtime.js'),
+    }
+    for (const path of [paths.appExecutable, paths.networkPreload, paths.browserModule]) {
+      writeFileSync(path, '')
+    }
+    const makeSpawn = (appEntitlementsOutput) => (command, args) => {
+      if (command === paths.node) {
+        return {
+          status: 0,
+          stdout: 'NEXUS_PACKAGED_RUNTIME_OK\n',
+          stderr: '',
+        }
+      }
+      if (args.includes('--entitlements')) {
+        return {
+          status: 0,
+          stdout: '',
+          stderr:
+            args.at(-1) === paths.node
+              ? '[Key] com.apple.security.cs.allow-jit\n[Value]\n[Bool] true\n[Key] com.apple.security.cs.allow-unsigned-executable-memory\n[Value]\n[Bool] true'
+              : appEntitlementsOutput,
+        }
+      }
+      return { status: 0, stdout: '', stderr: '' }
+    }
+
+    try {
+      expect(() =>
+        verifyPackagedRuntime(paths, {
+          platform: 'darwin',
+          spawn: makeSpawn(''),
+        }),
+      ).toThrow(
+        'Packaged application entitlement must be true: com.apple.security.device.camera',
+      )
+
+      expect(() =>
+        verifyPackagedRuntime(paths, {
+          platform: 'darwin',
+          spawn: makeSpawn(
+            '[Key] com.apple.security.device.camera\n[Value]\n[Bool] true',
+          ),
+        }),
+      ).toThrow(
+        'Packaged application entitlement must be true: com.apple.security.device.audio-input',
+      )
+
+      expect(() =>
+        verifyPackagedRuntime(paths, {
+          platform: 'darwin',
+          spawn: makeSpawn(
+            '[Key] com.apple.security.device.camera\n[Value]\n[Bool] true\n[Key] com.apple.security.device.audio-input\n[Value]\n[Bool] true',
+          ),
+        }),
+      ).not.toThrow()
+    } finally {
+      rmSync(temporary, { recursive: true, force: true })
+    }
+  })
 })

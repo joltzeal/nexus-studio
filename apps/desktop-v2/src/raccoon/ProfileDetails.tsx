@@ -20,6 +20,7 @@ export function NativeProfileDetails() {
   const folder = state.folders.find((row) => row.id === profile.groupId)
   const fingerprint = profile.settings.shardbrowser
   const bit = profile.settings.bitbrowser
+  const camoufox = profile.settings.camoufox
   const navigator = fingerprint?.navigator
   const text = (value: unknown, fallback = t('raccoon.bitForm.auto')) =>
     typeof value === 'string' && value && value !== 'auto' ? value : fallback
@@ -82,6 +83,29 @@ export function NativeProfileDetails() {
           [
             'GPU',
             text(bit.webglRender ?? bit.webglManufacturer, t('raccoon.bitForm.auto')),
+          ],
+        ]
+      : []),
+    ...(profile.providerId === 'camoufox'
+      ? [
+          [
+            t('raccoon.profileDetails.platformIdentity'),
+            profile.settings.operatingSystem === 'host'
+              ? t('raccoon.otherForm.followHostOs')
+              : profile.settings.operatingSystem,
+          ],
+          [
+            'GPU',
+            text(
+              camoufox?.webglRenderer ?? camoufox?.webglVendor,
+              t('raccoon.bitForm.auto'),
+            ),
+          ],
+          [
+            'WebRTC',
+            camoufox?.webrtc === 'block'
+              ? t('raccoon.camoufoxForm.webrtcBlock')
+              : t('raccoon.camoufoxForm.webrtcAuto'),
           ],
         ]
       : []),

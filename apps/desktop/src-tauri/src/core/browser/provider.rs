@@ -12,6 +12,7 @@ pub mod automation;
 pub const BUILTIN_CONNECTION_ID: &str = "builtin-cloakbrowser";
 pub const ALIASMODE_CONNECTION_ID: &str = "builtin-aliasmode-chromium";
 pub const SHARDBROWSER_CONNECTION_ID: &str = "builtin-shardbrowser";
+pub const CAMOUFOX_CONNECTION_ID: &str = "builtin-camoufox";
 pub const BITBROWSER_CONNECTION_ID: &str = "builtin-bitbrowser";
 pub const BITBROWSER_ENDPOINT: &str = "http://127.0.0.1:54345";
 
@@ -23,6 +24,7 @@ pub enum BrowserProviderId {
     BitBrowser,
     AliasMode,
     ShardBrowser,
+    Camoufox,
 }
 
 impl BrowserProviderId {
@@ -33,12 +35,13 @@ impl BrowserProviderId {
             Self::BitBrowser => "bitbrowser",
             Self::AliasMode => "aliasmode",
             Self::ShardBrowser => "shardbrowser",
+            Self::Camoufox => "camoufox",
         }
     }
     pub const fn is_managed(self) -> bool {
         matches!(
             self,
-            Self::CloakBrowser | Self::AliasMode | Self::ShardBrowser
+            Self::CloakBrowser | Self::AliasMode | Self::ShardBrowser | Self::Camoufox
         )
     }
 }
@@ -322,6 +325,35 @@ pub trait BrowserProvider: Send + Sync {
     fn probe(&self, connection: &BrowserConnection) -> BrowserResult<ProviderProbe>;
     fn list_profiles(&self, connection: &BrowserConnection) -> BrowserResult<Vec<RemoteProfile>>;
     fn list_groups(&self, connection: &BrowserConnection) -> BrowserResult<Vec<ProviderGroup>>;
+    fn supports_remote_groups(&self) -> bool {
+        false
+    }
+    fn create_group(
+        &self,
+        _connection: &BrowserConnection,
+        _name: &str,
+    ) -> BrowserResult<ProviderGroup> {
+        Err(BrowserError::unsupported("此浏览器不支持远端分组创建"))
+    }
+    fn update_group(
+        &self,
+        _connection: &BrowserConnection,
+        _group_id: &str,
+        _name: &str,
+    ) -> BrowserResult<()> {
+        Err(BrowserError::unsupported("此浏览器不支持远端分组修改"))
+    }
+    fn delete_group(&self, _connection: &BrowserConnection, _group_id: &str) -> BrowserResult<()> {
+        Err(BrowserError::unsupported("此浏览器不支持远端分组删除"))
+    }
+    fn assign_profiles_group(
+        &self,
+        _connection: &BrowserConnection,
+        _profile_ids: &[String],
+        _group_id: &str,
+    ) -> BrowserResult<()> {
+        Err(BrowserError::unsupported("此浏览器不支持远端环境分组移动"))
+    }
     fn create_profile(
         &self,
         connection: &BrowserConnection,

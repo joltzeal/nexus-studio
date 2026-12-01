@@ -1654,13 +1654,16 @@ impl PluginHost {
         result
     }
 
-    /// Persist these installed account-pool IDs before remotely deleting a window.
+    /// Persist these installed window-binding plugin IDs before remotely deleting a window.
     /// Disabled, stopped and unavailable plugins remain cleanup targets.
     pub fn window_binding_plugins(&self) -> Result<Vec<String>, HostError> {
         let mut ids: Vec<String> = self
             .all_plugins()?
             .into_iter()
-            .filter(|plugin| plugin.manifest.declares(Capability::AccountPool))
+            .filter(|plugin| {
+                plugin.manifest.declares(Capability::AccountPool)
+                    || plugin.manifest.declares(Capability::VirtualCard)
+            })
             .map(|plugin| plugin.id)
             .collect();
         ids.sort();
@@ -1683,10 +1686,17 @@ impl PluginHost {
             if !plugin.enabled {
                 return Err(HostError::Permission(PermissionError::NotEnabled));
             }
+            let detach_capability = if plugin.manifest.declares(Capability::AccountPool) {
+                Capability::AccountPool
+            } else if plugin.manifest.declares(Capability::VirtualCard) {
+                Capability::VirtualCard
+            } else {
+                continue;
+            };
             // `call` starts a stopped process before checking its advertised methods.
             let result = self.call(
                 id,
-                Capability::AccountPool,
+                detach_capability,
                 "window.detach",
                 json!({ "windowId": window_id }),
                 DEFAULT_CALL_DEADLINE,

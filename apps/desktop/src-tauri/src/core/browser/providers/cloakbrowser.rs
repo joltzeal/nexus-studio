@@ -603,6 +603,21 @@ impl CloakBrowserProvider {
                 "浏览器内核与窗口绑定的完整包版本不一致",
             ));
         }
+        if let Some(paths) = record
+            .settings
+            .cloakbrowser
+            .as_ref()
+            .and_then(|cloak| cloak.extension_paths.as_ref())
+            && paths.iter().any(|dir| {
+                let candidate = Path::new(dir);
+                !candidate.is_dir() || !candidate.join("manifest.json").is_file()
+            })
+        {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "所选 Chrome 扩展目录不存在或缺少 manifest.json",
+            ));
+        }
         Ok(())
     }
 
@@ -614,7 +629,12 @@ impl CloakBrowserProvider {
             .ok_or_else(|| BrowserError::new("auth_required", "请先在应用设置中保存并验证激活码"))
     }
 
-    fn launch_command(&self, user_data: &Path, token: &str) -> BrowserResult<Command> {
+    fn launch_command(
+        &self,
+        user_data: &Path,
+        token: &str,
+        headless: bool,
+    ) -> BrowserResult<Command> {
         if !self.runtime.browser_script.is_file() {
             return Err(BrowserError::new(
                 "unavailable",
@@ -648,9 +668,13 @@ impl CloakBrowserProvider {
             .env_remove("CLOAKBROWSER_DOWNLOAD_URL")
             .env_remove("CLOAKBROWSER_RELEASE_CHANNEL")
             .env_remove("CLOAKBROWSER_SKIP_CHECKSUM")
+            .env_remove("NEXUS_CLOAK_HEADLESS")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if headless {
+            command.env("NEXUS_CLOAK_HEADLESS", "1");
+        }
         Ok(command)
     }
 
@@ -880,7 +904,21 @@ impl CloakBrowserProvider {
         Ok(sessions)
     }
 
-    fn start(&self, record: &WindowRecord, proxy: &ResolvedProxy) -> BrowserResult<()> {
+    fn start(
+        &self,
+        record: &WindowRecord,
+        proxy: &ResolvedProxy,
+        headless: bool,
+        cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+    ) -> BrowserResult<()> {
+        let check_cancel = || {
+            if cancelled.is_some_and(|is_cancelled| is_cancelled()) {
+                Err(BrowserError::new("launch_cancelled", "已取消启动"))
+            } else {
+                Ok(())
+            }
+        };
+        check_cancel()?;
         let launch_record = browser_launch_record(record, proxy)?;
         self.validate_kernel(record)?;
         let user_data = self.user_data_dir(&record.id)?;
@@ -902,7 +940,9 @@ impl CloakBrowserProvider {
             runner: self.runtime.browser_script.clone(),
             node: self.runtime.node.clone(),
         };
-        let mut command = self.launch_command(&user_data, &receipt.token.simple().to_string())?;
+        let mut command =
+            self.launch_command(&user_data, &receipt.token.simple().to_string(), headless)?;
+        check_cancel()?;
         let quitting = self.quitting.lock().map_err(|_| state_error())?;
         if *quitting {
             return Err(BrowserError::new("not_submitted", "Raccoon 正在退出"));
@@ -931,13 +971,26 @@ impl CloakBrowserProvider {
         drop(quitting);
         let launched = (|| {
             {
-                let stdin = configured
-                    .recv_timeout(START_TIMEOUT)
-                    .ok()
-                    .and_then(Result::ok)
-                    .ok_or_else(|| {
-                        BrowserError::new("unavailable", "无法将窗口配置发送到浏览器")
-                    })?;
+                let stdin = loop {
+                    check_cancel()?;
+                    let remaining = START_TIMEOUT.saturating_sub(started.elapsed());
+                    if remaining.is_zero() {
+                        return Err(BrowserError::new(
+                            "unavailable",
+                            "无法将窗口配置发送到浏览器",
+                        ));
+                    }
+                    match configured.recv_timeout(remaining.min(Duration::from_millis(150))) {
+                        Ok(Ok(writer)) => break writer,
+                        Ok(Err(())) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            return Err(BrowserError::new(
+                                "unavailable",
+                                "无法将窗口配置发送到浏览器",
+                            ));
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                };
                 let process = session.lock().map_err(|_| state_error())?;
                 process.automation.set_writer(stdin)?;
                 if process.stop_requested {
@@ -945,13 +998,27 @@ impl CloakBrowserProvider {
                     return Err(BrowserError::new("unavailable", "启动已结束"));
                 }
             }
-            let remaining = START_TIMEOUT.saturating_sub(started.elapsed());
-            if !matches!(ready.recv_timeout(remaining), Ok(true)) {
-                return Err(BrowserError::new(
-                    "unavailable",
-                    "浏览器启动失败或超时，请检查所选代理和内核",
-                ));
+            loop {
+                check_cancel()?;
+                let remaining = START_TIMEOUT.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(BrowserError::new(
+                        "unavailable",
+                        "浏览器启动失败或超时，请检查所选代理和内核",
+                    ));
+                }
+                match ready.recv_timeout(remaining.min(Duration::from_millis(150))) {
+                    Ok(true) => break,
+                    Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(BrowserError::new(
+                            "unavailable",
+                            "浏览器启动失败或超时，请检查所选代理和内核",
+                        ));
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
             }
+            check_cancel()?;
             let mut process = session.lock().map_err(|_| state_error())?;
             match process.child.try_wait() {
                 Ok(None) if !process.stop_requested => {
@@ -968,6 +1035,9 @@ impl CloakBrowserProvider {
                 Some(session),
                 Duration::from_secs(2),
             )?;
+            if error.code == "launch_cancelled" {
+                return Err(error);
+            }
             let detail = errors
                 .recv_timeout(Duration::from_secs(1))
                 .unwrap_or_default();
@@ -1208,7 +1278,39 @@ impl BrowserProvider for CloakBrowserProvider {
         let lock = self.process_lock(&record.id)?;
         let _operation = lock.try_lock().map_err(|_| busy_error())?;
         self.require_stopped(&record.id, record.binary_path.as_deref())?;
-        self.start(record, proxy)
+        self.start(record, proxy, false, None)
+    }
+
+    fn start_profile_headless(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+        proxy: &ResolvedProxy,
+    ) -> BrowserResult<()> {
+        validate_record(connection, record)?;
+        let lock = self.process_lock(&record.id)?;
+        let _operation = lock.try_lock().map_err(|_| busy_error())?;
+        self.require_stopped(&record.id, record.binary_path.as_deref())?;
+        self.start(record, proxy, true, None)
+    }
+
+    fn start_profile_checked(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+        proxy: &ResolvedProxy,
+        sync_group: Option<&str>,
+        headless: bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> BrowserResult<()> {
+        if !headless && let Some(group) = sync_group {
+            return self.start_profile_synced(connection, record, proxy, group);
+        }
+        validate_record(connection, record)?;
+        let lock = self.process_lock(&record.id)?;
+        let _operation = lock.try_lock().map_err(|_| busy_error())?;
+        self.require_stopped(&record.id, record.binary_path.as_deref())?;
+        self.start(record, proxy, headless, Some(cancelled))
     }
 
     fn stop_profile(
@@ -1649,50 +1751,62 @@ fn write_configuration(
 
 fn runtime_error(detail: &str) -> BrowserError {
     let lower = detail.to_ascii_lowercase();
-    let (code, message) =
-        if lower.contains("activation_required") || lower.contains("license key is invalid") {
-            (
-                "auth_required",
-                "激活验证未通过，请在应用设置中重新验证激活码",
-            )
-        } else if lower.contains("session limit") {
-            (
-                "rate_limited",
-                "CloakBrowser 报告授权席位已满，请检查本机会话和授权席位",
-            )
-        } else if lower.contains("profile_engine_unsupported") {
-            ("unsupported", "此窗口的浏览器内核已不受支持")
-        } else if lower.contains("profile_record_invalid") {
-            ("invalid_config", "浏览器运行组件无法读取 Profile 配置")
-        } else if lower.contains("profile_engine_mismatch")
-            || lower.contains("profile_kernel")
-            || lower.contains("binary_version")
-        {
-            ("invalid_config", "浏览器内核与窗口固定绑定不一致")
-        } else if lower.contains("portable_state") || lower.contains("profile_restore") {
-            ("invalid_config", "无法恢复窗口站点数据，已保留导入状态")
-        } else if lower.contains("profile_proxy_missing") {
-            ("invalid_config", "缺少必需的代理连接，已阻止浏览器启动")
-        } else if lower.contains("profile_geo_online_unavailable") {
-            (
-                "unavailable",
-                "出口 IP 自动匹配暂不可用，请重试或在窗口设置中关闭自动匹配",
-            )
-        } else if lower.contains("profile_geo_proxy_connect_failed")
-            || lower.contains("profile_proxy_bridge_failed")
-            || lower.contains("err_no_supported_proxies")
-        {
-            ("unavailable", "无法连接所选代理，请检查地址和认证信息")
-        } else if lower.contains("browser_runtime_dependency_missing") {
-            ("unavailable", "浏览器代理运行组件不完整，请重新安装应用")
-        } else if lower.contains("profile_launch_timeout") {
-            ("unavailable", "浏览器启动超时，请检查所选代理和内核")
-        } else {
-            (
-                "unavailable",
-                "浏览器启动失败，请检查激活码、所选代理和绑定内核",
-            )
-        };
+    let (code, message) = if lower.contains("activation_required")
+        || lower.contains("profile_license_invalid")
+        || lower.contains("license key is invalid")
+    {
+        (
+            "auth_required",
+            "激活验证未通过，请在应用设置中重新验证激活码",
+        )
+    } else if lower.contains("profile_license_session_limit") || lower.contains("session limit") {
+        (
+            "rate_limited",
+            "CloakBrowser 报告授权席位已满，请检查本机会话和授权席位",
+        )
+    } else if lower.contains("profile_license_unreachable") {
+        (
+            "unavailable",
+            "暂时无法连接 CloakBrowser 授权服务，请检查网络或授权路由设置",
+        )
+    } else if lower.contains("profile_license_config_invalid") {
+        (
+            "invalid_config",
+            "CloakBrowser 本机授权目录不可写或授权路由参数无效",
+        )
+    } else if lower.contains("profile_engine_unsupported") {
+        ("unsupported", "此窗口的浏览器内核已不受支持")
+    } else if lower.contains("profile_record_invalid") {
+        ("invalid_config", "浏览器运行组件无法读取 Profile 配置")
+    } else if lower.contains("profile_engine_mismatch")
+        || lower.contains("profile_kernel")
+        || lower.contains("binary_version")
+    {
+        ("invalid_config", "浏览器内核与窗口固定绑定不一致")
+    } else if lower.contains("portable_state") || lower.contains("profile_restore") {
+        ("invalid_config", "无法恢复窗口站点数据，已保留导入状态")
+    } else if lower.contains("profile_proxy_missing") {
+        ("invalid_config", "缺少必需的代理连接，已阻止浏览器启动")
+    } else if lower.contains("profile_geo_online_unavailable") {
+        (
+            "unavailable",
+            "出口 IP 自动匹配暂不可用，请重试或在窗口设置中关闭自动匹配",
+        )
+    } else if lower.contains("profile_geo_proxy_connect_failed")
+        || lower.contains("profile_proxy_bridge_failed")
+        || lower.contains("err_no_supported_proxies")
+    {
+        ("unavailable", "无法连接所选代理，请检查地址和认证信息")
+    } else if lower.contains("browser_runtime_dependency_missing") {
+        ("unavailable", "浏览器代理运行组件不完整，请重新安装应用")
+    } else if lower.contains("profile_launch_timeout") {
+        ("unavailable", "浏览器启动超时，请检查所选代理和内核")
+    } else {
+        (
+            "unavailable",
+            "浏览器启动失败，请检查激活码、所选代理和绑定内核",
+        )
+    };
     // Runner output may contain SDK diagnostics or authenticated URLs.
     BrowserError::new(code, message)
 }

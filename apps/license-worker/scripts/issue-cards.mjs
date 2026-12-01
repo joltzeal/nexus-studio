@@ -17,6 +17,7 @@ const pluginSlugs = [
   'sim8',
   'vinted-accounts',
   'vinted-monitor',
+  'virtual-cards',
   'window-sync',
 ]
 const allYear = sku === 'all-year'
@@ -33,7 +34,7 @@ if (
   !destination
 ) {
   console.error(
-    `Usage: node scripts/issue-cards.mjs <https-issuer-origin> <plugin-month|plugin-quarter|plugin-year|all-year> <1-100 cards per SKU> <output-file> [proxy-url]\nPlugins: ${pluginSlugs.join(', ')}`,
+    `Usage: node scripts/issue-cards.mjs <https-issuer-origin> <slug-month|slug-quarter|slug-year|all-year> <1-100 cards per SKU> <output-file> [proxy-url]\nSlugs: ${pluginSlugs.join(', ')}`,
   )
   process.exit(2)
 }

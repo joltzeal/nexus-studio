@@ -10,6 +10,7 @@ use super::browser::{
         adspower::AdsPowerProvider,
         aliasmode::AliasModeProvider,
         bitbrowser::BitBrowserProvider,
+        camoufox::CamoufoxProvider,
         cloakbrowser::{CloakBrowserProvider, LocalSession},
         shardbrowser::ShardBrowserProvider,
     },
@@ -19,6 +20,8 @@ use super::browser::{
 };
 use super::{
     aliasmode_kernels::{AliasEngine, AliasModeKernelService},
+    camoufox_kernels::CamoufoxKernelService,
+    laboratory_gate::LaboratoryGate,
     license_store::LicenseStore,
     network_proxy::NetworkProxyStore,
     plugin_host::PluginHost,
@@ -187,6 +190,15 @@ pub struct WorkspacePollView {
     pub profiles: Vec<BrowserWindow>,
     pub operations: Vec<OperationView>,
     pub probe: ProviderProbe,
+    pub folders: Vec<super::group_store::Folder>,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BitBrowserDetectView {
+    pub endpoint: String,
+    pub changed: bool,
+    pub connection: ConnectionView,
+    pub probe: ProviderProbe,
 }
 struct WindowManagerState {
     scheduler: Scheduler,
@@ -223,6 +235,8 @@ pub struct WindowService {
     pub(crate) builtin: Arc<CloakBrowserProvider>,
     pub(crate) alias: Arc<AliasModeProvider>,
     pub(crate) shard: Arc<ShardBrowserProvider>,
+    pub(crate) camoufox: Arc<CamoufoxProvider>,
+    pub(crate) bitbrowser: Arc<BitBrowserProvider>,
     pub(crate) copy_plans: super::profile_copy::CopyPlanStore,
     automation_runtime: RuntimePaths,
     pub(crate) registry: ProviderRegistry,
@@ -230,6 +244,7 @@ pub struct WindowService {
     operations: OperationStore,
     observations: SessionStore,
     plugin_host: Option<Arc<PluginHost>>,
+    laboratory_gate: Option<Arc<LaboratoryGate>>,
     state: Mutex<WindowManagerState>,
     agent_actors: Mutex<HashMap<String, AgentActor>>,
     vault: super::profile_vault::ProfileVault,
@@ -340,6 +355,45 @@ impl WindowService {
                 json!({ "connectionId": connection_id }),
             );
         }
+    }
+
+    pub(crate) fn notify_managed_workspaces(&self) {
+        for id in [
+            BUILTIN_CONNECTION_ID,
+            ALIASMODE_CONNECTION_ID,
+            SHARDBROWSER_CONNECTION_ID,
+            CAMOUFOX_CONNECTION_ID,
+        ] {
+            self.notify_workspace_changed(id);
+        }
+    }
+
+    pub fn with_laboratory_gate(mut self, gate: Arc<LaboratoryGate>) -> Self {
+        self.laboratory_gate = Some(gate);
+        self
+    }
+
+    pub(crate) fn require_laboratory_license(&self) -> BrowserResult<()> {
+        let Some(gate) = self.laboratory_gate.as_ref() else {
+            return Ok(());
+        };
+        gate.require()
+            .map_err(|error| BrowserError::new(error.browser_code(), error.message()))
+    }
+
+    pub(crate) fn require_local_laboratory_license(&self) -> BrowserResult<()> {
+        let Some(gate) = self.laboratory_gate.as_ref() else {
+            return Ok(());
+        };
+        gate.require_local()
+            .map_err(|error| BrowserError::new(error.browser_code(), error.message()))
+    }
+
+    fn require_laboratory_for(&self, provider_id: BrowserProviderId) -> BrowserResult<()> {
+        if provider_id.is_managed() {
+            self.require_laboratory_license()?;
+        }
+        Ok(())
     }
 
     pub(crate) fn save_inline_proxy(
@@ -543,6 +597,7 @@ impl WindowService {
         self.builtin.shutdown();
         self.shard.shutdown();
         self.alias.shutdown();
+        self.camoufox.shutdown();
         let unlocked_entries: Vec<(String, UnlockedProfile)> = self
             .unlocked_profiles
             .lock()
@@ -627,6 +682,7 @@ impl WindowService {
             BrowserProviderId::CloakBrowser => BUILTIN_CONNECTION_ID,
             BrowserProviderId::AliasMode => ALIASMODE_CONNECTION_ID,
             BrowserProviderId::ShardBrowser => SHARDBROWSER_CONNECTION_ID,
+            BrowserProviderId::Camoufox => CAMOUFOX_CONNECTION_ID,
             _ => return Err(BrowserError::unsupported("该接入的内核由厂商管理")),
         };
         let _guard = self.hold(&format!("bindings:{connection_id}"))?;
@@ -656,6 +712,7 @@ impl WindowService {
             BrowserProviderId::CloakBrowser => self.builtin.kernels.remove(version),
             BrowserProviderId::AliasMode => self.alias.kernel(engine).remove(version),
             BrowserProviderId::ShardBrowser => self.shard.kernels.remove(version),
+            BrowserProviderId::Camoufox => self.camoufox.kernels.remove(version),
             _ => unreachable!(),
         }
         .map_err(|message| BrowserError::new("kernel_remove_failed", message))
@@ -714,17 +771,33 @@ impl WindowService {
             ShardBrowserProvider::new(store.root().join("shardbrowser"), shard_kernels)
                 .with_database(path.clone()),
         );
+        let camoufox_kernels = Arc::new(CamoufoxKernelService::new(
+            store
+                .root()
+                .parent()
+                .unwrap_or(store.root())
+                .join("camoufox-kernels"),
+            None,
+        ));
+        let camoufox = Arc::new(CamoufoxProvider::new(
+            store.root().join("camoufox"),
+            camoufox_kernels,
+        ));
+        let bitbrowser = Arc::new(BitBrowserProvider::new());
         let mut registry = ProviderRegistry::default();
         registry.register(builtin.clone());
         registry.register(alias.clone());
         registry.register(shard.clone());
+        registry.register(camoufox.clone());
         registry.register(Arc::new(AdsPowerProvider::new()));
-        registry.register(Arc::new(BitBrowserProvider::new()));
+        registry.register(bitbrowser.clone());
         Ok(Self {
             store,
             builtin,
             alias,
             shard,
+            camoufox,
+            bitbrowser,
             copy_plans: Default::default(),
             automation_runtime: runtime,
             registry,
@@ -732,6 +805,7 @@ impl WindowService {
             operations: OperationStore::new(path.clone()),
             observations: SessionStore::new(path),
             plugin_host,
+            laboratory_gate: None,
             agent_actors: Mutex::new(HashMap::new()),
             vault,
             unlocked_profiles: Mutex::new(HashMap::new()),
@@ -786,6 +860,19 @@ impl WindowService {
             firefox_kernels,
         ));
         self.registry.register(self.alias.clone());
+        let camoufox_kernels = Arc::new(CamoufoxKernelService::new(
+            self.store
+                .root()
+                .parent()
+                .unwrap_or(self.store.root())
+                .join("camoufox-kernels"),
+            Some(network.clone()),
+        ));
+        self.camoufox = Arc::new(CamoufoxProvider::new(
+            self.store.root().join("camoufox"),
+            camoufox_kernels,
+        ));
+        self.registry.register(self.camoufox.clone());
         self.builtin = Arc::new(CloakBrowserProvider::new(
             self.store.root().into(),
             self.builtin.license_store.clone(),
@@ -813,7 +900,9 @@ impl WindowService {
     }
 
     pub(crate) fn automation_connection(&self, id: &str) -> BrowserResult<BrowserConnection> {
-        self.connection(id, true)
+        let connection = self.connection(id, true)?;
+        self.require_laboratory_for(connection.provider_id)?;
+        Ok(connection)
     }
 
     pub(crate) fn automation_record(
@@ -1452,6 +1541,20 @@ impl WindowService {
     pub fn probe_connection(&self, id: &str) -> BrowserResult<ProviderProbe> {
         let connection = self.connections.get(id)?;
         let provider = self.registry.get(connection.provider_id)?;
+        if connection.provider_id.is_managed()
+            && let Err(error) = self.require_local_laboratory_license()
+        {
+            return Ok(ProviderProbe {
+                connected: false,
+                message: error.message,
+                scope_id: Some(connection.id),
+                capabilities: BrowserCapabilities {
+                    create: false,
+                    update: false,
+                    ..provider.capabilities()
+                },
+            });
+        }
         match provider.probe(&connection) {
             Ok(probe) => Ok(probe),
             // BitBrowser is a separate application. A stopped local API is an
@@ -1460,6 +1563,13 @@ impl WindowService {
                 if connection.provider_id == BrowserProviderId::BitBrowser
                     && error.code == "unavailable" =>
             {
+                #[cfg(not(test))]
+                if connection.id == BITBROWSER_CONNECTION_ID
+                    && connection.enabled
+                    && let Some((_, detected_probe)) = self.try_autodetect_bitbrowser(&connection)
+                {
+                    return Ok(detected_probe);
+                }
                 Ok(ProviderProbe {
                     connected: false,
                     message: "未检测到比特浏览器本地 API，请先启动比特浏览器".into(),
@@ -1469,6 +1579,135 @@ impl WindowService {
             }
             Err(error) => Err(error),
         }
+    }
+    fn save_bitbrowser_endpoint_checked(
+        &self,
+        current: &BrowserConnection,
+        endpoint: &str,
+    ) -> BrowserResult<BrowserConnection> {
+        if current.endpoint == endpoint {
+            return Ok(current.clone());
+        }
+        let _guard = self.hold_connections(BrowserProviderId::BitBrowser, false)?;
+        let fresh = self.connections.get(&current.id)?;
+        let saved = self.connections.save(ConnectionInput {
+            id: Some(fresh.id.clone()),
+            provider_id: BrowserProviderId::BitBrowser,
+            name: fresh.name,
+            endpoint: endpoint.to_owned(),
+            api_key: fresh.api_key,
+            default_group_id: fresh.default_group_id,
+            scope_label: fresh.scope_label,
+        })?;
+        self.notify_workspace_changed(&saved.id);
+        Ok(saved)
+    }
+    fn try_autodetect_bitbrowser(
+        &self,
+        connection: &BrowserConnection,
+    ) -> Option<(BrowserConnection, ProviderProbe)> {
+        let candidates = bitbrowser_launcher::candidate_endpoints(&connection.endpoint);
+        for candidate in candidates {
+            if candidate == connection.endpoint {
+                continue;
+            }
+            if !bitbrowser_launcher::tcp_reachable(
+                &candidate,
+                std::time::Duration::from_millis(150),
+            ) {
+                continue;
+            }
+            let mut probe_conn = connection.clone();
+            probe_conn.endpoint = candidate.clone();
+            if let Ok(probe) = self.bitbrowser.probe(&probe_conn)
+                && probe.connected
+                && let Ok(saved) = self.save_bitbrowser_endpoint_checked(connection, &candidate)
+            {
+                return Some((saved, probe));
+            }
+        }
+        None
+    }
+    pub fn detect_bitbrowser_endpoint(&self) -> BrowserResult<BitBrowserDetectView> {
+        let current = self.connections.get(BITBROWSER_CONNECTION_ID)?;
+        let candidates = bitbrowser_launcher::candidate_endpoints(&current.endpoint);
+        self.detect_bitbrowser_endpoint_candidates(
+            &candidates,
+            bitbrowser_launcher::configured_port(),
+        )
+    }
+    pub(crate) fn detect_bitbrowser_endpoint_candidates(
+        &self,
+        candidates: &[String],
+        configured_port: Option<u16>,
+    ) -> BrowserResult<BitBrowserDetectView> {
+        let current = self.connections.get(BITBROWSER_CONNECTION_ID)?;
+        let capabilities = self.bitbrowser.capabilities();
+        for candidate in candidates {
+            if !bitbrowser_launcher::tcp_reachable(candidate, std::time::Duration::from_millis(200))
+            {
+                continue;
+            }
+            let mut probe_conn = current.clone();
+            probe_conn.endpoint = candidate.clone();
+            if let Ok(probe) = self.bitbrowser.probe(&probe_conn)
+                && probe.connected
+            {
+                let changed = current.endpoint != *candidate;
+                let saved = if changed {
+                    self.save_bitbrowser_endpoint_checked(&current, candidate)?
+                } else {
+                    current
+                };
+                return Ok(BitBrowserDetectView {
+                    endpoint: saved.endpoint.clone(),
+                    changed,
+                    connection: ConnectionView {
+                        connection: saved,
+                        capabilities,
+                    },
+                    probe,
+                });
+            }
+        }
+        if let Some(port) = configured_port {
+            let configured_endpoint = format!("http://127.0.0.1:{port}");
+            let changed = current.endpoint != configured_endpoint;
+            let saved = if changed {
+                self.save_bitbrowser_endpoint_checked(&current, &configured_endpoint)?
+            } else {
+                current
+            };
+            return Ok(BitBrowserDetectView {
+                endpoint: saved.endpoint.clone(),
+                changed,
+                connection: ConnectionView {
+                    connection: saved,
+                    capabilities: capabilities.clone(),
+                },
+                probe: ProviderProbe {
+                    connected: false,
+                    message: format!("已从比特浏览器本地配置读取端口 {port}，请先启动比特浏览器"),
+                    scope_id: None,
+                    capabilities,
+                },
+            });
+        }
+        Ok(BitBrowserDetectView {
+            endpoint: current.endpoint.clone(),
+            changed: false,
+            connection: ConnectionView {
+                connection: current,
+                capabilities: capabilities.clone(),
+            },
+            probe: ProviderProbe {
+                connected: false,
+                message: "未检测到运行中的比特浏览器本地 API，请确认比特浏览器已打开本地接口"
+                    .into(),
+                scope_id: None,
+                capabilities,
+            },
+        })
     }
     pub fn launch_bitbrowser(&self) -> BrowserResult<ProviderProbe> {
         let connection = self.connections.get(BITBROWSER_CONNECTION_ID)?;
@@ -1481,13 +1720,20 @@ impl WindowService {
         {
             return Ok(probe);
         }
+        if let Some((_, probe)) = self.try_autodetect_bitbrowser(&connection) {
+            return Ok(probe);
+        }
         bitbrowser_launcher::launch()?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
         loop {
             std::thread::sleep(std::time::Duration::from_millis(600));
-            if let Ok(probe) = provider.probe(&connection)
+            let latest = self.connections.get(BITBROWSER_CONNECTION_ID)?;
+            if let Ok(probe) = provider.probe(&latest)
                 && probe.connected
             {
+                return Ok(probe);
+            }
+            if let Some((_, probe)) = self.try_autodetect_bitbrowser(&latest) {
                 return Ok(probe);
             }
             if std::time::Instant::now() >= deadline {
@@ -1526,6 +1772,9 @@ impl WindowService {
     }
     pub fn set_managed_cloakbrowser(&self, enabled: bool) -> BrowserResult<ConnectionView> {
         let _guard = self.hold_connections(BrowserProviderId::CloakBrowser, false)?;
+        if enabled {
+            self.require_laboratory_license()?;
+        }
         if !enabled {
             let records: Vec<_> = self
                 .store
@@ -1558,6 +1807,9 @@ impl WindowService {
     }
     pub fn set_managed_aliasmode(&self, enabled: bool) -> BrowserResult<ConnectionView> {
         let _guard = self.hold_connections(BrowserProviderId::AliasMode, false)?;
+        if enabled {
+            self.require_laboratory_license()?;
+        }
         if !enabled {
             let records: Vec<_> = self
                 .store
@@ -1588,6 +1840,9 @@ impl WindowService {
     }
     pub fn set_managed_shardbrowser(&self, enabled: bool) -> BrowserResult<ConnectionView> {
         let _guard = self.hold_connections(BrowserProviderId::ShardBrowser, false)?;
+        if enabled {
+            self.require_laboratory_license()?;
+        }
         if !enabled {
             let records: Vec<_> = self
                 .store
@@ -1619,11 +1874,311 @@ impl WindowService {
                 .capabilities(),
         })
     }
+    pub fn set_managed_camoufox(&self, enabled: bool) -> BrowserResult<ConnectionView> {
+        let _guard = self.hold_connections(BrowserProviderId::Camoufox, false)?;
+        if enabled {
+            self.require_laboratory_license()?;
+        }
+        if !enabled {
+            let records: Vec<_> = self
+                .store
+                .list()
+                .map_err(failure)?
+                .into_iter()
+                .filter(|record| record.binding.connection_id == CAMOUFOX_CONNECTION_ID)
+                .collect();
+            if !records.is_empty() {
+                let connection = self.connections.get(CAMOUFOX_CONNECTION_ID)?;
+                let states = self.observe_states(&connection, &records)?;
+                if records
+                    .iter()
+                    .any(|record| states.get(&record.id) != Some(&WindowState::Stopped))
+                {
+                    return Err(BrowserError::new(
+                        "profile_busy",
+                        "请先停止 Camoufox Profile，再关闭接入",
+                    ));
+                }
+            }
+        }
+        let connection = self.connections.set_managed_camoufox(enabled)?;
+        Ok(ConnectionView {
+            connection,
+            capabilities: self
+                .registry
+                .get(BrowserProviderId::Camoufox)?
+                .capabilities(),
+        })
+    }
     pub fn connection_groups(&self, id: &str) -> BrowserResult<Vec<ProviderGroup>> {
         let connection = self.connections.get(id)?;
         self.registry
             .get(connection.provider_id)?
             .list_groups(&connection)
+    }
+    fn sync_remote_groups_and_memberships(
+        &self,
+        store: &super::group_store::GroupStore,
+        connection_id: &str,
+        observed_profiles: Option<&[RemoteProfile]>,
+    ) -> BrowserResult<(Vec<super::group_store::Folder>, bool)> {
+        let connection = self.connections.get(connection_id)?;
+        let provider = self.registry.get(connection.provider_id)?;
+        if !connection.enabled || !provider.supports_remote_groups() {
+            let folders = store
+                .list_for_connection(connection_id)
+                .map(|groups| groups.into_iter().map(Into::into).collect())
+                .map_err(super::group_store::folder_error)?;
+            return Ok((folders, false));
+        }
+        let remote_groups = match provider.list_groups(&connection) {
+            Ok(groups) => groups,
+            Err(error) if error.code == "unavailable" => {
+                let folders = store
+                    .list_for_connection(connection_id)
+                    .map(|groups| groups.into_iter().map(Into::into).collect())
+                    .map_err(super::group_store::folder_error)?;
+                return Ok((folders, false));
+            }
+            Err(error) => return Err(error),
+        };
+        let reconciled = store
+            .reconcile_remote_groups(connection_id, &remote_groups)
+            .map_err(super::group_store::folder_error)?;
+        let folder_by_remote_gid: HashMap<&str, &str> = reconciled
+            .iter()
+            .filter_map(|group| {
+                group
+                    .provider_group_id
+                    .as_deref()
+                    .map(|rgid| (rgid, group.id.as_str()))
+            })
+            .collect();
+        let local_records = self
+            .store
+            .list_with_groups(Some(connection_id))
+            .map_err(failure)?;
+        let mut memberships_changed = false;
+        if !local_records.is_empty() && !folder_by_remote_gid.is_empty() {
+            let fetched;
+            let remotes_opt: Option<&[RemoteProfile]> = match observed_profiles {
+                Some(slice) => Some(slice),
+                None => {
+                    fetched = provider.list_profiles(&connection).ok();
+                    fetched.as_deref()
+                }
+            };
+            if let Some(remotes) = remotes_opt {
+                let remote_by_pid: HashMap<&str, &RemoteProfile> =
+                    remotes.iter().map(|r| (r.id.as_str(), r)).collect();
+                let pending_ids: HashSet<String> = self
+                    .operations
+                    .list(Some(connection_id))?
+                    .into_iter()
+                    .map(|op| op.window_id)
+                    .collect();
+                let trashed_ids = super::workbench_trash::trashed_ids(
+                    &self.store.database_path(),
+                    Some(connection_id),
+                )?;
+                for (record, current_gid) in &local_records {
+                    if pending_ids.contains(&record.id) || trashed_ids.contains(&record.id) {
+                        continue;
+                    }
+                    let can_obs = self
+                        .state
+                        .lock()
+                        .map(|s| s.can_observe(&record.id))
+                        .unwrap_or(false);
+                    if !can_obs {
+                        continue;
+                    }
+                    if let Some(remote) = remote_by_pid.get(record.binding.profile_id.as_str())
+                        && let Some(rgid) = remote
+                            .provider_config
+                            .pointer("/raw/groupId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                    {
+                        let ungrouped_gid = record
+                            .provider_config
+                            .get("ungroupedRemoteGroupId")
+                            .and_then(Value::as_str);
+                        if ungrouped_gid == Some(rgid) {
+                            continue;
+                        }
+                        if let Some(&target_folder_id) = folder_by_remote_gid.get(rgid)
+                            && current_gid.as_deref() != Some(target_folder_id)
+                        {
+                            if ungrouped_gid.is_some() {
+                                let _ = self.store.set_ungrouped_remote_group(&record.id, None);
+                            }
+                            if self
+                                .store
+                                .assign_group_for_connection(
+                                    connection_id,
+                                    connection.provider_id,
+                                    std::slice::from_ref(&record.id),
+                                    Some(target_folder_id),
+                                )
+                                .is_ok()
+                            {
+                                memberships_changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let final_groups = if memberships_changed {
+            store
+                .list_for_connection(connection_id)
+                .map_err(super::group_store::folder_error)?
+        } else {
+            reconciled
+        };
+        Ok((
+            final_groups.into_iter().map(Into::into).collect(),
+            memberships_changed,
+        ))
+    }
+    pub fn list_folders(
+        &self,
+        store: &super::group_store::GroupStore,
+        connection_id: &str,
+    ) -> BrowserResult<Vec<super::group_store::Folder>> {
+        let (folders, changed) =
+            self.sync_remote_groups_and_memberships(store, connection_id, None)?;
+        if changed {
+            self.notify_workspace_changed(connection_id);
+        }
+        Ok(folders)
+    }
+    pub fn create_folder(
+        &self,
+        store: &super::group_store::GroupStore,
+        connection_id: &str,
+        name: &str,
+        note: &str,
+        appearance: super::group_store::FolderAppearance,
+    ) -> BrowserResult<super::group_store::Folder> {
+        let (clean_name, clean_note) =
+            super::group_store::validate_folder_draft(name, note, Some(&appearance))
+                .map_err(super::group_store::folder_error)?;
+        let existing = store
+            .list_for_connection(connection_id)
+            .map_err(super::group_store::folder_error)?;
+        if existing.iter().any(|group| group.name == clean_name) {
+            return Err(super::group_store::folder_error(
+                "此文件夹名称已存在".into(),
+            ));
+        }
+        let connection = self.connections.get(connection_id)?;
+        let provider = self.registry.get(connection.provider_id)?;
+        let created = if provider.supports_remote_groups() {
+            let active = self.connection(connection_id, true)?;
+            let remote = provider.create_group(&active, &clean_name)?;
+            store
+                .create_with_provider_group(
+                    connection_id,
+                    &clean_name,
+                    &clean_note,
+                    appearance,
+                    Some(&remote.id),
+                )
+                .map_err(super::group_store::folder_error)?
+        } else {
+            store
+                .create_with_appearance(connection_id, &clean_name, &clean_note, appearance)
+                .map_err(super::group_store::folder_error)?
+        };
+        self.notify_workspace_changed(connection_id);
+        Ok(created.into())
+    }
+    pub fn update_folder(
+        &self,
+        store: &super::group_store::GroupStore,
+        connection_id: &str,
+        id: &str,
+        name: &str,
+        note: &str,
+        appearance: Option<super::group_store::FolderAppearance>,
+    ) -> BrowserResult<()> {
+        let (clean_name, clean_note) =
+            super::group_store::validate_folder_draft(name, note, appearance.as_ref())
+                .map_err(super::group_store::folder_error)?;
+        let existing = store
+            .get_for_connection(connection_id, id)
+            .map_err(super::group_store::folder_error)?
+            .ok_or_else(|| super::group_store::folder_error("文件夹不存在".into()))?;
+        let all = store
+            .list_for_connection(connection_id)
+            .map_err(super::group_store::folder_error)?;
+        if all
+            .iter()
+            .any(|group| group.id != id && group.name == clean_name)
+        {
+            return Err(super::group_store::folder_error(
+                "此文件夹名称已存在".into(),
+            ));
+        }
+        let connection = self.connections.get(connection_id)?;
+        let provider = self.registry.get(connection.provider_id)?;
+        if provider.supports_remote_groups() && clean_name != existing.name {
+            let active = self.connection(connection_id, true)?;
+            if let Some(ref remote_gid) = existing.provider_group_id {
+                provider.update_group(&active, remote_gid, &clean_name)?;
+            } else {
+                let remote = provider.create_group(&active, &clean_name)?;
+                store
+                    .set_provider_group_id(connection_id, id, Some(&remote.id))
+                    .map_err(super::group_store::folder_error)?;
+            }
+        }
+        store
+            .update_with_appearance(connection_id, id, &clean_name, &clean_note, appearance)
+            .map_err(super::group_store::folder_error)?;
+        self.notify_workspace_changed(connection_id);
+        Ok(())
+    }
+    pub fn delete_folder(
+        &self,
+        store: &super::group_store::GroupStore,
+        connection_id: &str,
+        id: &str,
+    ) -> BrowserResult<()> {
+        let existing = store
+            .get_for_connection(connection_id, id)
+            .map_err(super::group_store::folder_error)?
+            .ok_or_else(|| super::group_store::folder_error("文件夹不存在".into()))?;
+        let connection = self.connections.get(connection_id)?;
+        let provider = self.registry.get(connection.provider_id)?;
+        if provider.supports_remote_groups()
+            && let Some(ref remote_gid) = existing.provider_group_id
+        {
+            let active = self.connection(connection_id, true)?;
+            provider.delete_group(&active, remote_gid)?;
+            if active.default_group_id.as_deref() == Some(remote_gid.as_str())
+                && let Ok(_guard) = self.hold_connections(active.provider_id, false)
+                && let Ok(fresh) = self.connections.get(connection_id)
+                && fresh.default_group_id.as_deref() == Some(remote_gid.as_str())
+            {
+                let _ = self.connections.save(ConnectionInput {
+                    id: Some(fresh.id),
+                    provider_id: fresh.provider_id,
+                    name: fresh.name,
+                    endpoint: fresh.endpoint,
+                    api_key: fresh.api_key,
+                    default_group_id: None,
+                    scope_label: fresh.scope_label,
+                });
+            }
+        }
+        store
+            .delete_for_connection(connection_id, id)
+            .map_err(super::group_store::folder_error)?;
+        self.notify_workspace_changed(connection_id);
+        Ok(())
     }
     fn validate_group(&self, connection_id: &str, group: Option<&str>) -> BrowserResult<()> {
         if let Some(group) = group
@@ -2242,8 +2797,32 @@ impl WindowService {
     }
 
     pub fn poll_workspace(&self, connection_id: &str) -> BrowserResult<WorkspacePollView> {
-        let connection = self.connections.get(connection_id)?;
-        let provider = self.registry.get(connection.provider_id)?;
+        let probe = {
+            let connection = self.connections.get(connection_id)?;
+            let provider = self.registry.get(connection.provider_id)?;
+            match self.probe_connection(connection_id) {
+                Ok(probe) => probe,
+                Err(error) if error.code == "unavailable" => ProviderProbe {
+                    connected: false,
+                    message: error.message,
+                    scope_id: None,
+                    capabilities: provider.capabilities(),
+                },
+                Err(error) => return Err(error),
+            }
+        };
+        let group_store =
+            super::group_store::GroupStore::new(self.store.database_path()).map_err(failure)?;
+        let folders = if probe.connected {
+            let (folders, _) =
+                self.sync_remote_groups_and_memberships(&group_store, connection_id, None)?;
+            folders
+        } else {
+            group_store
+                .list_for_connection(connection_id)
+                .map(|groups| groups.into_iter().map(Into::into).collect())
+                .map_err(super::group_store::folder_error)?
+        };
         let profiles = self.list(Some(connection_id))?;
         let operations = self
             .operations
@@ -2251,20 +2830,11 @@ impl WindowService {
             .into_iter()
             .map(OperationView::from)
             .collect();
-        let probe = match self.probe_connection(connection_id) {
-            Ok(probe) => probe,
-            Err(error) if error.code == "unavailable" => ProviderProbe {
-                connected: false,
-                message: error.message,
-                scope_id: None,
-                capabilities: provider.capabilities(),
-            },
-            Err(error) => return Err(error),
-        };
         Ok(WorkspacePollView {
             profiles,
             operations,
             probe,
+            folders,
         })
     }
 
@@ -2313,9 +2883,9 @@ impl WindowService {
             record, state, group_id, tag_ids, activity,
         ))
     }
-    /// Read the live CDP endpoint for a running ShardBrowser Profile. This is
-    /// intentionally a separate operation from start so the caller can return
-    /// a successful launch even when the endpoint is not published yet.
+    /// Read the live CDP endpoint for a running Profile (ShardBrowser,
+    /// CloakBrowser, or BitBrowser). Kept separate from start so launch succeeds
+    /// even when the endpoint is not published yet.
     pub(crate) fn cdp_info(
         &self,
         connection_id: &str,
@@ -2330,7 +2900,31 @@ impl WindowService {
                 ));
             }
             let connection = self.connection(connection_id, false)?;
-            self.shard.with_profile_cdp(&connection, &record, Ok)
+            self.require_laboratory_for(record.binding.provider_id)?;
+            match record.binding.provider_id {
+                BrowserProviderId::ShardBrowser => {
+                    self.shard.with_profile_cdp(&connection, &record, Ok)
+                }
+                BrowserProviderId::CloakBrowser | BrowserProviderId::BitBrowser => {
+                    let endpoint = self
+                        .registry
+                        .get(record.binding.provider_id)?
+                        .automation_cdp(&connection, &record)?;
+                    let parsed = url::Url::parse(endpoint.as_str())
+                        .map_err(|_| BrowserError::new("unavailable", "无法解析浏览器调试地址"))?;
+                    let port = parsed
+                        .port()
+                        .ok_or_else(|| BrowserError::new("unavailable", "浏览器调试端口不可用"))?;
+                    Ok(super::shardbrowser_profiles::CdpInfo {
+                        port,
+                        http_url: format!("http://127.0.0.1:{port}"),
+                        web_socket_debugger_url: endpoint.as_str().to_owned(),
+                    })
+                }
+                _ => Err(BrowserError::unsupported(
+                    "调试地址读取当前仅支持 ShardBrowser、CloakBrowser 与比特浏览器",
+                )),
+            }
         })
     }
     pub(crate) fn export_profile_cookies(
@@ -2346,11 +2940,7 @@ impl WindowService {
                     "Profile 不属于当前 Workspace",
                 ));
             }
-            if record.binding.provider_id != BrowserProviderId::ShardBrowser {
-                return Err(BrowserError::unsupported(
-                    "Cookie 接口当前仅支持 ShardBrowser",
-                ));
-            }
+            self.require_laboratory_for(record.binding.provider_id)?;
             if record.protected {
                 return Err(BrowserError::new(
                     "password_required",
@@ -2358,7 +2948,15 @@ impl WindowService {
                 ));
             }
             let connection = self.connection(connection_id, false)?;
-            self.shard.export_cookies(&connection, &record)
+            match record.binding.provider_id {
+                BrowserProviderId::ShardBrowser => self.shard.export_cookies(&connection, &record),
+                BrowserProviderId::BitBrowser => {
+                    self.bitbrowser.export_cookies(&connection, &record)
+                }
+                _ => Err(BrowserError::unsupported(
+                    "Cookie 接口当前仅支持 ShardBrowser 与比特浏览器",
+                )),
+            }
         })
     }
     pub(crate) fn import_profile_cookies(
@@ -2376,11 +2974,7 @@ impl WindowService {
                     "Profile 不属于当前 Workspace",
                 ));
             }
-            if record.binding.provider_id != BrowserProviderId::ShardBrowser {
-                return Err(BrowserError::unsupported(
-                    "Cookie 接口当前仅支持 ShardBrowser",
-                ));
-            }
+            self.require_laboratory_for(record.binding.provider_id)?;
             if record.protected {
                 return Err(BrowserError::new(
                     "password_required",
@@ -2388,7 +2982,18 @@ impl WindowService {
                 ));
             }
             let connection = self.connection(connection_id, false)?;
-            self.shard.import_cookies(&connection, &record, cookies)
+            match record.binding.provider_id {
+                BrowserProviderId::ShardBrowser => {
+                    self.shard.import_cookies(&connection, &record, cookies)
+                }
+                BrowserProviderId::BitBrowser => {
+                    self.bitbrowser
+                        .import_cookies(&connection, &record, cookies)
+                }
+                _ => Err(BrowserError::unsupported(
+                    "Cookie 接口当前仅支持 ShardBrowser 与比特浏览器",
+                )),
+            }
         })
     }
     fn retain_running(state: &mut WindowManagerState, record: &WindowRecord) -> BrowserResult<()> {
@@ -2644,6 +3249,9 @@ impl WindowService {
         }
         self.validate_group(&connection.id, input.group_id.as_deref())?;
         let builtin = connection.provider_id.is_managed();
+        if builtin {
+            self.require_laboratory_license()?;
+        }
         let owns_kernel = builtin || connection.provider_id == BrowserProviderId::BitBrowser;
         let id = uuid::Uuid::new_v4().to_string();
         let mut settings = input.settings.clone();
@@ -2781,7 +3389,7 @@ impl WindowService {
         if let Some(id) = record.proxy_id.as_deref() {
             ProxyLibrary::new(self.store.database_path()).get(id)?;
         }
-        let transient = match self.transient(&record) {
+        let mut transient = match self.transient(&record) {
             Ok(record) => record,
             Err(error) => {
                 self.operations
@@ -2789,6 +3397,33 @@ impl WindowService {
                 return Err(error);
             }
         };
+        if connection.provider_id == BrowserProviderId::BitBrowser
+            && let Some(folder_id) = op.payload["groupId"].as_str()
+            && let Ok(group_store) = super::group_store::GroupStore::new(self.store.database_path())
+            && let Ok(Some(folder)) = group_store.get_for_connection(&connection.id, folder_id)
+        {
+            let remote_gid = match folder.provider_group_id {
+                Some(gid) => Some(gid),
+                None => self
+                    .registry
+                    .get(connection.provider_id)?
+                    .create_group(connection, &folder.name)
+                    .ok()
+                    .inspect(|created| {
+                        let _ = group_store.set_provider_group_id(
+                            &connection.id,
+                            folder_id,
+                            Some(&created.id),
+                        );
+                    })
+                    .map(|created| created.id),
+            };
+            if let Some(gid) = remote_gid
+                && let Some(object) = transient.provider_config.as_object_mut()
+            {
+                object.insert("targetGroupId".into(), Value::String(gid));
+            }
+        }
         self.operations.phase(op, "submitted", None)?;
         match self
             .registry
@@ -2902,6 +3537,7 @@ impl WindowService {
             None,
         )?;
         let stored = self.store.get(&input.id).map_err(failure)?;
+        self.require_laboratory_for(stored.binding.provider_id)?;
         let unlocked = if stored.protected {
             Some(self.require_unlocked(&input.id)?)
         } else {
@@ -2915,10 +3551,22 @@ impl WindowService {
             self.normalize_saved_proxy(&mut previous)?;
         }
         self.validate_group(&previous.binding.connection_id, input.group_id.as_deref())?;
+        let previous_camoufox_gpu = previous
+            .settings
+            .camoufox
+            .as_ref()
+            .map(|c| (c.webgl_vendor.as_deref(), c.webgl_renderer.as_deref()));
+        let input_camoufox_gpu = input
+            .settings
+            .camoufox
+            .as_ref()
+            .map(|c| (c.webgl_vendor.as_deref(), c.webgl_renderer.as_deref()));
         if previous.settings.fingerprint_seed != input.settings.fingerprint_seed
             || previous.settings.alias_engine != input.settings.alias_engine
             || previous.settings.operating_system != input.settings.operating_system
             || previous.settings.cpu_cores != input.settings.cpu_cores
+            || (previous.binding.provider_id == BrowserProviderId::Camoufox
+                && previous_camoufox_gpu != input_camoufox_gpu)
         {
             return Err(BrowserError::new(
                 "invalid_config",
@@ -3024,8 +3672,11 @@ impl WindowService {
             || (previous.binding.provider_id == BrowserProviderId::ShardBrowser
                 && previous.settings.shardbrowser != updated.settings.shardbrowser)
             || previous.settings.bitbrowser != updated.settings.bitbrowser
+            || previous.settings.cloakbrowser != updated.settings.cloakbrowser
+            || previous.settings.camoufox != updated.settings.camoufox
             || previous.settings.start_url != updated.settings.start_url;
         if !remote_changed {
+            self.sync_remote_folder_assignment_for_record(&mut updated, input.group_id.as_deref())?;
             return self.save_updated_record(
                 &updated,
                 input.group_id.as_deref(),
@@ -3083,6 +3734,10 @@ impl WindowService {
         self.operations.phase(&mut op, "submitted", None)?;
         match provider.update_profile(&connection, &previous, &transient) {
             Ok(()) => {
+                self.sync_remote_folder_assignment_for_record(
+                    &mut updated,
+                    input.group_id.as_deref(),
+                )?;
                 self.operations.phase(&mut op, "confirmed", None)?;
                 if let Some(unlocked) = unlocked.as_ref() {
                     let sealed = super::profile_vault::seal_record(
@@ -3291,6 +3946,74 @@ impl WindowService {
         }
         Ok(())
     }
+    fn resolve_or_create_remote_folder_id(
+        &self,
+        connection: &BrowserConnection,
+        folder_id: &str,
+    ) -> BrowserResult<String> {
+        let group_store =
+            super::group_store::GroupStore::new(self.store.database_path()).map_err(failure)?;
+        let folder = group_store
+            .get_for_connection(&connection.id, folder_id)
+            .map_err(super::group_store::folder_error)?
+            .ok_or_else(|| BrowserError::new("invalid_config", "所选文件夹不存在"))?;
+        if let Some(gid) = folder.provider_group_id {
+            return Ok(gid);
+        }
+        let created = self
+            .registry
+            .get(connection.provider_id)?
+            .create_group(connection, &folder.name)?;
+        group_store
+            .set_provider_group_id(&connection.id, folder_id, Some(&created.id))
+            .map_err(super::group_store::folder_error)?;
+        Ok(created.id)
+    }
+    fn sync_remote_folder_assignment_for_record(
+        &self,
+        record: &mut WindowRecord,
+        next_group: Option<&str>,
+    ) -> BrowserResult<()> {
+        let provider = self.registry.get(record.binding.provider_id)?;
+        if !provider.supports_remote_groups() {
+            return Ok(());
+        }
+        let previous_group = self.store.group_id(&record.id).map_err(failure)?;
+        if previous_group.as_deref() == next_group {
+            return Ok(());
+        }
+        match next_group {
+            Some(folder_id) => {
+                let active = self.connection(&record.binding.connection_id, true)?;
+                let remote_gid = self.resolve_or_create_remote_folder_id(&active, folder_id)?;
+                provider.assign_profiles_group(
+                    &active,
+                    std::slice::from_ref(&record.binding.profile_id),
+                    &remote_gid,
+                )?;
+                if let Some(obj) = record.provider_config.as_object_mut() {
+                    obj.remove("ungroupedRemoteGroupId");
+                    if let Some(raw) = obj.get_mut("raw").and_then(Value::as_object_mut) {
+                        raw.insert("groupId".into(), Value::String(remote_gid));
+                    }
+                }
+            }
+            None => {
+                let current_rgid = record
+                    .provider_config
+                    .pointer("/raw/groupId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if let (Some(rgid), Some(obj)) =
+                    (current_rgid, record.provider_config.as_object_mut())
+                {
+                    obj.insert("ungroupedRemoteGroupId".into(), Value::String(rgid));
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn move_group(&self, input: MoveWindowsGroupInput) -> BrowserResult<MoveWindowsGroupInput> {
         let result = {
             if input.ids.is_empty()
@@ -3299,19 +4022,57 @@ impl WindowService {
                 return Err(BrowserError::new("invalid_config", "请选择不重复的窗口"));
             }
             let connection = self.connections.get(&input.connection_id)?;
+            let provider = self.registry.get(connection.provider_id)?;
             let mut guards = Vec::with_capacity(input.ids.len());
+            let mut records = Vec::with_capacity(input.ids.len());
             for id in &input.ids {
                 guards.push(self.hold(id)?);
                 self.require_active_profile(id)?;
                 if self.operations.window_pending(id)? {
                     return Err(uncertain());
                 }
-                if self.store.get(id).map_err(failure)?.binding.connection_id != input.connection_id
-                {
+                let record = self.store.get(id).map_err(failure)?;
+                if record.binding.connection_id != input.connection_id {
                     return Err(BrowserError::new(
                         "scope_mismatch",
                         "所选窗口不属于当前浏览器接入",
                     ));
+                }
+                records.push(record);
+            }
+            if provider.supports_remote_groups() {
+                match input.group_id.as_deref() {
+                    Some(folder_id) => {
+                        let active = self.connection(&input.connection_id, true)?;
+                        let remote_gid =
+                            self.resolve_or_create_remote_folder_id(&active, folder_id)?;
+                        let remote_profile_ids: Vec<String> = records
+                            .iter()
+                            .map(|r| r.binding.profile_id.clone())
+                            .collect();
+                        provider.assign_profiles_group(
+                            &active,
+                            &remote_profile_ids,
+                            &remote_gid,
+                        )?;
+                        for record in &records {
+                            self.store
+                                .set_ungrouped_remote_group(&record.id, None)
+                                .map_err(failure)?;
+                        }
+                    }
+                    None => {
+                        for record in &records {
+                            let rgid = record
+                                .provider_config
+                                .pointer("/raw/groupId")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty());
+                            self.store
+                                .set_ungrouped_remote_group(&record.id, rgid)
+                                .map_err(failure)?;
+                        }
+                    }
                 }
             }
             self.store
@@ -3636,6 +4397,7 @@ impl WindowService {
             ));
         }
         let connection = self.connection(&connection_id, true)?;
+        self.require_laboratory_for(connection.provider_id)?;
         let provider = self.registry.get(connection.provider_id)?;
         provider.validate_sync_group(&connection, &records)?;
         let observed = self.observe_states(&connection, &records)?;
@@ -3712,9 +4474,17 @@ impl WindowService {
             self.normalize_saved_proxy(&mut record)?;
         }
         let connection = self.connection(&record.binding.connection_id, true)?;
-        if headless && connection.provider_id != BrowserProviderId::ShardBrowser {
+        self.require_laboratory_for(connection.provider_id)?;
+        if headless
+            && !matches!(
+                connection.provider_id,
+                BrowserProviderId::ShardBrowser
+                    | BrowserProviderId::CloakBrowser
+                    | BrowserProviderId::BitBrowser
+            )
+        {
             return Err(BrowserError::unsupported(
-                "Headless launch is only available for ShardBrowser Profiles",
+                "无头启动当前仅支持 ShardBrowser、CloakBrowser 与比特浏览器 Profile",
             ));
         }
         self.check_external(&connection, &record, false)?;
@@ -3985,79 +4755,280 @@ impl WindowService {
         Ok(())
     }
     pub fn attach(&self, connection_id: &str, ids: &[String]) -> BrowserResult<Vec<BrowserWindow>> {
-        let _guard = self.hold(&format!("bindings:{connection_id}"))?;
-        if self
-            .operations
-            .list(Some(connection_id))?
-            .iter()
-            .any(|op| op.kind == "create")
-        {
-            return Err(BrowserError::new(
-                "operation_uncertain",
-                "此接入有尚未保存的创建结果，请先处理待核对操作后再接入已有环境",
-            ));
+        let result = {
+            let _guard = self.hold(&format!("bindings:{connection_id}"))?;
+            if self
+                .operations
+                .list(Some(connection_id))?
+                .iter()
+                .any(|op| op.kind == "create")
+            {
+                return Err(BrowserError::new(
+                    "operation_uncertain",
+                    "此接入有尚未保存的创建结果，请先处理待核对操作后再接入已有环境",
+                ));
+            }
+            let connection = self.connection(connection_id, true)?;
+            let provider = self.registry.get(connection.provider_id)?;
+            if !provider.capabilities().attach {
+                return Err(BrowserError::unsupported("此浏览器不提供已有环境接入"));
+            }
+            let remote = provider.list_profiles(&connection)?;
+            let mut folder_by_remote_gid: HashMap<String, String> = HashMap::new();
+            if provider.supports_remote_groups()
+                && let Ok(group_store) =
+                    super::group_store::GroupStore::new(self.store.database_path())
+                && let Ok(remote_groups) = provider.list_groups(&connection)
+                && let Ok(reconciled) =
+                    group_store.reconcile_remote_groups(connection_id, &remote_groups)
+            {
+                for group in reconciled {
+                    if let Some(rgid) = group.provider_group_id {
+                        folder_by_remote_gid.insert(rgid, group.id);
+                    }
+                }
+            }
+            let mut result = Vec::new();
+            for id in ids {
+                let profile = remote
+                    .iter()
+                    .find(|r| r.id == *id)
+                    .ok_or_else(|| BrowserError::new("profile_missing", "所选环境不存在"))?;
+                let target_folder = profile
+                    .provider_config
+                    .pointer("/raw/groupId")
+                    .and_then(Value::as_str)
+                    .and_then(|gid| folder_by_remote_gid.get(gid))
+                    .map(String::as_str);
+                if let Some(existing) = self.store.list().map_err(failure)?.into_iter().find(|r| {
+                    r.binding.connection_id == connection_id && r.binding.profile_id == *id
+                }) {
+                    let _window_guard = self.hold(&existing.id)?;
+                    self.require_active_profile(&existing.id)?;
+                    if self.operations.window_pending(&existing.id)? {
+                        return Err(uncertain());
+                    }
+                    let updated = self
+                        .store
+                        .refresh_external_metadata(&existing.id, profile)
+                        .map_err(failure)?;
+                    if let Some(folder_id) = target_folder
+                        && updated
+                            .provider_config
+                            .get("ungroupedRemoteGroupId")
+                            .is_none()
+                    {
+                        let _ = self.store.assign_group_for_connection(
+                            connection_id,
+                            connection.provider_id,
+                            std::slice::from_ref(&updated.id),
+                            Some(folder_id),
+                        );
+                    }
+                    result.push(self.summary(updated, WindowState::Unknown)?);
+                    continue;
+                }
+                let record = WindowRecord {
+                    schema_version: 2,
+                    protected: false,
+                    temporary: false,
+                    id: uuid::Uuid::new_v4().to_string(),
+                    name: profile.name.clone(),
+                    color: None,
+                    pinned: false,
+                    tag_ids: None,
+                    binding: BrowserBinding {
+                        provider_id: connection.provider_id,
+                        connection_id: connection_id.into(),
+                        profile_id: id.clone(),
+                    },
+                    binary_path: None,
+                    kernel_version: profile.kernel_version.clone(),
+                    proxy: None,
+                    proxy_id: None,
+                    proxy_plugin: None,
+                    proxy_endpoint: None,
+                    proxy_mode: ProxyMode::Provider,
+                    settings: WindowSettings::default(),
+                    origin: WindowOrigin::Attached,
+                    provider_config: profile.provider_config.clone(),
+                    created_at: now_seconds(),
+                    last_opened_at: None,
+                    sort_order: self.sequence()?,
+                };
+                self.store.insert(&record, target_folder).map_err(failure)?;
+                result.push(self.summary(record, WindowState::Unknown)?);
+            }
+            result
+        };
+        if !result.is_empty() {
+            self.notify_workspace_changed(connection_id);
         }
+        Ok(result)
+    }
+    pub fn sync_all_external_profiles(
+        &self,
+        connection_id: &str,
+    ) -> BrowserResult<Vec<BrowserWindow>> {
         let connection = self.connection(connection_id, true)?;
         let provider = self.registry.get(connection.provider_id)?;
         if !provider.capabilities().attach {
-            return Err(BrowserError::unsupported("此浏览器不提供已有环境接入"));
+            return Err(BrowserError::unsupported("此浏览器不提供已有环境同步"));
         }
         let remote = provider.list_profiles(&connection)?;
-        let mut result = Vec::new();
-        for id in ids {
-            let profile = remote
-                .iter()
-                .find(|r| r.id == *id)
-                .ok_or_else(|| BrowserError::new("profile_missing", "所选环境不存在"))?;
-            if let Some(existing) =
-                self.store.list().map_err(failure)?.into_iter().find(|r| {
-                    r.binding.connection_id == connection_id && r.binding.profile_id == *id
-                })
-            {
-                let _window_guard = self.hold(&existing.id)?;
-                self.require_active_profile(&existing.id)?;
-                if self.operations.window_pending(&existing.id)? {
-                    return Err(uncertain());
-                }
-                let updated = self
-                    .store
-                    .refresh_external_metadata(&existing.id, profile)
-                    .map_err(failure)?;
-                result.push(self.summary(updated, WindowState::Unknown)?);
-                continue;
-            }
-            let record = WindowRecord {
-                schema_version: 2,
-                protected: false,
-                temporary: false,
-                id: uuid::Uuid::new_v4().to_string(),
-                name: profile.name.clone(),
-                color: None,
-                pinned: false,
-                tag_ids: None,
-                binding: BrowserBinding {
-                    provider_id: connection.provider_id,
-                    connection_id: connection_id.into(),
-                    profile_id: id.clone(),
-                },
-                binary_path: None,
-                kernel_version: profile.kernel_version.clone(),
-                proxy: None,
-                proxy_id: None,
-                proxy_plugin: None,
-                proxy_endpoint: None,
-                proxy_mode: ProxyMode::Provider,
-                settings: WindowSettings::default(),
-                origin: WindowOrigin::Attached,
-                provider_config: profile.provider_config.clone(),
-                created_at: now_seconds(),
-                last_opened_at: None,
-                sort_order: self.sequence()?,
-            };
-            self.store.insert(&record, None).map_err(failure)?;
-            result.push(self.summary(record, WindowState::Unknown)?);
+        if let Ok(group_store) = super::group_store::GroupStore::new(self.store.database_path()) {
+            let _ =
+                self.sync_remote_groups_and_memberships(&group_store, connection_id, Some(&remote));
         }
-        Ok(result)
+        let attached_remote_ids: HashSet<String> = self
+            .store
+            .list_with_groups(Some(connection_id))
+            .map_err(failure)?
+            .into_iter()
+            .map(|(record, _)| record.binding.profile_id)
+            .collect();
+        let unattached_ids: Vec<String> = remote
+            .into_iter()
+            .filter(|profile| !attached_remote_ids.contains(&profile.id))
+            .map(|profile| profile.id)
+            .collect();
+        if unattached_ids.is_empty() {
+            self.notify_workspace_changed(connection_id);
+            return Ok(Vec::new());
+        }
+        self.attach(connection_id, &unattached_ids)
+    }
+    pub fn bitbrowser_clear_cookies(&self, connection_id: &str, id: &str) -> BrowserResult<()> {
+        self.with_profile_access(id, || {
+            let record = self.store.get(id).map_err(failure)?;
+            if record.binding.connection_id != connection_id {
+                return Err(BrowserError::new(
+                    "scope_mismatch",
+                    "Profile 不属于当前 Workspace",
+                ));
+            }
+            if record.binding.provider_id != BrowserProviderId::BitBrowser {
+                return Err(BrowserError::unsupported(
+                    "清理 Cookie 接口当前仅支持比特浏览器 Profile",
+                ));
+            }
+            let connection = self.connection(connection_id, true)?;
+            self.bitbrowser.clear_cookies(&connection, &record)
+        })
+    }
+    pub fn bitbrowser_arrange_windows(
+        &self,
+        connection_id: &str,
+        ids: Option<&[String]>,
+        mode: &str,
+    ) -> BrowserResult<usize> {
+        let connection = self.connection(connection_id, true)?;
+        if connection.provider_id != BrowserProviderId::BitBrowser {
+            return Err(BrowserError::unsupported(
+                "窗口排列接口当前仅支持比特浏览器",
+            ));
+        }
+        let Some(ids) = ids.filter(|list| !list.is_empty()) else {
+            return self.bitbrowser.arrange_windows(&connection, &[], mode);
+        };
+        if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "请选择不重复的 Profile",
+            ));
+        }
+        let mut records = Vec::with_capacity(ids.len());
+        for id in ids {
+            self.require_active_profile(id)?;
+            let record = self.store.get(id).map_err(failure)?;
+            if record.binding.connection_id != connection_id {
+                return Err(BrowserError::new(
+                    "scope_mismatch",
+                    "所选 Profile 不属于当前 Workspace",
+                ));
+            }
+            records.push(record);
+        }
+        self.bitbrowser.arrange_windows(&connection, &records, mode)
+    }
+    pub fn bitbrowser_reset_closing(&self, id: &str) -> BrowserResult<()> {
+        let connection_id = {
+            let _guard = self.hold(id)?;
+            self.require_active_profile(id)?;
+            let record = self.store.get(id).map_err(failure)?;
+            if record.binding.provider_id != BrowserProviderId::BitBrowser {
+                return Err(BrowserError::unsupported(
+                    "重置异常关闭状态当前仅支持比特浏览器 Profile",
+                ));
+            }
+            let operations = self.operations.list(Some(&record.binding.connection_id))?;
+            if operations
+                .iter()
+                .any(|op| op.window_id == id && !matches!(op.kind.as_str(), "start" | "stop"))
+            {
+                return Err(uncertain());
+            }
+            let connection = self.connection(&record.binding.connection_id, true)?;
+            self.bitbrowser.reset_closing_state(&connection, &record)?;
+            self.accept_session(&record, WindowState::Stopped, false)?;
+            for mut operation in operations {
+                if operation.window_id != id {
+                    continue;
+                }
+                match operation.kind.as_str() {
+                    "start" if operation.phase == "confirmed" => {
+                        self.store.mark_opened(id).map_err(failure)?;
+                        self.operations.phase(&mut operation, "committed", None)?;
+                    }
+                    "start" => self.operations.phase(
+                        &mut operation,
+                        "failed",
+                        Some("已重置比特浏览器异常关闭状态".into()),
+                    )?,
+                    "stop" => self.operations.phase(&mut operation, "committed", None)?,
+                    _ => {}
+                }
+            }
+            connection.id
+        };
+        self.notify_workspace_changed(&connection_id);
+        Ok(())
+    }
+    pub fn bitbrowser_clear_cache(
+        &self,
+        connection_id: &str,
+        ids: &[String],
+    ) -> BrowserResult<usize> {
+        if ids.is_empty() || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "请选择不重复的 Profile 再清理缓存",
+            ));
+        }
+        let connection = self.connection(connection_id, true)?;
+        if connection.provider_id != BrowserProviderId::BitBrowser {
+            return Err(BrowserError::unsupported(
+                "清理缓存接口当前仅支持比特浏览器",
+            ));
+        }
+        let mut guards = Vec::with_capacity(ids.len());
+        let mut records = Vec::with_capacity(ids.len());
+        for id in ids {
+            guards.push(self.hold(id)?);
+            self.require_active_profile(id)?;
+            if self.operations.window_pending(id)? {
+                return Err(uncertain());
+            }
+            let record = self.store.get(id).map_err(failure)?;
+            if record.binding.connection_id != connection_id {
+                return Err(BrowserError::new(
+                    "scope_mismatch",
+                    "所选 Profile 不属于当前 Workspace",
+                ));
+            }
+            records.push(record);
+        }
+        self.bitbrowser.clear_cache(&connection, &records)
     }
     pub fn reconcile(&self, id: &str) -> BrowserResult<Option<BrowserWindow>> {
         let _operation_guard = self.hold(&format!("operation:{id}"))?;
@@ -4547,6 +5518,9 @@ impl WindowService {
                 || state
                     .scheduler
                     .has_active_provider(BrowserProviderId::AliasMode)
+                || state
+                    .scheduler
+                    .has_active_provider(BrowserProviderId::Camoufox)
                 || !self
                     .operations
                     .list(None)
@@ -4856,10 +5830,16 @@ pub async fn browser_window_start(
     id: String,
     password: Option<String>,
     confirm_direct: Option<bool>,
+    headless: Option<bool>,
 ) -> BrowserResult<()> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        state.start_window_with_password(&id, password.as_deref(), confirm_direct.unwrap_or(false))
+        state.start_window_with_password_options(
+            &id,
+            password.as_deref(),
+            headless.unwrap_or(false),
+            confirm_direct.unwrap_or(false),
+        )
     })
     .await
     .map_err(|_| BrowserError::new("task_interrupted", "浏览器操作任务中断，请重新检查结果"))?
@@ -5015,6 +5995,16 @@ pub async fn browser_managed_shardbrowser_set(
         .map_err(|_| BrowserError::new("task_interrupted", "浏览器接入任务中断"))?
 }
 #[tauri::command]
+pub async fn browser_managed_camoufox_set(
+    state: State<'_, Arc<WindowService>>,
+    enabled: bool,
+) -> BrowserResult<ConnectionView> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.set_managed_camoufox(enabled))
+        .await
+        .map_err(|_| BrowserError::new("task_interrupted", "Camoufox 接入任务中断"))?
+}
+#[tauri::command]
 pub async fn browser_connection_save(
     state: State<'_, Arc<WindowService>>,
     input: ConnectionInput,
@@ -5051,6 +6041,79 @@ pub async fn browser_bitbrowser_launch(
     tauri::async_runtime::spawn_blocking(move || state.launch_bitbrowser())
         .await
         .map_err(|_| BrowserError::new("task_interrupted", "启动比特浏览器时任务中断"))?
+}
+
+#[tauri::command]
+pub async fn browser_bitbrowser_detect_endpoint(
+    state: State<'_, Arc<WindowService>>,
+) -> BrowserResult<BitBrowserDetectView> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.detect_bitbrowser_endpoint())
+        .await
+        .map_err(|_| BrowserError::new("task_interrupted", "比特浏览器端口探测任务中断"))?
+}
+
+#[tauri::command]
+pub async fn browser_window_sync_all(
+    state: State<'_, Arc<WindowService>>,
+    connection_id: String,
+) -> BrowserResult<Vec<BrowserWindow>> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.sync_all_external_profiles(&connection_id))
+        .await
+        .map_err(|_| BrowserError::new("task_interrupted", "同步已有环境任务中断"))?
+}
+
+#[tauri::command]
+pub async fn browser_bitbrowser_arrange(
+    state: State<'_, Arc<WindowService>>,
+    connection_id: String,
+    ids: Option<Vec<String>>,
+    mode: String,
+) -> BrowserResult<usize> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.bitbrowser_arrange_windows(&connection_id, ids.as_deref(), &mode)
+    })
+    .await
+    .map_err(|_| BrowserError::new("task_interrupted", "比特浏览器窗口排列任务中断"))?
+}
+
+#[tauri::command]
+pub async fn browser_bitbrowser_reset_closing(
+    state: State<'_, Arc<WindowService>>,
+    id: String,
+) -> BrowserResult<()> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.bitbrowser_reset_closing(&id))
+        .await
+        .map_err(|_| BrowserError::new("task_interrupted", "重置关闭状态任务中断"))?
+}
+
+#[tauri::command]
+pub async fn browser_bitbrowser_clear_cache(
+    state: State<'_, Arc<WindowService>>,
+    connection_id: String,
+    ids: Vec<String>,
+) -> BrowserResult<usize> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.bitbrowser_clear_cache(&connection_id, &ids))
+        .await
+        .map_err(|_| BrowserError::new("task_interrupted", "清理缓存任务中断"))?
+}
+
+#[tauri::command]
+pub async fn browser_bitbrowser_clear_cookies(
+    state: State<'_, Arc<WindowService>>,
+    connection_id: String,
+    id: String,
+) -> BrowserResult<()> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.bitbrowser_clear_cookies(&connection_id, &id)
+    })
+    .await
+    .map_err(|_| BrowserError::new("task_interrupted", "清理 Cookie 任务中断"))?
 }
 
 #[tauri::command]

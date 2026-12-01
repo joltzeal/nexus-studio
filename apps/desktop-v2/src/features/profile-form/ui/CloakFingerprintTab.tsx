@@ -10,7 +10,14 @@ import {
   type ProfileFormDraft,
 } from '../model/useProfileForm'
 
-/** A titled group of fields, exactly as ShardBrowser's Fingerprint tab. */
+function detectHostOs(): 'macos' | 'windows' | 'linux' {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : ''
+  if (ua.includes('mac')) return 'macos'
+  if (ua.includes('win')) return 'windows'
+  return 'linux'
+}
+
+/** A titled group of fields, matching ShardBrowser's Fingerprint tab rhythm. */
 function Group({ title, children }: { title: string; children: ReactNode }) {
   const id = useId()
   return (
@@ -23,19 +30,34 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-/// CloakBrowser's fingerprint: the same groups, field grid and help lines as
-/// ShardBrowser's Fingerprint tab. Empty values are not forwarded, so the
-/// kernel keeps its seed-derived value; explicit values override the seed.
+/// CloakBrowser's fingerprint tab: aligned with CloakBrowser's C++ seed-derived
+/// model, gating inapplicable or conflicting flags per host OS and proxy mode.
 export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
   const t = useT()
   const tried = useProfileForm((s) => s.tried)
   const mode = useProfileForm((s) => s.mode)
   const problems = problemsOf(draft).cloak ?? {}
   const cloak = draft.cloak!
+  const passthrough = cloak.nativeFingerprint
+  const hasProxy = Boolean(draft.form.proxy_id || draft.newProxyLine.trim())
+  const hostOs = detectHostOs()
+  const isMacHost = hostOs === 'macos'
+  const effectiveMacPersona = cloak.platformIdentity
+    ? cloak.platformIdentity === 'macos'
+    : isMacHost
+  const crossPlatformSpoof =
+    !passthrough && Boolean(cloak.platformIdentity) && cloak.platformIdentity !== hostOs
+
   const viewports = [
     { value: 'default' as const, label: t('raccoon.form.viewportDefault') },
     { value: '1440x900' as const, label: '1440 × 900' },
     { value: '1920x1080' as const, label: '1920 × 1080' },
+  ]
+  const colorSchemes = [
+    { value: '' as const, label: t('raccoon.cloakForm.followEngineDefault') },
+    { value: 'light' as const, label: t('raccoon.cloakForm.colorSchemeLight') },
+    { value: 'dark' as const, label: t('raccoon.cloakForm.colorSchemeDark') },
+    { value: 'no-preference' as const, label: t('raccoon.cloakForm.colorSchemeNone') },
   ]
   const platformIdentities = [
     { value: '' as const, label: t('raccoon.cloakForm.followEngineDefault') },
@@ -47,6 +69,10 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
     { value: '' as const, label: t('raccoon.cloakForm.fromSeed') },
     { value: 'nvidia' as const, label: 'NVIDIA' },
     { value: 'intel' as const, label: 'Intel' },
+  ]
+  const humanPresets = [
+    { value: 'default' as const, label: t('raccoon.cloakForm.humanPresetDefault') },
+    { value: 'careful' as const, label: t('raccoon.cloakForm.humanPresetCareful') },
   ]
   const timezoneOptions = TIMEZONES.map((timezone) =>
     timezone === AUTO_TZ
@@ -61,9 +87,10 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
   const timezones = timezoneOptions.some((option) => option.value === cloak.timezone)
     ? timezoneOptions
     : [{ value: cloak.timezone, label: cloak.timezone }, ...timezoneOptions]
-  const locales = localeOptions.some((option) => option.value === cloak.locale)
+  const singleLocaleValue = cloak.locale.includes(',') ? '' : cloak.locale
+  const locales = localeOptions.some((option) => option.value === singleLocaleValue)
     ? localeOptions
-    : [{ value: cloak.locale, label: cloak.locale }, ...localeOptions]
+    : [{ value: singleLocaleValue, label: singleLocaleValue }, ...localeOptions]
 
   return (
     <div className="flex flex-col gap-6">
@@ -73,16 +100,23 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           checked={cloak.nativeFingerprint}
           onChange={(nativeFingerprint) => patchCloak({ nativeFingerprint })}
         />
+        {passthrough && (
+          <p className="m-0 text-help text-text-sub-600">
+            {t('raccoon.cloakForm.nativeModeHelp')}
+          </p>
+        )}
         <div className="grid grid-cols-2 gap-[12px]">
           <SelectField
             label={t('raccoon.cloakForm.platformIdentity')}
             value={cloak.platformIdentity}
+            disabled={passthrough}
             options={platformIdentities}
             onChange={(platformIdentity) => patchCloak({ platformIdentity })}
           />
           <SelectField
             label={t('raccoon.cloakForm.gpuVendor')}
             value={cloak.gpuVendor}
+            disabled={passthrough}
             options={gpuVendors}
             onChange={(gpuVendor) => patchCloak({ gpuVendor })}
           />
@@ -91,14 +125,27 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             maxLength={32}
+            disabled={passthrough}
             placeholder={t('raccoon.cloakForm.platformVersionHint')}
             aria-invalid={!!problems.platformVersion || undefined}
             value={cloak.platformVersion}
             error={tried ? problems.platformVersion : undefined}
             onChange={(event) => patchCloak({ platformVersion: event.target.value })}
           />
+          <SelectField
+            label={t('raccoon.cloakForm.colorScheme')}
+            value={cloak.colorScheme}
+            options={colorSchemes}
+            onChange={(colorScheme) => patchCloak({ colorScheme })}
+          />
         </div>
+        {crossPlatformSpoof && (
+          <p className="m-0 text-help text-warning-text">
+            {t('raccoon.cloakForm.crossPlatformFontWarning')}
+          </p>
+        )}
       </Group>
+
       <Group title={t('profileForm.groupHardware')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <Input
@@ -108,7 +155,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             inputMode="numeric"
             maxLength={5}
             placeholder={mode === 'create' ? t('raccoon.form.autoGenerated') : undefined}
-            disabled={mode === 'edit' || cloak.nativeFingerprint}
+            disabled={mode === 'edit' || passthrough}
             aria-invalid={!!problems.seed || undefined}
             value={cloak.seed}
             error={tried ? problems.seed : undefined}
@@ -117,6 +164,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           <SelectField
             label={t('raccoon.form.windowSize')}
             value={cloak.viewport}
+            disabled={passthrough}
             options={viewports}
             onChange={(viewport) => patchCloak({ viewport })}
           />
@@ -126,6 +174,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
             placeholder="1–64"
+            disabled={passthrough}
             aria-invalid={!!problems.hardwareConcurrency || undefined}
             value={cloak.hardwareConcurrency}
             error={tried ? problems.hardwareConcurrency : undefined}
@@ -137,6 +186,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
             placeholder="1–64"
+            disabled={passthrough}
             aria-invalid={!!problems.deviceMemory || undefined}
             value={cloak.deviceMemory}
             error={tried ? problems.deviceMemory : undefined}
@@ -148,6 +198,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
             placeholder="800–7680"
+            disabled={passthrough}
             aria-invalid={!!problems.screenWidth || undefined}
             value={cloak.screenWidth}
             error={tried ? problems.screenWidth : undefined}
@@ -159,6 +210,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
             placeholder="600–4320"
+            disabled={passthrough}
             aria-invalid={!!problems.screenHeight || undefined}
             value={cloak.screenHeight}
             error={tried ? problems.screenHeight : undefined}
@@ -170,6 +222,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
             placeholder="0–200"
+            disabled={passthrough}
             aria-invalid={!!problems.taskbarHeight || undefined}
             value={cloak.taskbarHeight}
             error={tried ? problems.taskbarHeight : undefined}
@@ -181,6 +234,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
             placeholder="0–10"
+            disabled={passthrough}
             aria-invalid={!!problems.maxTouchPoints || undefined}
             value={cloak.maxTouchPoints}
             error={tried ? problems.maxTouchPoints : undefined}
@@ -188,6 +242,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           />
         </div>
       </Group>
+
       <Group title={t('raccoon.form.groupRegion')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <SelectField
@@ -198,15 +253,26 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           />
           <SelectField
             label={t('inlineEditor.languageLabel')}
-            value={cloak.locale}
+            value={singleLocaleValue}
             options={locales}
             onChange={(locale) => patchCloak({ locale })}
+          />
+          <Input
+            label={t('raccoon.cloakForm.multiLocaleLabel')}
+            inputSize="xsmall"
+            wrapperClassName="gap-[6px]"
+            maxLength={64}
+            placeholder={t('raccoon.cloakForm.multiLocaleHint')}
+            aria-invalid={!!problems.locale || undefined}
+            value={cloak.locale}
+            onChange={(event) => patchCloak({ locale: event.target.value })}
           />
           <Input
             label="WebRTC IP"
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             maxLength={45}
+            disabled={passthrough}
             placeholder={t('raccoon.cloakForm.webrtcIpHint')}
             aria-invalid={!!problems.webrtcIp || undefined}
             value={cloak.webrtcIp}
@@ -221,34 +287,64 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
         )}
         <Switch
           label={t('raccoon.cloakForm.matchGeo')}
-          checked={cloak.geoip}
+          checked={!passthrough && hasProxy && cloak.geoip}
+          disabled={passthrough || !hasProxy}
           onChange={(geoip) => patchCloak({ geoip })}
         />
       </Group>
+
+      <Group title={t('raccoon.cloakForm.groupHumanize')}>
+        <Switch
+          label={t('raccoon.cloakForm.humanizeToggle')}
+          checked={cloak.humanize}
+          onChange={(humanize) => patchCloak({ humanize })}
+        />
+        {cloak.humanize && (
+          <div className="grid grid-cols-2 gap-[12px]">
+            <SelectField
+              label={t('raccoon.cloakForm.humanPreset')}
+              value={cloak.humanPreset}
+              options={humanPresets}
+              onChange={(humanPreset) => patchCloak({ humanPreset })}
+            />
+          </div>
+        )}
+      </Group>
+
       <Group title={t('raccoon.cloakForm.groupNoiseCompat')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <Switch
             label={t('raccoon.cloakForm.disableNoise')}
             checked={cloak.noiseOff}
+            disabled={passthrough}
             onChange={(noiseOff) => patchCloak({ noiseOff })}
           />
           <Switch
             label={t('raccoon.cloakForm.allowThirdPartyCookies')}
             checked={cloak.allowThirdPartyCookies}
+            disabled={passthrough}
             onChange={(allowThirdPartyCookies) => patchCloak({ allowThirdPartyCookies })}
           />
           <Switch
             label={t('raccoon.cloakForm.disableWindowsVoices')}
-            checked={cloak.sapiVoicesOff}
+            checked={!effectiveMacPersona && cloak.sapiVoicesOff}
+            disabled={passthrough || effectiveMacPersona}
             onChange={(sapiVoicesOff) => patchCloak({ sapiVoicesOff })}
           />
           <Switch
             label={t('raccoon.cloakForm.portableCookies')}
             checked={cloak.portableCookies}
+            disabled={passthrough}
             onChange={(portableCookies) => patchCloak({ portableCookies })}
           />
         </div>
+        {mode === 'edit' && cloak.portableCookies && (
+          <p className="m-0 text-help text-text-sub-600">
+            {t('raccoon.cloakForm.portableCookiesEditHint')}
+          </p>
+        )}
       </Group>
+
       <Group title={t('raccoon.cloakForm.groupStorageProxy')}>
         <div className="grid grid-cols-2 gap-[12px]">
           <Input
@@ -257,6 +353,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             wrapperClassName="gap-[6px]"
             inputMode="numeric"
             placeholder="1024–1048576"
+            disabled={passthrough}
             aria-invalid={!!problems.storageQuota || undefined}
             value={cloak.storageQuota}
             error={tried ? problems.storageQuota : undefined}
@@ -267,6 +364,7 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
             inputSize="xsmall"
             wrapperClassName="gap-[6px]"
             maxLength={512}
+            disabled={passthrough}
             placeholder={t('raccoon.cloakForm.searchEngineHint')}
             aria-invalid={!!problems.searchEngine || undefined}
             value={cloak.searchEngine}
@@ -276,7 +374,8 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
         </div>
         <Switch
           label={t('raccoon.cloakForm.transparentProxy')}
-          checked={cloak.transparentProxy}
+          checked={hasProxy && !passthrough && cloak.transparentProxy}
+          disabled={!hasProxy || passthrough}
           onChange={(transparentProxy) => patchCloak({ transparentProxy })}
         />
         <Input
@@ -285,12 +384,17 @@ export function CloakFingerprintTab({ draft }: { draft: ProfileFormDraft }) {
           wrapperClassName="gap-[6px]"
           maxLength={512}
           placeholder={t('raccoon.cloakForm.transparentProxyDnsHint')}
-          disabled={!cloak.transparentProxy}
+          disabled={!hasProxy || passthrough || !cloak.transparentProxy || isMacHost}
           aria-invalid={!!problems.transparentProxyDns || undefined}
           value={cloak.transparentProxyDns}
           error={tried ? problems.transparentProxyDns : undefined}
           onChange={(event) => patchCloak({ transparentProxyDns: event.target.value })}
         />
+        {isMacHost && (
+          <p className="m-0 text-help text-text-sub-600">
+            {t('raccoon.cloakForm.transparentDnsPlatformHint')}
+          </p>
+        )}
       </Group>
     </div>
   )

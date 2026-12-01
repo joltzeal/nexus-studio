@@ -1,4 +1,5 @@
 use super::group_store::GroupStore;
+use super::laboratory_gate::{LaboratoryGate, LaboratoryLicenseStatus};
 use super::license_service::LicenseService;
 use super::license_store::LicenseStore;
 use super::network_proxy::NetworkProxyStore;
@@ -66,6 +67,37 @@ pub async fn plugin_license_activate(
     })
     .await
     .map_err(|_| "插件激活任务中断".to_string())?
+}
+
+#[tauri::command]
+pub async fn laboratory_license_status(
+    gate: State<'_, Arc<LaboratoryGate>>,
+) -> Result<LaboratoryLicenseStatus, String> {
+    let gate = Arc::clone(&gate);
+    tauri::async_runtime::spawn_blocking(move || {
+        gate.status().map_err(|error| error.message().to_string())
+    })
+    .await
+    .map_err(|_| "实验室授权状态读取任务中断".to_string())?
+}
+
+#[tauri::command]
+pub async fn laboratory_license_activate(
+    gate: State<'_, Arc<LaboratoryGate>>,
+    windows: State<'_, Arc<WindowService>>,
+    card: String,
+) -> Result<LaboratoryLicenseStatus, String> {
+    let gate = Arc::clone(&gate);
+    let windows = Arc::clone(&windows);
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = gate
+            .activate(&card)
+            .map_err(|error| error.message().to_string())?;
+        windows.notify_managed_workspaces();
+        Ok(status)
+    })
+    .await
+    .map_err(|_| "实验室激活任务中断".to_string())?
 }
 
 #[tauri::command]
@@ -503,6 +535,12 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
         runtime.clone(),
     )
     .with_network(network.clone());
+    let laboratory_gate = Arc::new(
+        LaboratoryGate::new(database.clone(), Some(network.clone()))
+            .map_err(|error| std::io::Error::other(error.message()))?,
+    );
+    laboratory_gate.watch_renewal();
+    app.manage(Arc::clone(&laboratory_gate));
     let windows = super::window_service::WindowService::with_runtime(
         app_data.join("profiles"),
         Some(Arc::clone(&host)),
@@ -510,7 +548,8 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
         runtime,
     )
     .map_err(std::io::Error::other)?
-    .with_network(network);
+    .with_network(network)
+    .with_laboratory_gate(laboratory_gate);
     let windows = Arc::new(windows);
     let startup_cleanup_windows = Arc::clone(&windows);
     tauri::async_runtime::spawn_blocking(move || {
@@ -541,6 +580,7 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     .map_err(std::io::Error::other)?;
     app.manage(Arc::clone(&windows.alias.kernels));
     app.manage(Arc::clone(&windows.shard.kernels));
+    app.manage(Arc::clone(&windows.camoufox.kernels));
     app.manage(super::aliasmode_kernels::FirefoxKernelService(Arc::clone(
         &windows.alias.firefox_kernels,
     )));

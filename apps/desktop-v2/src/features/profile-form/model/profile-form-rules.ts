@@ -1,3 +1,5 @@
+import { launchArgsProblem } from '../../../raccoon/launch-args.ts'
+
 /** Fields that only CloakBrowser's profile form edits. */
 export type CloakProfileFields = {
   platform: 'Vinted' | 'Poshmark' | '其他'
@@ -27,6 +29,12 @@ export type CloakProfileFields = {
   transparentProxyDns: string
   portableCookies: boolean
   nativeFingerprint: boolean
+  humanize: boolean
+  humanPreset: 'default' | 'careful'
+  licenseRoute: 'auto' | 'direct' | 'proxy'
+  colorScheme: '' | 'light' | 'dark' | 'no-preference'
+  extensionPaths: string[]
+  extraLaunchArgs: string
   startUrl: string
 }
 
@@ -61,15 +69,51 @@ const CLOAK_FINGERPRINT_FIELDS = [
   'transparentProxyDns',
   'portableCookies',
   'nativeFingerprint',
+  'humanize',
+  'humanPreset',
+  'colorScheme',
+] as const satisfies readonly (keyof CloakProfileFields)[]
+
+const CLOAK_PROXY_FIELDS = [
+  'licenseRoute',
 ] as const satisfies readonly (keyof CloakProfileFields)[]
 
 const CLOAK_BASICS_FIELDS = [
   'kernel',
   'startUrl',
+  'extensionPaths',
+  'extraLaunchArgs',
 ] as const satisfies readonly (keyof CloakProfileFields)[]
 
+function validIanaTimezone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function validLocaleList(value: string): boolean {
+  const parts = value
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+  if (parts.length === 0 || parts.length > 8) return false
+  return parts.every((tag) => /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(tag))
+}
+
+function validExtensionPath(value: string): boolean {
+  if (!value || value.length > 1024 || /[\u0000-\u001f\u007f]/.test(value)) return false
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)) return false
+  return value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value)
+}
+
 /** Why the CloakBrowser-only fields cannot be saved; empty when they can. */
-export function cloakProblems(cloak: CloakProfileFields): CloakProblems {
+export function cloakProblems(
+  cloak: CloakProfileFields,
+  hasProxy = true,
+): CloakProblems {
   const out: CloakProblems = {}
   const integer = (
     field: keyof CloakProfileFields,
@@ -92,6 +136,10 @@ export function cloakProblems(cloak: CloakProfileFields): CloakProblems {
   integer('deviceMemory', cloak.deviceMemory, 1, 64)
   integer('screenWidth', cloak.screenWidth, 800, 7680)
   integer('screenHeight', cloak.screenHeight, 600, 4320)
+  if (!!cloak.screenWidth.trim() !== !!cloak.screenHeight.trim()) {
+    if (!cloak.screenWidth.trim()) out.screenWidth = '请同时填写屏幕宽'
+    if (!cloak.screenHeight.trim()) out.screenHeight = '请同时填写屏幕高'
+  }
   integer('storageQuota', cloak.storageQuota, 1024, 1_048_576)
   integer('taskbarHeight', cloak.taskbarHeight, 0, 200)
   integer('maxTouchPoints', cloak.maxTouchPoints, 0, 10)
@@ -115,8 +163,20 @@ export function cloakProblems(cloak: CloakProfileFields): CloakProblems {
     !isHttpUrl(cloak.transparentProxyDns)
   )
     out.transparentProxyDns = '应为 local 或 DoH 网址'
-  if (Array.from(cloak.timezone).length > 64) out.timezone = '最多 64 个字符'
-  if (Array.from(cloak.locale).length > 35) out.locale = '最多 35 个字符'
+  if (Array.from(cloak.timezone).length > 128) out.timezone = '最多 128 个字符'
+  else if (cloak.timezone.trim() && !validIanaTimezone(cloak.timezone.trim()))
+    out.timezone = '请输入有效的 IANA 时区，例如 Europe/London'
+  if (Array.from(cloak.locale).length > 64) out.locale = '最多 64 个字符'
+  else if (cloak.locale.trim() && !validLocaleList(cloak.locale.trim()))
+    out.locale = '请输入有效语言标签，多语言用逗号分隔，例如 en-US, el-GR'
+  if (cloak.licenseRoute === 'proxy' && !hasProxy)
+    out.licenseRoute = '使用代理转发授权流量时请先配置代理'
+  if (cloak.extensionPaths.length > 16)
+    out.extensionPaths = '最多挂载 16 个 Chrome 扩展目录'
+  else if (cloak.extensionPaths.some((entry) => !validExtensionPath(entry)))
+    out.extensionPaths = '扩展目录须为本机绝对路径且不含 ..'
+  const argsProblem = launchArgsProblem(cloak.extraLaunchArgs)
+  if (argsProblem) out.extraLaunchArgs = argsProblem
   if (cloak.startUrl) {
     try {
       const url = new URL(cloak.startUrl)
@@ -158,7 +218,13 @@ export function cloakChangedTabs(
   opened: CloakProfileFields,
 ): Set<CloakFormTab> {
   const out = new Set<CloakFormTab>()
-  if (CLOAK_BASICS_FIELDS.some((key) => draft[key] !== opened[key])) out.add('basics')
+  if (
+    CLOAK_BASICS_FIELDS.some(
+      (key) => JSON.stringify(draft[key]) !== JSON.stringify(opened[key]),
+    )
+  )
+    out.add('basics')
+  if (CLOAK_PROXY_FIELDS.some((key) => draft[key] !== opened[key])) out.add('proxy')
   if (CLOAK_FINGERPRINT_FIELDS.some((key) => draft[key] !== opened[key]))
     out.add('fingerprint')
   return out
@@ -169,9 +235,11 @@ export function cloakTabProblems(problems: CloakProblems, tab: CloakFormTab): bo
   const fields: readonly (keyof CloakProfileFields)[] =
     tab === 'fingerprint'
       ? CLOAK_FINGERPRINT_FIELDS
-      : tab === 'basics'
-        ? CLOAK_BASICS_FIELDS
-        : []
+      : tab === 'proxy'
+        ? CLOAK_PROXY_FIELDS
+        : tab === 'basics'
+          ? CLOAK_BASICS_FIELDS
+          : []
   return fields.some((key) => !!problems[key])
 }
 
@@ -532,6 +600,151 @@ export function aliasTabProblems(problems: AliasProblems, tab: AliasFormTab): bo
       ? ALIAS_FINGERPRINT_FIELDS
       : tab === 'basics'
         ? ALIAS_BASICS_FIELDS
+        : []
+  return fields.some((key) => !!problems[key])
+}
+
+export type CamoufoxProfileFields = {
+  kernel: string
+  operatingSystem: 'host' | 'windows' | 'macos' | 'linux'
+  viewport: 'default' | '1440x900' | '1920x1080'
+  cpuCores: string
+  seed: string
+  startUrl: string
+  geoip: boolean
+  timezone: string
+  locale: string
+  webglVendor: string
+  webglRenderer: string
+  screenWidth: string
+  screenHeight: string
+  devicePixelRatio: '' | '1' | '1.5' | '2'
+  webrtc: 'auto' | 'block'
+  canvasNoise: 'auto' | 'on' | 'off'
+  fontSpacingSeed: boolean
+  doNotTrack: boolean
+  globalPrivacyControl: boolean
+  latitude: string
+  longitude: string
+  accuracy: string
+  ublockOrigin: boolean
+}
+
+export type CamoufoxProblems = Partial<Record<keyof CamoufoxProfileFields, string>>
+
+export const CAMOUFOX_FORM_TABS = ['basics', 'proxy', 'fingerprint'] as const
+export type CamoufoxFormTab = (typeof CAMOUFOX_FORM_TABS)[number]
+
+const CAMOUFOX_BASICS_FIELDS = [
+  'kernel',
+  'startUrl',
+  'ublockOrigin',
+] as const satisfies readonly (keyof CamoufoxProfileFields)[]
+
+const CAMOUFOX_FINGERPRINT_FIELDS = [
+  'operatingSystem',
+  'viewport',
+  'cpuCores',
+  'seed',
+  'webglVendor',
+  'webglRenderer',
+  'screenWidth',
+  'screenHeight',
+  'devicePixelRatio',
+  'webrtc',
+  'canvasNoise',
+  'fontSpacingSeed',
+  'doNotTrack',
+  'globalPrivacyControl',
+  'geoip',
+  'timezone',
+  'locale',
+  'latitude',
+  'longitude',
+  'accuracy',
+] as const satisfies readonly (keyof CamoufoxProfileFields)[]
+
+export function camoufoxProblems(camoufox: CamoufoxProfileFields): CamoufoxProblems {
+  const out: CamoufoxProblems = {}
+  const integer = (
+    field: keyof CamoufoxProfileFields,
+    value: string,
+    low: number,
+    high: number,
+  ) => {
+    if (!value.trim()) return
+    const parsed = Number(value)
+    if (!Number.isInteger(parsed) || parsed < low || parsed > high)
+      out[field] = `应为 ${low} 至 ${high} 的整数`
+  }
+  if (!camoufox.kernel.trim()) out.kernel = '请选择内核版本'
+  integer('cpuCores', camoufox.cpuCores, 1, 64)
+  integer('seed', camoufox.seed, 1, 2_147_483_647)
+  if (camoufox.webglVendor && Array.from(camoufox.webglVendor).length > 128)
+    out.webglVendor = '最多 128 个字符'
+  if (camoufox.webglRenderer && Array.from(camoufox.webglRenderer).length > 256)
+    out.webglRenderer = '最多 256 个字符'
+  if (!!camoufox.webglVendor.trim() !== !!camoufox.webglRenderer.trim()) {
+    if (!camoufox.webglVendor.trim()) out.webglVendor = '请同时填写 WebGL Vendor'
+    if (!camoufox.webglRenderer.trim()) out.webglRenderer = '请同时填写 WebGL Renderer'
+  }
+  integer('screenWidth', camoufox.screenWidth, 800, 7680)
+  integer('screenHeight', camoufox.screenHeight, 600, 4320)
+  if (!!camoufox.screenWidth.trim() !== !!camoufox.screenHeight.trim()) {
+    if (!camoufox.screenWidth.trim()) out.screenWidth = '请同时填写屏幕宽'
+    if (!camoufox.screenHeight.trim()) out.screenHeight = '请同时填写屏幕高'
+  }
+  if (Array.from(camoufox.timezone).length > 128) out.timezone = '最多 128 个字符'
+  else if (camoufox.timezone.trim() && !validIanaTimezone(camoufox.timezone.trim()))
+    out.timezone = '请输入有效的 IANA 时区，例如 Europe/London'
+  if (Array.from(camoufox.locale).length > 64) out.locale = '最多 64 个字符'
+  else if (camoufox.locale.trim() && !validLocaleList(camoufox.locale.trim()))
+    out.locale = '请输入有效语言标签，例如 en-US'
+  const decimal = (value: string) => value.trim() !== '' && Number.isFinite(Number(value))
+  if (
+    camoufox.latitude &&
+    (!decimal(camoufox.latitude) ||
+      Number(camoufox.latitude) < -90 ||
+      Number(camoufox.latitude) > 90)
+  )
+    out.latitude = '应为 -90 至 90 的数字'
+  if (
+    camoufox.longitude &&
+    (!decimal(camoufox.longitude) ||
+      Number(camoufox.longitude) < -180 ||
+      Number(camoufox.longitude) > 180)
+  )
+    out.longitude = '应为 -180 至 180 的数字'
+  if (!!camoufox.latitude.trim() !== !!camoufox.longitude.trim()) {
+    if (!camoufox.latitude.trim()) out.latitude = '请同时填写纬度'
+    if (!camoufox.longitude.trim()) out.longitude = '请同时填写经度'
+  }
+  integer('accuracy', camoufox.accuracy, 1, 100_000)
+  const urlErr = startUrlProblem(camoufox.startUrl)
+  if (urlErr) out.startUrl = urlErr
+  return out
+}
+
+export function camoufoxChangedTabs(
+  draft: CamoufoxProfileFields,
+  opened: CamoufoxProfileFields,
+): Set<CamoufoxFormTab> {
+  const out = new Set<CamoufoxFormTab>()
+  if (CAMOUFOX_BASICS_FIELDS.some((key) => draft[key] !== opened[key])) out.add('basics')
+  if (CAMOUFOX_FINGERPRINT_FIELDS.some((key) => draft[key] !== opened[key]))
+    out.add('fingerprint')
+  return out
+}
+
+export function camoufoxTabProblems(
+  problems: CamoufoxProblems,
+  tab: CamoufoxFormTab,
+): boolean {
+  const fields: readonly (keyof CamoufoxProfileFields)[] =
+    tab === 'fingerprint'
+      ? CAMOUFOX_FINGERPRINT_FIELDS
+      : tab === 'basics'
+        ? CAMOUFOX_BASICS_FIELDS
         : []
   return fields.some((key) => !!problems[key])
 }

@@ -59,6 +59,11 @@ export interface RuntimeCloakFingerprint {
   transparentProxy?: boolean
   transparentProxyDns?: string
   portableCookies?: boolean
+  humanize?: boolean
+  humanPreset?: 'default' | 'careful'
+  licenseRoute?: 'auto' | 'direct' | 'proxy'
+  colorScheme?: 'light' | 'dark' | 'no-preference'
+  extensionPaths?: string[]
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -111,6 +116,11 @@ const CLOAK_FIELDS = [
   'transparentProxy',
   'transparentProxyDns',
   'portableCookies',
+  'humanize',
+  'humanPreset',
+  'licenseRoute',
+  'colorScheme',
+  'extensionPaths',
 ]
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -168,6 +178,27 @@ function httpUrl(value: string): boolean {
   }
 }
 
+function hasControlBytes(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+function validExtensionPaths(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!Array.isArray(value) || value.length > 16) return false
+  return value.every(
+    (entry) =>
+      typeof entry === 'string' &&
+      entry.length > 0 &&
+      entry.length <= 1024 &&
+      isAbsolute(entry) &&
+      !hasControlBytes(entry),
+  )
+}
+
 function validCloakFingerprint(value: unknown): boolean {
   if (value === undefined || value === null) return true
   if (
@@ -187,6 +218,7 @@ function validCloakFingerprint(value: unknown): boolean {
     (value.deviceMemory === undefined || boundedInteger(value.deviceMemory, 1, 64)) &&
     (value.screenWidth === undefined || boundedInteger(value.screenWidth, 800, 7680)) &&
     (value.screenHeight === undefined || boundedInteger(value.screenHeight, 600, 4320)) &&
+    (value.screenWidth === undefined) === (value.screenHeight === undefined) &&
     (value.platformVersion === undefined ||
       (typeof value.platformVersion === 'string' &&
         /^\d+(?:\.\d+)*$/.test(value.platformVersion))) &&
@@ -208,7 +240,15 @@ function validCloakFingerprint(value: unknown): boolean {
     (value.transparentProxyDns === undefined ||
       (typeof value.transparentProxyDns === 'string' &&
         (value.transparentProxyDns === 'local' || httpUrl(value.transparentProxyDns)))) &&
-    optionalBoolean(value.portableCookies)
+    optionalBoolean(value.portableCookies) &&
+    optionalBoolean(value.humanize) &&
+    (value.humanPreset === undefined ||
+      ['default', 'careful'].includes(String(value.humanPreset))) &&
+    (value.licenseRoute === undefined ||
+      ['auto', 'direct', 'proxy'].includes(String(value.licenseRoute))) &&
+    (value.colorScheme === undefined ||
+      ['light', 'dark', 'no-preference'].includes(String(value.colorScheme))) &&
+    validExtensionPaths(value.extensionPaths)
   )
 }
 

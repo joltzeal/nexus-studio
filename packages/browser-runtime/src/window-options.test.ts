@@ -200,14 +200,24 @@ describe('window browser options', () => {
             transparentProxy: true,
             transparentProxyDns: 'local',
             portableCookies: true,
+            humanize: true,
+            humanPreset: 'careful',
+            licenseRoute: 'proxy',
+            colorScheme: 'dark',
+            extensionPaths: ['/opt/extensions/wallet'],
           },
         },
       }),
       false,
       'linux',
     )
+    expect(linuxOptions.humanize).toBe(true)
+    expect(linuxOptions.humanPreset).toBe('careful')
+    expect(linuxOptions.colorScheme).toBe('dark')
+    expect(linuxOptions.extensionPaths).toEqual(['/opt/extensions/wallet'])
     expect(linuxOptions.args).toEqual([
       '--fingerprint=42069',
+      '--license-route=proxy',
       '--fingerprint-platform=windows',
       '--fingerprint-gpu-vendor=NVIDIA',
       '--fingerprint-hardware-concurrency=12',

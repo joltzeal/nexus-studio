@@ -33,10 +33,12 @@ pub enum Capability {
     ProductCatalog,
     #[serde(rename = "sales.agent")]
     SalesAgent,
+    #[serde(rename = "virtual.card")]
+    VirtualCard,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 13] = [
+    pub const ALL: [Capability; 14] = [
         Capability::ProxyProvider,
         Capability::AddressGenerator,
         Capability::SupplyCatalog,
@@ -50,6 +52,7 @@ impl Capability {
         Capability::EmailProvider,
         Capability::ProductCatalog,
         Capability::SalesAgent,
+        Capability::VirtualCard,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -67,6 +70,7 @@ impl Capability {
             Capability::EmailProvider => "email.provider",
             Capability::ProductCatalog => "product.catalog",
             Capability::SalesAgent => "sales.agent",
+            Capability::VirtualCard => "virtual.card",
         }
     }
 

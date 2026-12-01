@@ -9,8 +9,8 @@
 
 Raccoon 是面向 macOS / Windows 的多浏览器环境与电商插件工作台。在 `0.2` 架构下，
 一个 **Workspace** 对应一个已配置的浏览器接入实例（`connectionId`），界面统一使用 **Profile** 与 **Folder**，不再使用 `0.1` 的“窗口 / 跨连接全局分组”。
-`ProviderRegistry` 当前接入 5 类浏览器提供方：默认优先接入 **AdsPower** 与 **比特浏览器**（本机 loopback Local API）；
-「设置 → 实验室」可显式启用受管内核接入 **ShardBrowser**、**CloakBrowser** 与 **AliasMode**（Chromium / Firefox，其中 Firefox 无 CDP 与自动化能力）；**Camoufox** 仍为占位，未开放真实创建，见[浏览器接入](05-browser-integration.md)。
+`ProviderRegistry` 当前接入 6 类浏览器提供方：默认优先接入 **AdsPower** 与 **比特浏览器**（本机 loopback Local API）；
+「设置 → 实验室」可显式启用受管内核接入 **ShardBrowser**、**CloakBrowser**、**AliasMode**（Chromium / Firefox）与 **Camoufox**（受管 C++ 反检测 Firefox 内核；与 AliasMode Firefox 一样不提供 Chromium CDP 自动化能力，当前已完成源码接入，待 Rust 编译与真机验收），见[浏览器接入](05-browser-integration.md)。
 工作台侧栏保持 ShardX UI Kit 原版结构与交互：搜索（命令面板 `Mod+K`）、全部配置（Profiles）、全局代理库（Proxies）、内部自动化（Automation）、ShardBrowser 专属的指纹/扩展/书签、当前连接下的 Folder 与自定义视图、可折叠插件组（插件中心与已安装插件的懒加载专用页）、回收站、设置与底部 Workspace 切换器。
 Workspace 状态通过 `browser_workspace_poll` 周期同步并监听 `raccoon://workspace-changed` 原生推送；`v2/raccoon.sqlite`（schema 4，WAL 模式）由 Rust 唯一持有，正常启动拒绝读取 `0.1` 旧库且不删除旧用户数据。
 `WindowStore` 在顶层维护跨 Provider 的 `color`、`pinned`、`tag_ids`，ShardBrowser Workspace 另支持可选 `ProfileVault`（`profile_secrets` + `profile_secret_refs`）密码密封；
@@ -23,7 +23,7 @@ Workspace 状态通过 `browser_workspace_poll` 周期同步并监听 `raccoon:/
 | 文档                                                                | 当前事实与规划                                                      |
 | ------------------------------------------------------------------- | ------------------------------------------------------------------- |
 | [01 · 产品范围](01-product-scope.md)                                | `0.2` Profile / Workspace 工作台范围、插件矩阵与工程验证边界        |
-| [02 · 系统架构](02-architecture.md)                                 | `desktop-v2`、Tauri `v2` 原生核心、5 类 Provider、SQLite WAL 与宿主 |
+| [02 · 系统架构](02-architecture.md)                                 | `desktop-v2`、Tauri `v2` 原生核心、6 类 Provider、SQLite WAL 与宿主 |
 | [03 · 开发规范](03-development-standards.md)                        | CLI、工具链、严格类型、ShardX UI Kit 与原生设置规范                 |
 | [04 · 主题与交互](04-theme.md)                                      | ShardX UI Kit 设计 token、原生标题栏、`check-classes/contrast` 门禁 |
 | [05 · 浏览器接入](05-browser-integration.md)                        | 当前窗口配置、提供方能力、连接与窗口代理契约                        |
@@ -72,9 +72,11 @@ Workspace 状态通过 `browser_workspace_poll` 周期同步并监听 `raccoon:/
 | [50 · 插件本地开发](50-local-plugin-development.md)                 | 源码与发布目录、公开契约、开发监听、对象存储和独立应用 CI           |
 | [51 · 场景重建与做旧](51-ai-reconstruction-and-photo-aging.md)      | 独立做旧档位、商品风格重建、自然卖家英文与任务持久化                |
 | [52 · 插件返回与关联确认](52-plugin-navigation-and-safe-actions.md) | 页面状态保留、返回历史、隐藏轮询与账号关系操作确认                  |
-| [53 · 第一方插件卡密授权](53-plugin-card-licensing.md)              | 11 个第一方插件的 Worker SKU、设备租约与宿主门禁                    |
+| [53 · 第一方插件卡密授权](53-plugin-card-licensing.md)              | 12 个付费第一方插件的 Worker SKU、设备租约与宿主门禁                |
 | [54 · AI 生图 EXIF 模板](54-ai-image-exif-template.md)              | 可选相机字段、JPEG 后置处理与 IMG 文件名                            |
 | [55 · 插件与插件仓库规范](55-plugin-and-marketplace-standard.md)    | 插件 manifest、签名目录、市场授权和发布步骤                         |
+| [56 · 账号池与实体引用](56-generic-account-pool-plugin.md)          | 零硬编码动态平台/字段引擎、跨插件统一实体暴露与 ShardX 共享引用组件 |
+| [57 · 虚拟卡插件](57-virtual-cards-plugin.md)                       | 全明文虚拟卡与账单地址管理、卡 BIN 筛选、无侧栏单字段直拷与智能导入 |
 
 ## 多浏览器重构
 

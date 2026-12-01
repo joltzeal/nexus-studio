@@ -1,5 +1,6 @@
 {
-  "name": "raccoon-license",
+  "name": "raccoon-plugin-license",
+  "account_id": "aad2ea366b599f9857806bc75d220e5f",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-15",
   "workers_dev": true,
@@ -7,8 +8,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "raccoon-license",
-      "database_id": "7966696b-f801-4cac-9f20-9b0c4d02a657",
+      "database_name": "raccoon-plugin-license",
+      "database_id": "7de85df2-ae17-49e2-87f2-3e39818d3ac5",
       "migrations_dir": "migrations",
     },
   ],

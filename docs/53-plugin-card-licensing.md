@@ -36,7 +36,8 @@ offlineUntil, refreshAfter, revision, keyId, issuerId
 已安装插件由宿主监督循环在后台续租。
 
 `apps/license-worker` 已部署 Worker 和 D1，提供管理员发卡、单设备兑换、
-设备签名刷新、撤销与签名租约。Desktop 宿主对 11 个第一方插件独立执行授权门禁，
+设备签名刷新、撤销与签名租约。Desktop 宿主对 12 个付费第一方插件独立执行授权门禁
+（基础账号池 `studio.account-pool` 为免费官方插件，不设付费门禁），
 覆盖安装、启动、重启、调用与 Agent gateway；插件中心提供逐插件激活入口。
 本轮代码尚未做桌面发行安装验证，不能把现有已发布应用描述为已支持付费插件。
 卡网回调、续费与换机尚未接入；R2 插件包沿用内置盐值加密，
@@ -47,7 +48,7 @@ offlineUntil, refreshAfter, revision, keyId, issuerId
 同设备卡密恢复、设备签名刷新和签名租约；卡网回调、订单核验、续费、
 换机和独立包密钥仍为后续设计。
 
-所有第一方插件均有月、季、年套餐（15 / 30 / 100 元），SKU slug 如下：
+所有付费第一方插件均有月、季、年套餐（15 / 30 / 100 元），SKU slug 如下（`studio.account-pool` 免费无门禁）：
 
 | 插件 ID                    | SKU slug            |
 | -------------------------- | ------------------- |
@@ -61,11 +62,15 @@ offlineUntil, refreshAfter, revision, keyId, issuerId
 | `studio.sim8`              | `sim8`              |
 | `studio.vinted-accounts`   | `vinted-accounts`   |
 | `studio.vinted-monitor`    | `vinted-monitor`    |
+| `studio.virtual-cards`     | `virtual-cards`     |
 | `studio.window-sync`       | `window-sync`       |
 
 套餐 SKU 由 `<slug>-month`、`<slug>-quarter`、`<slug>-year` 组成。
-操作员发卡步骤与安全注意事项存放在仓库外的
-`~/.config/raccoon/license-worker/ISSUE-CARDS.md`。
+插件门禁服务部署于 Cloudflare 账户 `bravesfly@hotmail.com`（`aad2ea366b599f9857806bc75d220e5f`）下的
+`raccoon-plugin-license`（`https://raccoon-plugin-license.maridar.workers.dev`，D1 `raccoon-plugin-license`）。
+操作员发卡可使用本地交互式终端程序 `rtk proxy pnpm run gate:tui`（`tools/gate-issuer-tui/`）或
+`apps/license-worker/scripts/issue-cards.mjs`；凭据与安全说明保存在仓库外的
+`~/.config/raccoon/license-worker/`。
 
 ## 产品与售卡
 
@@ -133,9 +138,9 @@ Worker 用 Ed25519 私钥签发固定版本的租约，Desktop 内置轮换公�
 
 ## 宿主强制门禁（付费插件）
 
-宿主使用编译入应用的 11 个第一方插件 ID 清单判定收费范围，未知和第三方 ID
+宿主使用编译入应用的 12 个付费第一方插件 ID 清单判定收费范围（`studio.account-pool` 仅限制官方目录身份发布、不加入收费门禁），未知和第三方 ID
 不因命名空间而被错误加锁。该固定清单不依赖可编辑 UI 或未签名 `catalog.json`；
-新增第一方插件必须同步更新 Rust 清单、前端清单、Worker SKU 与回归测试。
+新增付费第一方插件必须同步更新 Rust 清单、市场配置、Worker SKU 与回归测试。
 
 - 未激活：可以浏览价格和说明；不允许安装包解密、进程启动、后台任务或 RPC 调用。
   已安装且失效的插件保留私有数据/配置和卸载入口，但显示「未激活」并停止进程。
@@ -165,6 +170,18 @@ Ed25519 设备签名密钥不能用于加密；若要封装给设备，需额外
 下发短期密钥。两种方式都不能防止已获授权的本机用户在运行时提取密钥。
 设备解密/缓存过期时仍需满足租约门禁；本机进程可被调试，
 因此即使改造密钥下发，也不能承诺插件源码绝对不可复制。
+
+## 独立实验室门禁（与插件门禁物理隔离）
+
+桌面端实验室受管浏览器（`CloakBrowser`、`AliasMode`、`ShardBrowser`、`Camoufox`）采用与插件门禁**完全独立**的第二套门禁工具：
+
+- **独立服务端与密钥**：源码位于 `apps/lab-license-worker/`，部署于同一 `bravesfly@hotmail.com`
+  （`aad2ea366b599f9857806bc75d220e5f`）账户下的独立 Worker `raccoon-lab-license`
+  （`https://raccoon-lab-license.maridar.workers.dev`）与独立 D1 `raccoon-lab-license`，本机运维凭据存放于
+  `~/.config/raccoon/lab-license-worker/`。验证码统一使用 `RLAB-` 前缀（与插件激活码 `RAC-` 隔离），预设支持
+  `lab-trial-7d`、`lab-month`、`lab-quarter`、`lab-year` 以及本地 TUI（`tools/gate-issuer-tui`）按 `1–3650` 天签发自定义时长验证码。
+- **桌面端直连验签（零插件商店依赖）**：Rust 宿主独立模块 `core/laboratory_gate.rs` 编译期内置实验室门禁的服务地址、`issuer_id = "raccoon-lab"`、`key_id` 与 Ed25519 验签公钥，并在 `v2/raccoon.sqlite` 的独立表 `laboratory_gate_state` 中持久化实验室专属设备密钥对与签名租约（72 小时离线宽限、后台自动续租），无需配置或连接插件商店即可激活和离线启动核验。
+- **阻断与到期保数据边界**：未激活、已到期或远程吊销时，`WindowService` 与四个受管内核命令入口统一拒绝启用受管接入、检查/下载/准备内核、同步指纹库、创建/编辑/启动 Profile 与获取自动化会话；已有 Profile、Folder、本地内核清单读取、停止运行中浏览器、删除 Profile/未绑定内核以及关闭已启用接入开关均予以保留。`CloakBrowser` 在通过实验室门禁后仍须配置其官方激活码。
 
 ## 页面与上线边界
 

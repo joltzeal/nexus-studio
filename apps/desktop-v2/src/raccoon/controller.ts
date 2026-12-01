@@ -6,6 +6,7 @@ import type {
 } from '@nexus/contracts/browser'
 import type { BrowserProviderId } from '@nexus/contracts/browser'
 import type {
+  BitBrowserDetectResult,
   CloakKernelStatus,
   KernelStatus,
   NativeFolder,
@@ -21,7 +22,7 @@ import type { FolderMeta } from '../entities/profile/lib/folderMeta'
 export type NativeApi = {
   call(command: string, args?: Record<string, unknown>): Promise<unknown>
 }
-export type ManagedProvider = 'cloakbrowser' | 'shardbrowser'
+export type ManagedProvider = 'cloakbrowser' | 'shardbrowser' | 'camoufox'
 export type WorkspaceState = {
   connections: BrowserConnection[]
   connectionId: string | null
@@ -31,6 +32,7 @@ export type WorkspaceState = {
   probe: BrowserConnectionProbe | null
   kernels: KernelStatus | null
   cloakKernels: CloakKernelStatus | null
+  camoufoxKernels: KernelStatus | null
   loading: boolean
   error: string | null
   pendingCreateId: string | null
@@ -167,6 +169,75 @@ function reconcileFolderCounts(
   return changed ? nextFolders : folders
 }
 
+function reconcileFolders(
+  previous: NativeFolder[],
+  incoming: NativeFolder[],
+): NativeFolder[] {
+  if (previous.length === 0 && incoming.length === 0) return previous
+  const byId = new Map(previous.map((folder) => [folder.id, folder]))
+  const reconciled = incoming.map((next) => {
+    const prev = byId.get(next.id)
+    return prev && sameValue(prev, next) ? prev : next
+  })
+  if (
+    reconciled.length === previous.length &&
+    reconciled.every((folder, index) => folder === previous[index])
+  ) {
+    return previous
+  }
+  return reconciled
+}
+
+export function normalizeLoopbackEndpoint(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) throw new Error('请输入有效的本机端口或 API 地址')
+  if (/^\d{1,5}$/.test(trimmed)) {
+    const port = Number(trimmed)
+    if (!Number.isSafeInteger(port) || port < 1 || port > 65535)
+      throw new Error('端口号需在 1 到 65535 之间')
+    return `http://127.0.0.1:${port}`
+  }
+  if (/^:\d{1,5}$/.test(trimmed)) {
+    const port = Number(trimmed.slice(1))
+    if (!Number.isSafeInteger(port) || port < 1 || port > 65535)
+      throw new Error('端口号需在 1 到 65535 之间')
+    return `http://127.0.0.1:${port}`
+  }
+  const candidate = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(trimmed)
+    ? trimmed
+    : `http://${trimmed}`
+  let parsed: URL
+  try {
+    parsed = new URL(candidate)
+  } catch {
+    throw new Error('本机 API 地址格式无效')
+  }
+  const host = parsed.hostname.toLowerCase()
+  const isLoopback =
+    host === '127.0.0.1' ||
+    host === 'localhost' ||
+    host === '[::1]' ||
+    host === '::1' ||
+    /^127(?:\.\d{1,3}){3}$/.test(host)
+  const port = Number(parsed.port)
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    !isLoopback ||
+    !parsed.port ||
+    !Number.isSafeInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.search !== '' ||
+    parsed.hash !== '' ||
+    (parsed.pathname !== '' && parsed.pathname !== '/')
+  ) {
+    throw new Error('请填写本机回环地址与端口（如 127.0.0.1:54346）')
+  }
+  return `${parsed.protocol}//${parsed.host}`
+}
+
 export class NativeWorkspace {
   api: NativeApi
   state: WorkspaceState = {
@@ -178,6 +249,7 @@ export class NativeWorkspace {
     probe: null,
     kernels: null,
     cloakKernels: null,
+    camoufoxKernels: null,
     loading: true,
     error: null,
     pendingCreateId: null,
@@ -371,11 +443,18 @@ export class NativeWorkspace {
       if (rows.some((row) => row.connectionId !== connectionId))
         throw new Error('Profile 返回了其他 Workspace 的数据')
       const reconciledProfiles = reconcileProfiles(this.state.profiles, rows)
-      const nextFolders = reconcileFolderCounts(
-        this.state.folders,
-        this.state.profiles,
-        reconciledProfiles,
-      )
+      let nextFolders: NativeFolder[]
+      if (result.folders !== undefined) {
+        if (result.folders.some((row) => row.connectionId !== connectionId))
+          throw new Error('Folder 返回了其他 Workspace 的数据')
+        nextFolders = reconcileFolders(this.state.folders, result.folders)
+      } else {
+        nextFolders = reconcileFolderCounts(
+          this.state.folders,
+          this.state.profiles,
+          reconciledProfiles,
+        )
+      }
       const scopedOperations = result.operations
       const pendingCreateId =
         this.state.pendingCreateId &&
@@ -421,6 +500,13 @@ export class NativeWorkspace {
       this.publish({ cloakKernels })
       return
     }
+    if (provider === 'camoufox') {
+      const camoufoxKernels = (await this.api.call(
+        'camoufox_kernel_status',
+      )) as KernelStatus
+      this.publish({ camoufoxKernels })
+      return
+    }
     const kernels = (await this.api.call('shardbrowser_kernel_status')) as KernelStatus
     this.publish({ kernels })
   }
@@ -432,9 +518,14 @@ export class NativeWorkspace {
     if (!connection) return '请先选择 Workspace'
     if (!connection.enabled) return `请在实验室启用 ${connection.name}`
     if (
-      !['shardbrowser', 'cloakbrowser', 'bitbrowser', 'adspower', 'aliasmode'].includes(
-        connection.providerId,
-      )
+      ![
+        'shardbrowser',
+        'cloakbrowser',
+        'bitbrowser',
+        'adspower',
+        'aliasmode',
+        'camoufox',
+      ].includes(connection.providerId)
     )
       return '此接入尚未接入当前工作台'
     if (this.state.loading) return '正在检查浏览器接入'
@@ -474,7 +565,12 @@ export class NativeWorkspace {
           : '请检查浏览器接入状态')
       )
     if (!connection.scopeConfirmed) return '请先在设置中确认此浏览器接入的作用域'
-    if (!this.state.probe.scopeId || this.state.probe.scopeId !== connection.scopeId)
+    if (
+      (connection.providerId !== 'bitbrowser' && !this.state.probe.scopeId) ||
+      (this.state.probe.scopeId !== null &&
+        connection.scopeId !== null &&
+        this.state.probe.scopeId !== connection.scopeId)
+    )
       return '浏览器接入作用域已变化，请先在设置中重新确认'
     if (!this.state.probe.capabilities.attach) return '此接入不支持导入已有 Profile'
     if (this.state.pendingCreateId) return '上次创建结果待核对，请先核对操作'
@@ -527,6 +623,74 @@ export class NativeWorkspace {
       await this.refresh().catch(() => {})
     }
     return attached
+  }
+
+  async syncAllVendorProfiles(
+    connectionId = this.state.connectionId,
+  ): Promise<RaccoonWindow[]> {
+    if (!connectionId) throw new Error('请先选择 Workspace')
+    const sameWorkspace = connectionId === this.state.connectionId
+    if (sameWorkspace) {
+      const blocked = this.attachBlockReason()
+      if (blocked) throw new Error(blocked)
+    }
+    const generation = this.generation
+    this.reads++
+    const attached = (await this.api.call('browser_window_sync_all', {
+      connectionId,
+    })) as RaccoonWindow[]
+    if (sameWorkspace && generation === this.generation) {
+      if (attached.length > 0) {
+        const attachedIds = new Set(attached.map((row) => row.id))
+        this.publish({
+          profiles: [
+            ...this.state.profiles.filter((row) => !attachedIds.has(row.id)),
+            ...attached,
+          ],
+        })
+      }
+      await this.refresh().catch(() => {})
+    }
+    return attached
+  }
+
+  async saveBitBrowserEndpoint(rawEndpoint: string): Promise<BrowserConnection> {
+    const bitConnection = this.state.connections.find(
+      (row) => row.providerId === 'bitbrowser',
+    )
+    if (!bitConnection) throw new Error('比特浏览器接入不存在')
+    const endpoint = normalizeLoopbackEndpoint(rawEndpoint)
+    const saved = (await this.api.call('browser_connection_save', {
+      input: {
+        id: bitConnection.id,
+        providerId: 'bitbrowser',
+        name: bitConnection.name,
+        endpoint,
+        apiKey: bitConnection.apiKey,
+        defaultGroupId: bitConnection.defaultGroupId,
+        scopeLabel: bitConnection.scopeLabel || '本机',
+      },
+    })) as BrowserConnection
+    await this.reloadConnections(saved.id)
+    return saved
+  }
+
+  async detectBitBrowserEndpoint(): Promise<BitBrowserDetectResult> {
+    const result = (await this.api.call(
+      'browser_bitbrowser_detect_endpoint',
+    )) as BitBrowserDetectResult
+    const nextConnections = this.state.connections.some(
+      (row) => row.id === result.connection.id,
+    )
+      ? this.state.connections.map((row) =>
+          row.id === result.connection.id ? result.connection : row,
+        )
+      : [...this.state.connections, result.connection]
+    this.publish({ connections: nextConnections })
+    if (this.state.connectionId === result.connection.id) {
+      await this.refresh().catch(() => {})
+    }
+    return result
   }
 
   async create(input: RaccoonCreateWindowInput) {
@@ -610,12 +774,18 @@ export class NativeWorkspace {
     }
   }
 
-  async start(id: string, password?: string, confirmDirect = false) {
+  async start(
+    id: string,
+    password?: string,
+    confirmDirect = false,
+    headless = false,
+  ) {
     if (this.profile(id).state !== 'stopped') throw new Error('请先核对 Profile 状态')
     await this.mutation(id, 'browser_window_start', {
       id,
       confirmDirect,
       ...(password === undefined ? {} : { password }),
+      ...(headless ? { headless: true } : {}),
     })
   }
   async stop(id: string, password?: string) {
@@ -720,14 +890,15 @@ export class NativeWorkspace {
     await this.refresh()
   }
   async enable(provider: ManagedProvider, enabled: boolean) {
-    const connection =
+    const command =
       provider === 'cloakbrowser'
-        ? ((await this.api.call('browser_managed_cloakbrowser_set', {
-            enabled,
-          })) as BrowserConnection)
-        : ((await this.api.call('browser_managed_shardbrowser_set', {
-            enabled,
-          })) as BrowserConnection)
+        ? 'browser_managed_cloakbrowser_set'
+        : provider === 'camoufox'
+          ? 'browser_managed_camoufox_set'
+          : 'browser_managed_shardbrowser_set'
+    const connection = (await this.api.call(command, {
+      enabled,
+    })) as BrowserConnection
     await this.reloadConnections(enabled ? connection.id : null)
   }
 }

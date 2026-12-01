@@ -1,6 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { NativeWorkspace, type NativeApi } from './controller.ts'
+import {
+  NativeWorkspace,
+  normalizeLoopbackEndpoint,
+  type NativeApi,
+} from './controller.ts'
 import { isValidGeoCustomUrl, isValidStunServer } from './probe-endpoints.ts'
 import {
   BrowserProxyChangeIpResultSchema,
@@ -995,4 +999,180 @@ test('BrowserProxyChangeIpResultSchema validates changed and unchanged exit outc
     changed: false,
   })
   assert.equal(unchanged.changed, false)
+})
+
+test('Camoufox laboratory toggle, kernel status, and on-demand creation work together', async () => {
+  const camoufox = connection('builtin-camoufox', 'camoufox')
+  let enabled = false
+  const base = setup()
+  const { workspace } = setup({
+    call: async (command, args) => {
+      if (command === 'browser_managed_camoufox_set') {
+        enabled = args?.enabled === true
+        return { ...camoufox, enabled }
+      }
+      if (command === 'browser_connection_list')
+        return [{ ...camoufox, enabled }]
+      if (
+        command === 'browser_window_list' ||
+        command === 'browser_folder_list' ||
+        command === 'browser_operation_list'
+      )
+        return []
+      if (command === 'browser_connection_probe')
+        return {
+          connected: true,
+          message: '首次创建时将自动下载内核',
+          scopeId: camoufox.id,
+          capabilities,
+        }
+      if (command === 'camoufox_kernel_status')
+        return {
+          platform: 'supported',
+          installed: [{ version: '135.0.1-beta.24', binaryPath: '/engines/camoufox' }],
+          downloading: false,
+          download: null,
+        }
+      return base.workspace.api.call(command, args)
+    },
+  })
+  await workspace.enable('camoufox', true)
+  assert.equal(workspace.state.connectionId, camoufox.id)
+  assert.equal(workspace.createBlockReason(), null)
+  await workspace.loadKernels('camoufox')
+  assert.equal(workspace.state.camoufoxKernels?.installed[0]?.version, '135.0.1-beta.24')
+})
+
+test('normalizeLoopbackEndpoint accepts bare ports and loopback URLs while rejecting external hosts', () => {
+  assert.equal(normalizeLoopbackEndpoint('54346'), 'http://127.0.0.1:54346')
+  assert.equal(normalizeLoopbackEndpoint(':54346'), 'http://127.0.0.1:54346')
+  assert.equal(normalizeLoopbackEndpoint('127.0.0.1:54346'), 'http://127.0.0.1:54346')
+  assert.equal(
+    normalizeLoopbackEndpoint('http://localhost:54346/'),
+    'http://localhost:54346',
+  )
+  assert.throws(() => normalizeLoopbackEndpoint('0'))
+  assert.throws(() => normalizeLoopbackEndpoint('70000'))
+  assert.throws(() => normalizeLoopbackEndpoint('http://192.168.1.10:54346'))
+  assert.throws(() => normalizeLoopbackEndpoint('http://user:pass@127.0.0.1:54346'))
+})
+
+test('BitBrowser port auto-detect, null-scopeId attach, folder poll sync, and headless start work end-to-end', async () => {
+  const attachCapabilities = { ...capabilities, attach: true }
+  let bitEndpoint = 'http://127.0.0.1:54345'
+  const makeBitConn = () => ({
+    ...connection('builtin-bitbrowser', 'bitbrowser'),
+    endpoint: bitEndpoint,
+    capabilities: attachCapabilities,
+    scopeId: 'builtin-bitbrowser',
+    scopeConfirmed: true,
+  })
+  const bitProfile: BrowserWindow = {
+    ...record('builtin-bitbrowser', 'stopped'),
+    id: 'bit-uuid-1',
+    providerId: 'bitbrowser',
+    providerProfileId: 'remote-bit-1',
+    origin: 'attached',
+    groupId: 'folder-us',
+  }
+  const calls: { command: string; args?: Record<string, unknown> }[] = []
+  const workspace = new NativeWorkspace({
+    async call(command, args) {
+      calls.push({ command, args })
+      if (command === 'browser_connection_list') return [makeBitConn()]
+      if (command === 'browser_connection_save') {
+        const input = args?.input as { endpoint: string }
+        bitEndpoint = input.endpoint
+        return makeBitConn()
+      }
+      if (command === 'browser_bitbrowser_detect_endpoint') {
+        bitEndpoint = 'http://127.0.0.1:54346'
+        return {
+          endpoint: bitEndpoint,
+          changed: true,
+          connection: makeBitConn(),
+          probe: {
+            connected: true,
+            message: 'ok',
+            scopeId: null,
+            capabilities: attachCapabilities,
+          },
+        }
+      }
+      if (command === 'browser_connection_probe') {
+        return {
+          connected: true,
+          message: 'ok',
+          scopeId: null,
+          capabilities: attachCapabilities,
+        }
+      }
+      if (command === 'browser_window_list') return [bitProfile]
+      if (command === 'browser_folder_list') {
+        return [
+          {
+            id: 'folder-us',
+            connectionId: 'builtin-bitbrowser',
+            name: 'US Group',
+            note: '',
+            windowCount: 1,
+            providerGroupId: 'rg-us',
+          },
+        ]
+      }
+      if (command === 'browser_operation_list') return []
+      if (command === 'browser_window_sync_all') return [bitProfile]
+      if (command === 'browser_workspace_poll') {
+        return {
+          profiles: [bitProfile],
+          operations: [],
+          probe: {
+            connected: true,
+            message: 'ok',
+            scopeId: null,
+            capabilities: attachCapabilities,
+          },
+          folders: [
+            {
+              id: 'folder-us',
+              connectionId: 'builtin-bitbrowser',
+              name: 'US Group Renamed',
+              note: '',
+              windowCount: 1,
+              providerGroupId: 'rg-us',
+            },
+          ],
+        }
+      }
+      if (command === 'browser_window_start') return null
+      throw new Error(`unexpected ${command}`)
+    },
+  })
+
+  await workspace.initialize('builtin-bitbrowser')
+  // Real BitBrowser probe returns scopeId: null while connection.scopeId is 'builtin-bitbrowser'.
+  assert.equal(workspace.attachBlockReason(), null)
+
+  await workspace.saveBitBrowserEndpoint('54346')
+  assert.equal(bitEndpoint, 'http://127.0.0.1:54346')
+
+  const detected = await workspace.detectBitBrowserEndpoint()
+  assert.equal(detected.endpoint, 'http://127.0.0.1:54346')
+  assert.equal(detected.probe.connected, true)
+
+  const synced = await workspace.syncAllVendorProfiles()
+  assert.equal(synced.length, 1)
+
+  await workspace.poll()
+  assert.equal(workspace.state.folders[0]?.name, 'US Group Renamed')
+
+  await workspace.start('bit-uuid-1', undefined, true, true)
+  assert.deepEqual(
+    calls.find((entry) => entry.command === 'browser_window_start')?.args,
+    {
+      id: 'bit-uuid-1',
+      confirmDirect: true,
+      headless: true,
+    },
+  )
 })

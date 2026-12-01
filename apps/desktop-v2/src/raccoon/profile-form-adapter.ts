@@ -28,6 +28,10 @@ import {
   cancelOtherProfileFormOpen,
   openOtherProviderProfileForm,
 } from './other-provider-form-adapter'
+import {
+  cancelCamoufoxProfileFormOpen,
+  openCamoufoxProfileForm,
+} from './camoufox-form-adapter'
 import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import {
@@ -95,10 +99,19 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
     )
     return
   }
+  if (provider === 'camoufox') {
+    await openCamoufoxProfileForm(
+      opts.mode === 'edit'
+        ? { mode: 'edit', id: opts.id, tab: opts.tab }
+        : { mode: 'create', proxyId: opts.proxyId ?? null, tab: opts.tab },
+    )
+    return
+  }
   if (provider !== 'shardbrowser') {
     cancelCloakProfileFormOpen()
     cancelBitProfileFormOpen()
     cancelOtherProfileFormOpen()
+    cancelCamoufoxProfileFormOpen()
     toast.fail({
       title: t('raccoon.formAdapter.openFailed'),
       detail: t('raccoon.formAdapter.shardOnlyWorkspaceDetail'),
@@ -126,6 +139,7 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
   cancelCloakProfileFormOpen()
   cancelBitProfileFormOpen()
   cancelOtherProfileFormOpen()
+  cancelCamoufoxProfileFormOpen()
   const request = ++openingRequest
   try {
     const connectionId = shardConnectionId()

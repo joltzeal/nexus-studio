@@ -10,10 +10,9 @@ permissions:
 
 env:
   RELEASE_NOTES: |
-    - 全工作区统一支持拖拽 Profile 到文件夹、行内重命名、批量启停进度与撤销恢复。
-    - 对齐 ShardBrowser 2.1.6 特性：支持运行中编辑 Profile 元数据、临时 Profile、密码保护、模板与跨连接完整复制。
-    - 代理池沿用主程序代理页面布局，支持出口检测与批量检测；邮箱与账号池联动修复。
-    - 修复 Windows 与 macOS 原生测试、进程探测及源码插件加载兼容性。
+    - 新增免费官方基础插件「账号池」（studio.account-pool）页面支持与跨插件统一实体引用（entity-ref），支持用户自定义平台字段、代理池关联与 2FA 实时动态验证码展示。
+    - 新增付费门禁插件「虚拟卡」（studio.virtual-cards）页面与宿主门禁支持，支持全明文展示、点击单元格即复制、Emoji 业务状态、列显隐排序、卡 BIN 筛选及窗口配置/账号池双向关联。
+    - 新增实验室 Camoufox 受管内核接入与独立实验室门禁（RLAB- 验证码），升级 CloakBrowser / 比特浏览器连接与表单体验。
     - 插件包独立发布至 R2，应用安装包不内置插件。
 
     安装包包含 macOS（Apple Silicon / Intel）与 Windows x64，尚未公证或代码签名；更新包继续使用固定签名公钥校验。

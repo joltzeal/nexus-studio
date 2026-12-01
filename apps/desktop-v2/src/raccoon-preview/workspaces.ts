@@ -15,7 +15,7 @@ type WorkspaceData = {
 };
 
 const KEY = "raccoon-preview-workspaces";
-const IDS: ProviderId[] = ["adspower", "bitbrowser", "shardbrowser", "cloakbrowser", "aliasmode"];
+const IDS: ProviderId[] = ["adspower", "bitbrowser", "shardbrowser", "cloakbrowser", "aliasmode", "camoufox"];
 let current: ProviderId = "adspower";
 let workspaces: Record<ProviderId, WorkspaceData>;
 let applying = false;

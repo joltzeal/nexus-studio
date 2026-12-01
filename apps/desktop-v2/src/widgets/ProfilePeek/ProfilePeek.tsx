@@ -37,9 +37,10 @@ import { ActivityLine } from './rows/ActivityLine'
 import { capOf, command, labelOf, menuItemsFor } from '../../features/commands'
 import { openProfileForm, type ProfileFormTab } from '../../features/profile-form'
 import { openHereInstead } from '../../features/profile-sync'
-import { useWorkspace } from '../../raccoon/store'
+import { useWorkspace, workspace } from '../../raccoon/store'
 import { isNativeRaccoon } from '../../raccoon/runtime'
 import { nativeCommandReason } from '../../raccoon/command-policy'
+import { toast } from '../../shared/model/toast'
 import { ProfilePluginButtons } from '../PluginPanel/ProfilePluginButtons'
 import { AgentHistoryAction } from '../../raccoon/plugins/AgentHistoryAction'
 
@@ -218,9 +219,27 @@ function ProfilePeekHeader({
   // Open on another computer (personal sync): Start would be refused, so the button takes it here instead.
   const held =
     !isRunning && !isStarting && runStatus.tone === 'elsewhere' && !!profile.sync?.open_on
+  const native = useWorkspace()
+  const nativeBusy =
+    isNativeRaccoon() &&
+    (native.busy.has(profile.id) ||
+      profile.nativeState === 'starting' ||
+      profile.nativeState === 'stopping')
+  const canCleanUp =
+    isNativeRaccoon() &&
+    !native.busy.has(profile.id) &&
+    (profile.nativeState === 'unknown' || profile.nativeState === 'stopping') &&
+    native.connections.some(
+      (connection) =>
+        connection.id === native.connectionId &&
+        connection.providerId === 'cloakbrowser',
+    )
   // A team's: no Start, or another device has it open. The button says why and does nothing.
-  const blocked = !isRunning && !isStarting ? startRefusal(profile) : null
-  useWorkspace()
+  const blocked = nativeBusy
+    ? t('raccoon.rowActions.busy')
+    : !isRunning && !isStarting
+      ? startRefusal(profile)
+      : null
   const canEdit = may(profile, 'edit')
   const editCmd = command('profile.edit')
   const nativeEditRefusal =
@@ -283,46 +302,62 @@ function ProfilePeekHeader({
         </>
       }
       primary={
-        // Starting says Cancel and spins in place, keeping focus; pressed, it
-        // says Cancelling and waits (busy). Stop comes once the launch returns.
-        <Tooltip content={blocked ?? undefined}>
+        canCleanUp ? (
           <Button
-            variant={isStarting ? 'neutral' : isRunning ? 'error' : 'primary'}
-            mode="lighter"
+            variant="neutral"
+            mode="stroke"
             size="3xsmall"
-            isLoading={isCancelling}
-            leftIcon={
-              isStarting ? (
-                <SpinnerIcon className="size-3.5 animate-spin" />
-              ) : (
-                <IconSwap
-                  on={isRunning}
-                  onIcon={<StopIcon className="size-3.5" />}
-                  offIcon={<PlayIcon className="size-3.5" />}
-                />
+            aria-label={t('raccoon.rowActions.cleanupSessionLabel')}
+            onClick={() =>
+              void workspace.cleanupCloakSession(profile.id).catch((error) =>
+                toast.fail({ title: t('raccoon.rowActions.cleanupFailed'), detail: error }),
               )
             }
-            data-blocked={blocked ? '' : undefined}
-            disabled={!!blocked}
-            aria-description={blocked ?? undefined}
-            onClick={() => {
-              if (!blocked)
-                void (isStarting
-                  ? cancelStart(profile.id)
-                  : held
-                    ? openHereInstead(profile)
-                    : startStop(profile))
-            }}
           >
-            {isCancelling
-              ? t('profileRowActions.cancelling')
-              : isStarting
-                ? labelOf('profile.cancelStart')
-                : held
-                  ? t('profileSync.takeConfirm')
-                  : labelOf(isRunning ? 'profile.stop' : 'profile.start')}
+            {t('raccoon.rowActions.cleanupSession')}
           </Button>
-        </Tooltip>
+        ) : (
+          // Starting says Cancel and spins in place, keeping focus; pressed, it
+          // says Cancelling and waits (busy). Stop comes once the launch returns.
+          <Tooltip content={blocked ?? undefined}>
+            <Button
+              variant={isStarting ? 'neutral' : isRunning ? 'error' : 'primary'}
+              mode="lighter"
+              size="3xsmall"
+              isLoading={isCancelling}
+              leftIcon={
+                isStarting ? (
+                  <SpinnerIcon className="size-3.5 animate-spin" />
+                ) : (
+                  <IconSwap
+                    on={isRunning}
+                    onIcon={<StopIcon className="size-3.5" />}
+                    offIcon={<PlayIcon className="size-3.5" />}
+                  />
+                )
+              }
+              data-blocked={blocked ? '' : undefined}
+              disabled={!!blocked}
+              aria-description={blocked ?? undefined}
+              onClick={() => {
+                if (!blocked)
+                  void (isStarting
+                    ? cancelStart(profile.id)
+                    : held
+                      ? openHereInstead(profile)
+                      : startStop(profile))
+              }}
+            >
+              {isCancelling
+                ? t('profileRowActions.cancelling')
+                : isStarting
+                  ? labelOf('profile.cancelStart')
+                  : held
+                    ? t('profileSync.takeConfirm')
+                    : labelOf(isRunning ? 'profile.stop' : 'profile.start')}
+            </Button>
+          </Tooltip>
+        )
       }
       menuItems={menuItems}
       menuLabel={t('pageHeader.more')}

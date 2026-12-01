@@ -570,6 +570,10 @@ header[data-compact="3"] [data-title-block] > :not([data-page-title]) {
 /* A pointer on the (hidden) thumb shows it, so it can still be grabbed. */
 ::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover, var(--scrollbar-thumb)); }
 
+/* Wide tables with a dedicated persistent bottom horizontal scrollbar hide
+   their inner horizontal WebKit thumb while keeping vertical scrolling intact. */
+.scrollbar-x-custom::-webkit-scrollbar:horizontal { height: 0; }
+
 /* The ShardBrowser mark is always the brand blue of the app icon, in both themes,
    whatever the app's primary color is (owner, 2026-10-08). Forced colors keep
    the system text color. */

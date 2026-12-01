@@ -22,6 +22,7 @@ export const PluginCapabilitySchema = z.enum([
   'email.provider',
   'product.catalog',
   'sales.agent',
+  'virtual.card',
 ])
 
 export const NetworkDomainSchema = z.string().max(253).regex(domainPattern)

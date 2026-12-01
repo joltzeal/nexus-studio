@@ -1,5 +1,9 @@
 # 桌面发行与应用内更新
 
+## 0.2.15 通用账号池、虚拟卡插件与实验室门禁（2026-12-01）
+
+桌面主程序统一升级至 `0.2.15`：新增免费官方基础插件「账号池」（`studio.account-pool`，`requiresLicense: false`，支持零硬编码自定义平台/字段、跨插件统一实体引用 `entity-ref`、代理池关联与 2FA 实时 6 位 OTP 展示）；新增付费卡密门禁插件「虚拟卡」（`studio.virtual-cards`，`requiresLicense: true`，全明文保存展示、点击有值单元格直拷、行首 Emoji 业务状态、列显隐与排序、常显内嵌横向滑条、卡 BIN 筛选及窗口配置/账号池双向连接）；接入实验室受管内核 `Camoufox` 与物理隔离的独立实验室门禁（`RLAB-` 验证码），并升级 CloakBrowser / 比特浏览器连接体验。本机不构建应用安装包，三平台安装包（macOS Apple Silicon / Intel、Windows x64）及 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.15` 标签全部门禁通过后构建与发布。插件包继续独立发布至 R2。
+
 ## 0.2.14 全工作区体验对齐与跨平台发行修复（2026-11-30）
 
 桌面主程序统一升级至 `0.2.14`：全工作区统一支持拖拽 Profile 到文件夹、行内重命名、
@@ -593,7 +597,10 @@ macOS 继续执行最终包内运行时检查。`publish` 作业依赖整个 `pa
 `com.apple.security.cs.allow-unsigned-executable-memory`，否则 Node 虽能输出版本，
 但初始化 V8 时会因无法保留 CodeRange 而退出，进而同时阻断内核准备和插件进程。
 macOS 专用发行配置在 bundle 前复制 Node，并使用 `NodeEntitlements.plist`
-和同一发行身份只签名 Helper；Rust 主程序与外层应用不携带这两个权限。
+和同一发行身份只签名 Helper；Rust 主程序与外层应用不携带这两个 JIT 权限，仅通过
+`AppEntitlements.plist` 声明 `com.apple.security.device.camera` 与
+`com.apple.security.device.audio-input`（配合 `Info.plist` 的权限说明，使受管浏览器子进程在
+Hardened Runtime 下作为 `com.raccoon.desktop` 的 TCC 归属进程时可正常申请并使用摄像头/OBS 虚拟摄像头与麦克风）。
 正式发行需要在 macOS runner 导入开发者证书并配置公证凭据。
 
 当前没有 Apple Developer ID 或 Windows 签名证书；草稿构件尚不能

@@ -9,6 +9,7 @@ import {
   ProfileBatchController,
   pendingCreateProblem,
   prepareProfileBatch,
+  validBatchKernel,
   type ProfileBatchConfig,
   type ProfileBatchPorts,
 } from './controller.ts'
@@ -491,3 +492,36 @@ for (const phase of ['connection', 'profiles']) {
     if (phase === 'connection') assert.equal(reads, 0)
   })
 }
+
+test('Camoufox batch validates SemVer prerelease kernels and assigns independent seeds', async () => {
+  assert.equal(validBatchKernel('camoufox', null, '135.0.1-beta.24'), true)
+  assert.equal(validBatchKernel('camoufox', null, '146.0-beta.25'), true)
+  assert.equal(validBatchKernel('camoufox', null, '146.0.1'), true)
+  assert.equal(validBatchKernel('camoufox', null, '__latest'), false)
+  assert.equal(validBatchKernel('camoufox', null, '135'), false)
+  assert.equal(validBatchKernel('camoufox', null, '99.0.1'), false)
+
+  const setup = config('camoufox')
+  setup.template.kernelVersion = '135.0.1-beta.24'
+  const { job, calls } = fixture(
+    {
+      create: async (input) => {
+        calls.push(structuredClone(input))
+        return record(input, {
+          providerId: 'camoufox',
+          kernelVersion: '135.0.1-beta.24',
+        })
+      },
+    },
+    setup,
+  )
+  await job.run(() => {})
+  assert.deepEqual(
+    calls.map((input) => input.kernelVersion),
+    ['135.0.1-beta.24', '135.0.1-beta.24'],
+  )
+  assert.deepEqual(
+    calls.map((input) => input.settings.fingerprintSeed),
+    [10_000, 10_001],
+  )
+})

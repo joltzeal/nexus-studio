@@ -1,6 +1,6 @@
 {
   "name": "raccoon",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "description": "Raccoon consumer desktop workspace foundation",
   "scripts": {
     "dev": "pnpm --filter @raccoon/desktop-v2 run dev",
@@ -19,6 +19,7 @@
     "market:build": "node scripts/pack-plugin.mjs && node scripts/build-market.mjs",
     "market:verify": "node scripts/verify-package.mjs",
     "market:publish": "node scripts/publish-market.mjs",
+    "gate:tui": "node tools/gate-issuer-tui/src/index.ts",
     "desktop:package": "node scripts/package-desktop.mjs",
     "typecheck": "pnpm build:packages && pnpm -r typecheck && tsc -p tsconfig.tests.json",
     "lint": "eslint --no-config-lookup -c eslint.config.mjs . --max-warnings 0 && node apps/desktop-v2/scripts/check-classes.mjs && node apps/desktop-v2/scripts/check-errors.mjs && node apps/desktop-v2/scripts/check-allowlist.mjs && node apps/desktop-v2/scripts/check-i18n.mjs && node apps/desktop-v2/scripts/check-contrast.mjs",

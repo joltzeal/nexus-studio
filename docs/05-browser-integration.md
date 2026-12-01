@@ -11,7 +11,8 @@
 Provider 通过 `automation_cdp` 提供经校验的运行实例。ShardBrowser 使用其
 Motion、Traffic、Script 原生扩展，其他 Chromium 在协议能力核验后映射标准
 Input、Runtime、Network/Fetch。标准输入的轨迹与节奏按其实际行为呈现。
-Firefox 与占位 Camoufox 的真实执行仍待协议和 Provider 实现，缺少代理热切换
+AliasMode Firefox 与 Camoufox 基于 Firefox 引擎，不暴露 Chromium CDP，`automation_session`
+明确返回 `unsupported`；缺少代理热切换
 或商业代理服务的步骤返回明确错误。必需代理解析失败阻断操作。
 
 自动化与现有生命周期服务共用 Profile 控制租约，后台运行按连接和运行 ID
@@ -72,7 +73,11 @@ ShardBrowser 与 CloakBrowser 的实验室页面共用静默版本判定：本�
 > 关闭前须确认该接入所有窗口均已停止；无法观察或仍在运行时拒绝关闭，
 > 关闭不会删除已有窗口资料。普通连接表单和列表仅显示 AdsPower / 比特浏览器。
 > 普通连接激活命令不能启用实验接入；实验接入由实验室专用命令控制。
-> 设置页的实验室标签默认隐藏；在侧边栏连续点击版本号六次后解锁，解锁状态保存在本机 UI 偏好。
+> 设置页的实验室标签默认隐藏；在侧边栏连续点击版本号六次后才显示标签（移除程序化跳转自动解锁旁路），解锁状态仅控制标签显隐。
+> 实验室受管接入（`CloakBrowser`、`AliasMode`、`ShardBrowser`、`Camoufox`）统一受独立于插件商店的实验室门禁服务
+> （`apps/lab-license-worker` / Rust `core/laboratory_gate.rs`，`RLAB-` 验证码在线签名租约，详见[卡密与实验室门禁](53-plugin-card-licensing.md)）约束：未激活或到期时，Rust 阻断启用受管接入、
+> 检查/下载内核、创建/编辑/启动 Profile 与获取自动化会话，连接探测返回不可达原因，但保留已有数据并允许停止、删除及关闭已启用接入；
+> `CloakBrowser` 在实验室门禁之外仍须单独保存其官方激活码。
 > 发行资源缺少浏览器 runner 不阻断外部接入及插件宿主启动，
 > 激活码验证、内核维护、受管浏览器执行与外部 CDP 自动化在调用时各自报告该资源缺失。
 > 旧 AliasMode 桌面 Local API 实现已移除；受管 AliasMode Chromium / Firefox 采用独立
@@ -95,32 +100,43 @@ ShardBrowser 与 CloakBrowser 的实验室页面共用静默版本判定：本�
 ## 比特浏览器默认接入（0.2 开发中）
 
 比特浏览器是 0.2 的默认 Provider。空白数据库在 `ConnectionStore` 初始化时
-写入固定的 `builtin-bitbrowser` 连接，指向 `http://127.0.0.1:54345`，
+写入固定的 `builtin-bitbrowser` 连接，默认指向 `http://127.0.0.1:54345`，
 保持启用和已确认；重新打开应用会恢复其启用状态，但保留用户改过的本机地址、
 名称和默认分组。它不出现在实验室的启停开关里，实验室仍只显式启用
-CloakBrowser、AliasMode、ShardBrowser 等实验接入。
+CloakBrowser、AliasMode、ShardBrowser、Camoufox 等实验接入。当前接入不要求
+`x-api-key` 鉴权。
 
-本机 API 不可达时，探测返回 `connected: false` 的普通状态，而不是把已保存的
-Workspace 当成损坏。所有配置页显示启动引导，创建按钮保持阻断；`browser_bitbrowser_launch`
-尝试打开已安装的官方应用并轮询 `/health`，超时后提示完成登录并开启本地接口。
-用户也可手动启动后点击重新检测。
-
-创建使用文档中的 `/browser/add`。连接的默认分组优先，其次已有 `Raccoon`
-分组、第一个可见分组，最后才新建 `Raccoon` 分组；不把 Raccoon Folder 冒充
-厂商分组。指纹表单按 `/browser/add` 的 `browserFingerPrint` 文档覆盖平台身份、
-内核类型/版本、UA、系统、显示语言、WebRTC、地理位置、HTTPS 错误、GPU、CPU、
-内存、分辨率与窗口尺寸限制、缩放、各类噪声、端口保护、设备信息、TLS 特性、
-插件指纹、启动参数和每次启动随机指纹；空值或“默认”不发送。
-分辨率必须成对填写，选择自定义分辨率时必须给出宽高；
-GPU 厂商/渲染器有值时才附带 `webGLMeta` 自定义标记。
-经纬度必须成对填写并做范围校验，端口白名单、Host IP 和长度在表单与 Rust
-边界分别校验。新建与编辑共用同一份指纹字段；编辑经 `/browser/update/partial`
-只提交变化的指纹键，未知远端字段仍保留。
-自定义时区由表单计算当前 UTC 偏差写入 `timeZoneOffset`（小时），与
-`isIpCreateTimeZone = false` 一起提交。内核版本转发为 `coreVersion`，
-创建后仍可随指纹更新。BitBrowser 仍没有 Raccoon 指纹库、
-指纹种子、置顶、Cookie 导入/导出和调试地址复制；侧边栏不显示 ShardBrowser
-专属的指纹、书签和扩展入口。
+- **本机端口可改与自动探测**：设置页「常规 → 默认浏览器」与离线引导均支持直接输入
+  端口号（如 `54346`）或 loopback 地址保存，也支持 `browser_bitbrowser_detect_endpoint`
+  自动探测（读取比特浏览器本机 `config.json` 配置端口并扫描 `54345–54348`、`54442`
+  候选回环端口，通过 TCP 快速连通与 `/health` + `/browser/list` 双重核验后自动更新）。
+  本机 API 不可达时探测返回 `connected: false` 的普通状态，不把已保存的 Workspace
+  当成损坏；`browser_bitbrowser_launch` 启动官方客户端期间亦会轮询候选端口。
+- **比特分组与左侧边栏文件夹双向同步**：`groups` 表通过可选 `provider_group_id`
+  绑定比特浏览器 `/group/list` 分组，仍以 Raccoon UUID 作为主键并保留本地颜色与图标；
+  比特离线时保留本地已同步文件夹。`browser_folder_list` 与 `browser_workspace_poll`
+  自动拉取分组变更并按远端 `groupId` 同步已接入 Profile 的所属文件夹（用户在 Raccoon
+  显式移回「全部配置」时记录 `ungroupedRemoteGroupId`，避免轮询回弹，直到用户在比特内
+  改到其他分组）。在 Raccoon 新建、改名、删除文件夹或拖拽/编辑移动 Profile 文件夹时，
+  同步调用 `/group/add`、`/group/edit`、`/group/delete`（删除前将组内剩余远端环境移至
+  回退分组）与 `/browser/group/update`；在指定文件夹内新建 Profile 时直传对应远端 `groupId`。
+- **已有环境按分组筛选与一键全量同步**：接入弹窗展示远端分组标签与按分组筛选，并支持
+  `browser_window_sync_all` 一键拉取全部未接入环境及其分组归属。
+- **指纹、Cookie、CDP、无头与窗口编排**：创建使用 `/browser/add`，未指定文件夹时按
+  默认分组、已有 `Raccoon` 分组、首个可见分组或新建 `Raccoon` 分组落位。指纹表单覆盖
+  平台身份、内核类型/版本、UA、系统、语言、WebRTC、地理位置、HTTPS 错误、GPU、CPU、
+  内存、分辨率与窗口限制、缩放、噪声、端口保护、设备信息、TLS、插件指纹、启动参数和
+  每次启动随机指纹；编辑经 `/browser/update/partial` 仅提交变化项。现已接通：
+  - Cookie JSON 导入/导出与清理（运行中经 `/browser/cookies/get`、`/browser/cookies/set`，
+    已停止经 `/browser/detail` `cookie` 字段与 `/browser/update/partial`，清理经
+    `/browser/cookies/clear`）；
+  - 运行中 CDP 调试地址读取/复制与显示窗口（经 `/browser/ports` + `CdpEndpoint`）；
+  - 无头启动（`/browser/open` 传 `args: ["--headless"]` 与 `ignoreDefaultUrls: true`）；
+  - 多窗口宫格/对角线自动排列（`/windowbounds` `box` / `diagonal`）；
+  - 异常关闭状态重置（`/browser/closing/reset` 并收敛本地待确认启停操作）与缓存清理
+    （`/cache/clear`）。
+    比特浏览器仍不使用 Raccoon 指纹库或数字种子，侧边栏不显示 ShardBrowser 专属的指纹、
+    书签和扩展入口。源码与受控 mock 单元测试已完成，Rust 编译与真实比特客户端双平台联调待验收。
 
 ## AliasMode Chromium / Firefox（0.2 开发中）
 
@@ -157,6 +173,39 @@ Chromium 按官方启动方式设置 `GOOGLE_API_KEY`、`GOOGLE_DEFAULT_CLIENT_I
 `GOOGLE_DEFAULT_CLIENT_SECRET` 为 `no`，抑制缺少 Google API Key 横幅。
 Firefox 的原生启动、跨平台偏好、代理隔离和关闭后的状态恢复仍需实机核对，
 不能因内核已安装或进程启动就承诺网页指纹和流量均符合官方 Manager。
+
+## Camoufox 受管 Firefox 内核接入（0.2 源码已接入）
+
+实验室中的 Camoufox 标签页启用 SQLite 中的 `builtin-camoufox` 接入，由 Rust
+原生管理内核下载、指纹身份冻结、代理中继与进程生命周期，不引入 Python、FastAPI、
+BrowserForge 或激活码。
+
+- **内核与校验**：`camoufox_kernels.rs` 通过 `NetworkProxyStore`（代理不可用时
+  严格阻断，不回退直连）查询官方 `daijro/camoufox` GitHub Releases，按 SemVer
+  与预发布号（如 `135.0.1-beta.24`、`146.0-beta.25`）比较版本，校验 `SHA256SUMS`
+  或 GitHub `asset.digest`，解压至 `v2/camoufox-kernels/<version>/`，并记录可执行
+  文件与内置 `properties.json` 摘要（`raccoon-kernel.json`）。支持静默自动更新、
+  前台抢占下载（`camoufox_kernel_ensure`）、取消下载及无绑定检查后的版本删除。
+- **确定性身份与 `properties.json` 校验**：创建 Profile 时先在
+  `profiles/camoufox/.operations/<operationId>.json` 写入持久创建见证，支持超时后
+  `reconcile_create` 恢复。`camoufox_identity.rs` 按固定种子与所选操作系统
+  （`host / windows / macos / linux`）生成一致的 Firefox UA、`navigator.platform`、
+  `oscpu`、WebGL Vendor/Renderer、系统字体子集、音频指标和屏幕参数，写入不可变的
+  `frozen-identity.json`，并在创建与每次启动前对照该版本 `properties.json` 做键名
+  与类型校验。操作系统、CPU 核数、GPU、内核版本和种子创建后固定；WebRTC 策略、
+  Canvas 反指纹、字体间距种子、DNT/GPC、代理、GeoIP、时区、语言、起始页及内置
+  uBlock 可继续编辑。
+- **代理中继、防泄漏与运行观察**：HTTP 认证代理与 SOCKS5 代理统一经仅监听
+  `127.0.0.1` 的本机 HTTP 中继转发（HTTPS 上游认证代理在启动前阻断；必需代理或
+  GeoIP 探测失败均阻断启动）。启动时维护受管 `user.js` 区段（封堵 WebRTC 本地网卡
+  泄漏与 DoH 绕过），并将配置与偏好转义为纯 ASCII JSON 后按 2047 字节切分为
+  `CAMOU_CONFIG_1..N` 与 `CAMOU_PREFS_1..N` 环境变量。进程观察同时核对会话收据
+  PID 与进程命令行用户目录，仅在确认进程已退出后清理残留 `.parentlock` /
+  `parent.lock` / `lock` 锁文件；支持回收站体积统计与数据根目录迁移路径重绑。
+- **能力与验证边界**：Camoufox 基于 Firefox，不暴露 Chromium CDP，
+  `automation_session` 返回 `unsupported`，复制 CDP 等 ShardBrowser 专属动作保持
+  禁用。当前已完成源码接入、前端类型/样式/多语言门禁与模型单元测试；Rust 编译、
+  官方包实机下载、双平台启动、代理流量隔离与重启恢复仍待独立验收。
 
 ## 0.1 历史实现（以下至“外部连接与能力”均非 0.2 承诺）
 
@@ -381,18 +430,27 @@ SDK 启动阶段保留 60 秒上限及网络取消信号，迟到的上下文也
 适配器在 SDK 启动失败时也会关闭 stdin 读取器，防止已报错的子进程继续等待输入，
 使原生窗口持续显示启动中直至外层 120 秒超时。
 
-时区与语言经 SDK 的 `--fingerprint-timezone`、`--lang`、
-`--fingerprint-locale` 传递，出口 IP 由适配器追加
-`--fingerprint-webrtc-ip=<exitIp>`。
-不再为旧 macOS 内核追加语言兼容参数。
+时区、多语言列表与明暗色偏好经 SDK `cloakbrowser@0.7.3` 的 `timezone`、
+`locale`（含 `--lang` 与 `--fingerprint-locale`，支持逗号分隔多语言）及
+`colorScheme` 统一传递，适配器不再重复拼装同名参数；屏幕宽高成对输出
+`--fingerprint-screen-width` / `--fingerprint-screen-height`；有头模式显式传
+`viewport: null`（避免触发可被检测的 CDP `Emulation.setDeviceMetricsOverride`），
+旧窗口视口预设仅转换为 `--window-size`。指纹开启时将记录中的 `fingerprintSeed`
+同步写入环境目录 `.cloakbrowser-seed`；开启 `nativeFingerprint`（`--fingerprint=off`）
+本机透传模式时，跳过种子同步、GeoIP 解析与一切 `--fingerprint-*` 覆盖参数。
+此外已接入官方拟人化参数（`humanize` + `humanPreset: default | careful`）、
+单 Profile 许可校验路由（`--license-route=auto|direct|proxy`）、解压扩展目录加载
+（`extensionPaths`，离线 `snapshot` 时不挂载）、操作员自定义启动参数
+（`extraLaunchArgs`，拦截 `--fingerprint`、`--license-route`、`--raccoon-session-id`
+等受管保留开关）、`headless` 无头启动、启动阶段取消轮询（`start_profile_checked`
+响应 `cancelled` 返回 `launch_cancelled`）、Unix 端优先 `SIGINT` 优雅退出，以及
+CDP 端点查询/复制（`copyCdp`、HTTP/MCP `start_profile` `cdp`）与窗口聚焦（`showWindow`）。
 
-认证 SOCKS5 现使用仅监听 `127.0.0.1` 临时端口的 SOCKS5 relay，
-每条上游连接由既有 `socks@2.8.7` 携带原始完整账号密码，
-浏览器与在线查询均走该路径，不自动直连。查询通过 SOCKS5 relay，
-让服务域名也由上游解析；出口 IP 来自远端 HTTPS API，不将本地 relay 地址
-当作匹配值。relay 的客户端/上游握手有 15 秒上限，
-启动失败、启动超时与浏览器关闭均回收监听端口和连接；
-启动 relay 失败报 `PROFILE_PROXY_BRIDGE_FAILED`。
+认证 SOCKS5 直接由 `cloakbrowser@0.7.3` 原生处理（携带完整凭据并保留浏览器侧
+UDP/QUIC 支持），不再经由仅支持 TCP 的本机 `127.0.0.1` SOCKS5 relay 转发，
+浏览器与在线查询也不会自动回退直连。手工填写 `webrtcIp` 时保留手工值；未开启
+`geoip` 但 `webrtcIp` 为 `"auto"` 时，仍通过窗口代理在线解析真实出口 IP 并写入
+`--fingerprint-webrtc-ip=<exitIp>`，查询失败直接阻断启动而不静默透传。
 
 代理集成测试使用临时本地 SOCKS5 与 HTTPS 服务，测试证书仅在子进程中信任。
 显式运行需要 `NEXUS_TEST_BROWSER_BINARY`、`NEXUS_TEST_BROWSER_CACHE` 和
@@ -726,11 +784,11 @@ Rust 持有完整流程，前端只读取预览并触发执行：
 - 固定 WebRTC IP 本阶段降级为 `auto` 并给出警告；源 `nativeFingerprint` 不能
   原样复用，也按目标模板重新生成。
 
-本阶段明确不复制：Cookie、浏览器扩展、站点存储（localStorage/IndexedDB/OPFS/
-站点会话）、Raccoon 插件业务关联，以及 CloakBrowser 的存储配额、第三方
-Cookie、SAPI、触控点、搜索引擎、透明代理和便携 Cookie 等无等价目标字段。
-Cookie 选项在界面保留为禁用占位；执行前即使请求 `includeCookies: true` 也会返回
-`unsupported`，不会静默跳过。
+可选支持跨引擎便携 Cookie 复制（`includeCookies: true`）：ShardBrowser 源读取环境
+Cookie，CloakBrowser 源在停止状态下通过离线 `snapshot`（`export_cloak_cookies_offline`，
+需已配置有效激活码）导出便携 Cookie 并写入目标环境。本阶段明确不复制：浏览器扩展、
+站点存储（localStorage/IndexedDB/OPFS/站点会话）、Raccoon 插件业务关联，以及
+CloakBrowser 的存储配额、第三方 Cookie、SAPI、触控点、搜索引擎和透明代理等无等价目标字段。
 
 执行失败时，目标 Folder 或标签可能已经创建；它们可以保留复用或手工删除，
 但不会因此重复创建 Profile。复制计划过期、源变化、目标连接变化和内核删除都会
@@ -845,7 +903,7 @@ Raccoon 在启动前把 `WindowRecord.name` 写回引擎配置，避免旧 Profi
 不进入 `Preferences` 或启动器启动参数。Raccoon 在官方开关之上增加了逐 Profile
 的“摄像头来源”：跟随全局、ShardX 虚拟摄像头、OBS 虚拟摄像头（跟随指纹特征）、本机摄像头。
 
-- 选“OBS 虚拟摄像头（跟随指纹特征）”（`obs`，当前 macOS 已接入；非 macOS 启动时明确报错拒绝，不回退暴露真机相机）时：不传 `--shardx-camera`，启动器向浏览器进程树注入 `libraccoon_obs_camera_bridge.dylib`（由 `build.rs` 以通用双架构 `arm64`/`x86_64` 编译并 `adhoc` 签名），在 `AVCaptureDALDevice` 层自动挂起非 `OBS Virtual Camera` 的宿主相机，并将 `OBS Virtual Camera` 的 `localizedName`/`modelID`/`position` 映射为当前 Profile 指纹对应的摄像头特征（优先使用 `media_devices.video_input_labels` 首条非空名称，留空时按指纹系统与机型确定性生成并写入本次启动 `fingerprint.json`），从而无需注入网页脚本即可让 `enumerateDevices()` 与 `MediaStreamTrack.label` 原生一致。
+- 选“OBS 虚拟摄像头（跟随指纹特征）”（`obs`，当前 macOS 已接入；非 macOS 启动时明确报错拒绝，不回退暴露真机相机）时：不传 `--shardx-camera`，启动器向浏览器进程树注入 `libraccoon_obs_camera_bridge.dylib`（由 `build.rs` 以通用双架构 `arm64`/`x86_64` 编译并 `adhoc` 签名；外层 `Raccoon.app` 在 Hardened Runtime 下须携带 `AppEntitlements.plist` 中的 `com.apple.security.device.camera` 与 `com.apple.security.device.audio-input` 以满足 macOS TCC 对归属进程的授权检查），在 `AVCaptureDALDevice` 层自动挂起非 `OBS Virtual Camera` 的宿主相机，并将 `OBS Virtual Camera` 的 `localizedName`/`modelID`/`position` 映射为当前 Profile 指纹对应的摄像头特征（优先使用 `media_devices.video_input_labels` 首条非空名称，留空时按指纹系统与机型确定性生成并写入本次启动 `fingerprint.json`），从而无需注入网页脚本即可让 `enumerateDevices()` 与 `MediaStreamTrack.label` 原生一致。
 - 选“本机摄像头”（`host`）时不传 `--shardx-camera`，页面直接枚举宿主设备。
   这仍不是 OBS RTMP/WHEP 网络推流接入。
 

@@ -14,7 +14,10 @@ const MAX_ALLOW_RULE_BYTES = 512
  *  proxy, automation bus, extension map or security boundary. */
 export const MANAGED_LAUNCH_ARGS = new Set([
   '--user-data-dir',
+  '--fingerprint',
   '--fingerprint-profile',
+  '--license-route',
+  '--raccoon-session-id',
   '--proxy-server',
   '--proxy-bypass-list',
   '--no-proxy-server',

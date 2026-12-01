@@ -1,6 +1,6 @@
 use super::provider::{
     ALIASMODE_CONNECTION_ID, BITBROWSER_CONNECTION_ID, BITBROWSER_ENDPOINT, BUILTIN_CONNECTION_ID,
-    BrowserError, BrowserProviderId, BrowserResult,
+    BrowserError, BrowserProviderId, BrowserResult, CAMOUFOX_CONNECTION_ID,
 };
 use crate::core::database::open_database;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -121,6 +121,14 @@ impl ConnectionStore {
             super::provider::SHARDBROWSER_CONNECTION_ID,
             BrowserProviderId::ShardBrowser,
             "ShardBrowser",
+            enabled,
+        )
+    }
+    pub fn set_managed_camoufox(&self, enabled: bool) -> BrowserResult<BrowserConnection> {
+        self.set_managed(
+            CAMOUFOX_CONNECTION_ID,
+            BrowserProviderId::Camoufox,
+            "Camoufox",
             enabled,
         )
     }
@@ -261,12 +269,7 @@ impl ConnectionStore {
             .collect()
     }
     pub fn save(&self, input: ConnectionInput) -> BrowserResult<BrowserConnection> {
-        if matches!(
-            input.provider_id,
-            BrowserProviderId::CloakBrowser
-                | BrowserProviderId::AliasMode
-                | BrowserProviderId::ShardBrowser
-        ) {
+        if input.provider_id.is_managed() {
             return Err(BrowserError::unsupported("此实验接入由实验室管理"));
         }
         if input.name.trim().is_empty()
@@ -406,13 +409,14 @@ impl ConnectionStore {
             .execute(
                 "UPDATE browser_connections
                  SET record_json=json_set(record_json,'$.scopeConfirmed',json('false'))
-                 WHERE id=?1 AND json_extract(record_json,'$.revision')=?2 AND provider<>?3 AND provider<>?4 AND provider<>?5 AND provider<>?6",
+                 WHERE id=?1 AND json_extract(record_json,'$.revision')=?2 AND provider<>?3 AND provider<>?4 AND provider<>?5 AND provider<>?6 AND provider<>?7",
                 params![
                     id,
                     revision,
                     serde_json::to_string(&BrowserProviderId::CloakBrowser).map_err(storage)?,
                     serde_json::to_string(&BrowserProviderId::AliasMode).map_err(storage)?,
                     serde_json::to_string(&BrowserProviderId::ShardBrowser).map_err(storage)?,
+                    serde_json::to_string(&BrowserProviderId::Camoufox).map_err(storage)?,
                     serde_json::to_string(&BrowserProviderId::BitBrowser).map_err(storage)?
                 ],
             )
@@ -427,12 +431,7 @@ impl ConnectionStore {
     }
     pub fn activate(&self, id: &str) -> BrowserResult<BrowserConnection> {
         let record = self.get(id)?;
-        if matches!(
-            record.provider_id,
-            BrowserProviderId::CloakBrowser
-                | BrowserProviderId::AliasMode
-                | BrowserProviderId::ShardBrowser
-        ) {
+        if record.provider_id.is_managed() {
             return Err(BrowserError::unsupported("此实验接入由实验室管理"));
         }
         let mut db = open_database(&self.path).map_err(storage)?;

@@ -22,6 +22,25 @@ pub struct LicenseSeats {
     limit: Option<u32>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FreeLicenseClaimStart {
+    pub url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RunnerClaimPoll {
+    status: String,
+    key: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FreeLicenseClaimPoll {
+    pub status: String,
+    pub license: Option<LicenseStatus>,
+}
+
 #[derive(Clone)]
 pub struct LicenseService {
     store: LicenseStore,
@@ -145,6 +164,92 @@ impl LicenseService {
     pub fn remove(&self) -> Result<(), String> {
         self.store.remove()
     }
+
+    pub fn claim_start(&self) -> Result<FreeLicenseClaimStart, String> {
+        let script = &self.runtime.browser_script;
+        if !script.is_file() {
+            return Err("安装包缺少激活校验组件，请重新安装应用".into());
+        }
+        std::fs::create_dir_all(&self.cache_dir).map_err(|_| "无法创建激活校验目录")?;
+        let mut command = Command::new(&self.runtime.node);
+        command
+            .arg(script)
+            .arg("license-claim-start")
+            .env("CLOAKBROWSER_CACHE_DIR", &self.cache_dir)
+            .env_remove("CLOAKBROWSER_LICENSE_KEY")
+            .env_remove("CLOAKBROWSER_VERSION")
+            .env_remove("CLOAKBROWSER_BINARY_PATH")
+            .env_remove("CLOAKBROWSER_DOWNLOAD_URL")
+            .env_remove("CLOAKBROWSER_RELEASE_CHANNEL");
+        let output = run_preparation(&mut command, Duration::from_secs(10), None)
+            .map_err(|_| "无法生成免费申领链接")?;
+        if !output.status.success() {
+            return Err("无法生成免费申领链接，请稍后重试".into());
+        }
+        let parsed: FreeLicenseClaimStart =
+            serde_json::from_slice(&output.stdout).map_err(|_| "免费申领链接格式异常")?;
+        if !parsed.url.starts_with("https://cloakbrowser.dev/#claim=")
+            || parsed.url.chars().any(char::is_control)
+        {
+            return Err("免费申领链接校验未通过".into());
+        }
+        Ok(parsed)
+    }
+
+    pub fn claim_poll(&self) -> Result<FreeLicenseClaimPoll, String> {
+        let script = &self.runtime.browser_script;
+        if !script.is_file() {
+            return Err("安装包缺少激活校验组件，请重新安装应用".into());
+        }
+        std::fs::create_dir_all(&self.cache_dir).map_err(|_| "无法创建激活校验目录")?;
+        let mut command = Command::new(&self.runtime.node);
+        if let Some(network) = &self.network {
+            network
+                .get()?
+                .apply_to_node(&mut command, &self.runtime.network_preload)?;
+        }
+        command
+            .arg(script)
+            .arg("license-claim-poll")
+            .env("CLOAKBROWSER_CACHE_DIR", &self.cache_dir)
+            .env("CLOAKBROWSER_AUTO_UPDATE", "false")
+            .env_remove("CLOAKBROWSER_LICENSE_KEY")
+            .env_remove("CLOAKBROWSER_VERSION")
+            .env_remove("CLOAKBROWSER_BINARY_PATH")
+            .env_remove("CLOAKBROWSER_DOWNLOAD_URL")
+            .env_remove("CLOAKBROWSER_RELEASE_CHANNEL");
+        let output = run_preparation(&mut command, Duration::from_secs(15), None)
+            .map_err(|_| "暂时无法查询免费激活码申领状态，请检查网络后重试")?;
+        if !output.status.success() {
+            return Err("暂时无法查询免费激活码申领状态，请检查网络后重试".into());
+        }
+        let polled: RunnerClaimPoll =
+            serde_json::from_slice(&output.stdout).map_err(|_| "申领状态响应异常，请稍后重试")?;
+        match polled.status.as_str() {
+            "pending" => Ok(FreeLicenseClaimPoll {
+                status: "pending".into(),
+                license: None,
+            }),
+            "already_held" => Ok(FreeLicenseClaimPoll {
+                status: "already_held".into(),
+                license: None,
+            }),
+            "issued" => {
+                let key = polled
+                    .key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or("申领返回的激活码为空")?;
+                let saved = self.set_key(key.to_owned())?;
+                Ok(FreeLicenseClaimPoll {
+                    status: "activated".into(),
+                    license: Some(saved),
+                })
+            }
+            _ => Err("无法识别免费激活码申领状态".into()),
+        }
+    }
 }
 
 pub fn persist_validated_license(
@@ -192,4 +297,24 @@ pub async fn license_set(
 #[tauri::command]
 pub fn license_remove(state: tauri::State<'_, Arc<LicenseService>>) -> Result<(), String> {
     state.remove()
+}
+
+#[tauri::command]
+pub async fn license_claim_start(
+    state: tauri::State<'_, Arc<LicenseService>>,
+) -> Result<FreeLicenseClaimStart, String> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.claim_start())
+        .await
+        .map_err(|_| "免费申领初始化中断".to_string())?
+}
+
+#[tauri::command]
+pub async fn license_claim_poll(
+    state: tauri::State<'_, Arc<LicenseService>>,
+) -> Result<FreeLicenseClaimPoll, String> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || state.claim_poll())
+        .await
+        .map_err(|_| "免费申领状态查询中断".to_string())?
 }

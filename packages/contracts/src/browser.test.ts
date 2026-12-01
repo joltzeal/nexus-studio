@@ -141,6 +141,11 @@ describe('browser boundary contracts', () => {
       screenHeight: 1440,
       webrtcIp: 'auto',
       noise: false,
+      humanize: true,
+      humanPreset: 'careful',
+      licenseRoute: 'auto',
+      colorScheme: 'dark',
+      extensionPaths: ['/opt/extensions/ublock'],
     }
     expect(
       BrowserWindowSchema.parse({
@@ -170,6 +175,15 @@ describe('browser boundary contracts', () => {
       BrowserWindowSchema.safeParse({
         ...window,
         settings: { ...settings, cloakbrowser: { ...cloak, screenWidth: 799 } },
+      }).success,
+    ).toBe(false)
+    expect(
+      BrowserWindowSchema.safeParse({
+        ...window,
+        settings: {
+          ...settings,
+          cloakbrowser: { platform: 'windows', screenWidth: 1920 },
+        },
       }).success,
     ).toBe(false)
   })
@@ -211,6 +225,51 @@ describe('browser boundary contracts', () => {
         },
       }).success,
     ).toBe(false)
+  })
+
+  it('accepts bounded Camoufox fingerprint settings and enforces paired overrides', () => {
+    const camoufox = {
+      webglVendor: 'NVIDIA Corporation',
+      webglRenderer: 'NVIDIA GeForce RTX 3060/PCIe/SSE2',
+      screenWidth: 1920,
+      screenHeight: 1080,
+      devicePixelRatio: '2',
+      webrtc: 'auto',
+      canvasNoise: 'auto',
+      fontSpacingSeed: true,
+      doNotTrack: true,
+      globalPrivacyControl: false,
+      latitude: '48.8566',
+      longitude: '2.3522',
+      accuracy: 25,
+      ublockOrigin: false,
+    }
+    expect(
+      BrowserWindowSchema.parse({
+        ...window,
+        providerId: 'camoufox',
+        connectionId: 'builtin-camoufox',
+        settings: { ...settings, operatingSystem: 'windows', cpuCores: 8, camoufox },
+      }).settings.camoufox,
+    ).toEqual(camoufox)
+    for (const invalid of [
+      { ...camoufox, extraKey: true },
+      { ...camoufox, webglRenderer: undefined },
+      { ...camoufox, screenHeight: undefined },
+      { ...camoufox, longitude: undefined },
+      { ...camoufox, latitude: '91.5', longitude: '2.3522' },
+      { ...camoufox, devicePixelRatio: '1.25' },
+      { ...camoufox, webrtc: 'tcp_only' },
+    ]) {
+      expect(
+        BrowserWindowSchema.safeParse({
+          ...window,
+          providerId: 'camoufox',
+          connectionId: 'builtin-camoufox',
+          settings: { ...settings, camoufox: invalid },
+        }).success,
+      ).toBe(false)
+    }
   })
 
   it('requires a scoped, nonempty and unique batch of window UUIDs for moving groups', () => {

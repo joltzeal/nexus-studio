@@ -15,6 +15,8 @@ pub mod providers {
     pub mod aliasmode;
     mod aliasmode_proxy;
     pub mod bitbrowser;
+    pub mod camoufox;
+    mod camoufox_identity;
     pub mod cloakbrowser;
     pub mod shardbrowser;
 }

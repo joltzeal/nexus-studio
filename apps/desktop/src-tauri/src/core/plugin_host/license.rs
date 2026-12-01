@@ -26,6 +26,7 @@ pub const FIRST_PARTY_PLUGIN_IDS: &[&str] = &[
     "studio.sim8",
     "studio.vinted-accounts",
     "studio.vinted-monitor",
+    "studio.virtual-cards",
     "studio.window-sync",
 ];
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024;
@@ -178,7 +179,7 @@ impl PluginLicenseStore {
                     public_key TEXT NOT NULL,
                     lease_json TEXT,
                     last_seen_at INTEGER NOT NULL DEFAULT 0
-                )",
+                );",
             )
             .map_err(|_| LicenseError::Storage)?;
         Ok(Self {
@@ -777,5 +778,11 @@ mod tests {
             store.require_for(other, None),
             Err(LicenseError::NotActivated)
         );
+        let virtual_cards = LicenseTarget::for_plugin("studio.virtual-cards", None).unwrap();
+        assert_eq!(
+            store.require_for(virtual_cards, None),
+            Err(LicenseError::NotActivated)
+        );
+        assert!(LicenseTarget::for_plugin("studio.account-pool", None).is_none());
     }
 }

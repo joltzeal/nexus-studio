@@ -20,11 +20,16 @@ Raccoon 不根据 Chromium 主版本号或计划名称硬编码并发上限，�
 
 ## SQLite 凭据生命周期
 
-- 设置页提供输入、校验并保存、确认后删除；读取已存记录时显示“已保存激活码”，不将历史记录当作本次在线校验成功，并明文回显已存密钥。
-  对应命令为 `license_status`、`license_set({ key })` 和 `license_remove`；
+- 设置页提供输入、校验并保存、确认后删除；v2 实验室同时支持官方免费邮箱申领流程
+  （`license_claim_start` 生成一次性 claim 令牌并返回 `https://cloakbrowser.dev/#claim=<token>`
+  供用户在外部浏览器提交邮箱，`license_claim_poll` 轮询领回激活码并通过同一校验保存链路入库）；
+  读取已存记录时显示“已保存激活码”，不将历史记录当作本次在线校验成功，并明文回显已存密钥。
+  对应命令为 `license_status`、`license_set({ key })`、`license_remove`、
+  `license_claim_start` 和 `license_claim_poll`；
   状态接口返回 `configured`、`key`、`plan` 与 `expires`；`key` 在未配置时为 `null`。
 - Rust 将授权记录写入 Raccoon 应用数据目录中的 `raccoon.sqlite`
-  （0.1 数据目录为 `nexus.sqlite`）；数据库只由 Rust 打开和修改。
+  （0.1 数据目录为 `nexus.sqlite`）；数据库只由 Rust 打开和修改，连接保持 WAL 模式与
+  `busy_timeout = 5000`，避免与 `WindowStore` 并发读写同库时重置日志模式或触发锁争用。
   `LicenseStore` 使用 `cloakbrowser_license` 表，不接系统凭据库或 Keychain。
 - 数据库不加密，密钥以明文保存在本机文件中，访问控制依赖当前操作系统用户权限。
   设置页必须明确提示这一点。Unix 文件权限限制为当前用户；Windows 依赖应用数据目录 ACL。
@@ -77,12 +82,14 @@ Raccoon 允许不同内置窗口并行尝试，同一浏览器环境仍独占。
 且清理失败的子进程，不自动降级、换版本或回退直连。
 
 UI 将校验状态和窗口启动状态分开，不把“密钥已存”显示为“浏览器已可用”。网络不可达、
-密钥无效/过期、SQLite 读写失败、下载失败、版本不兼容及席位已满应使用稳定错误类别。
+密钥无效/过期、SQLite 读写失败、下载失败、版本不兼容、席位已满及许可路由配置错误应使用稳定错误类别。
 接口仅返回 `valid: false` 时显示“激活服务未接受此激活码”，不猜测撤销或过期原因。
-浏览器进程的许可拒绝（77）单独显示“浏览器未接受当前激活码”；
-网络问题和会话已满保持独立提示。`expires: null` 不能用于判断过期或永久有效。
+对齐 `cloakbrowser@0.7.3` 四类退出码裁决：席位已满（76 → `profile_license_session_limit`）、
+密钥无效或过期（77 → `profile_license_invalid`）、许可服务不可达（78 → `profile_license_unreachable`）
+和本机许可参数/代理路由配置无效（79 → `profile_license_config_invalid`，例如
+`--license-route=proxy` 但未配置窗口代理）分别给出独立提示。`expires: null` 不能用于判断过期或永久有效。
 
-- Profile 的最后一页关闭、配置行的「停止」与应用主动退出会发起正常关闭。运行组件调用 `context.close()`，Rust 确认本机进程退出后才报告停止。隐藏 Raccoon 主窗口时保留运行会话。
+- Profile 的最后一页关闭、配置行的「停止」与应用主动退出会发起正常关闭。运行组件调用 `context.close()`，Rust 确认本机进程退出后才报告停止；Unix 端兜底回收浏览器进程时先发送 `SIGINT` 并等待最多 8 秒，以便 Chromium 刷盘 SQLite 并向官方服务释放许可席位，超时后才发送 `SIGKILL`。隐藏 Raccoon 主窗口时保留运行会话。
 - Rust 在启动前记录 Profile 会话标识与受管路径。重启后核对 Chromium 和运行组件的命令参数及进程身份，状态待确认的配置行可执行「结束残留会话」。确认浏览器调试端口归属后优先发送正常关闭请求，最后才终止核实过的进程。
 - 并发拒绝提示和实验室的「检查授权席位」分别查询本机 Profile 与 CloakBrowser SDK 的实时席位计数。席位查询不会执行内核。Windows 通过可执行文件的版本元数据核对内核版本，避免版本探测启动额外的浏览器进程。
 - 官方查询失败或未返回占用数时，界面显示席位状态未知。进程崩溃或被强制结束后的席位回收时间由 CloakBrowser 决定。

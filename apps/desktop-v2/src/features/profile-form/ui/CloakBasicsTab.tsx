@@ -1,5 +1,6 @@
 import { useState, type RefObject } from 'react'
-import { Input } from '@proxyshard/shardx-ui-kit'
+import { open as openDialog } from '@tauri-apps/plugin-dialog'
+import { Button, Input } from '@proxyshard/shardx-ui-kit'
 import { useT } from '../../../shared/i18n'
 import { PropertySheet } from '../../../shared/ui/peek'
 import { SelectField } from '../../../shared/ui/SelectField'
@@ -16,11 +17,12 @@ import { FolderField } from './FolderField'
 import { ColorRow, NotesRow } from './fields'
 import { TagsField } from './TagsField'
 import { useWorkspace } from '../../../raccoon/store'
+import { isNativeRaccoon } from '../../../raccoon/runtime'
 import { teamRefusal } from '../../../entities/space'
 
 /// CloakBrowser's Basics: the same name field, property sheet, Folder, tags,
-/// colour, notes and Cookies as a ShardBrowser profile, then its fixed kernel
-/// and start URL.
+/// color, notes as a ShardBrowser profile, plus fixed engine, start URL,
+/// unpacked Chrome extensions, and safe operator switches.
 export function CloakBasicsTab({
   draft,
   nameRef,
@@ -49,6 +51,17 @@ export function CloakBasicsTab({
     : !kernelOptions.some((option) => option.value === kernelValue)
       ? [...kernelOptions, { value: kernelValue, label: kernelValue }]
       : kernelOptions
+
+  const pickExtensionDirectory = async () => {
+    if (!isNativeRaccoon()) return
+    const selected = await openDialog({ directory: true, multiple: false }).catch(
+      () => null,
+    )
+    if (typeof selected !== 'string' || !selected.trim()) return
+    if (cloak.extensionPaths.includes(selected)) return
+    patchCloak({ extensionPaths: [...cloak.extensionPaths, selected] })
+  }
+
   return (
     <div className="flex flex-col gap-4">
       <Input
@@ -107,6 +120,68 @@ export function CloakBasicsTab({
         value={cloak.startUrl}
         error={tried ? problems.cloak?.startUrl : undefined}
         onChange={(event) => patchCloak({ startUrl: event.target.value })}
+      />
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-ui font-medium text-text-strong-950">
+            {t('raccoon.cloakForm.extensionPathsLabel')}
+          </span>
+          <Button
+            type="button"
+            size="3xsmall"
+            variant="neutral"
+            mode="stroke"
+            disabled={!isNativeRaccoon() || cloak.extensionPaths.length >= 16}
+            onClick={() => void pickExtensionDirectory()}
+          >
+            {t('raccoon.cloakForm.addExtensionDir')}
+          </Button>
+        </div>
+        <p className="m-0 text-help text-text-sub-600">
+          {t('raccoon.cloakForm.extensionPathsHelp')}
+        </p>
+        {cloak.extensionPaths.length > 0 && (
+          <ul className="m-0 flex list-none flex-col gap-1 p-0">
+            {cloak.extensionPaths.map((dir) => (
+              <li
+                key={dir}
+                className="flex items-center justify-between gap-2 rounded-control border border-stroke-soft-200 px-2 py-1 text-help"
+              >
+                <span className="min-w-0 flex-1 truncate font-mono text-text-sub-600">
+                  {dir}
+                </span>
+                <Button
+                  type="button"
+                  size="3xsmall"
+                  variant="error"
+                  mode="ghost"
+                  onClick={() =>
+                    patchCloak({
+                      extensionPaths: cloak.extensionPaths.filter((item) => item !== dir),
+                    })
+                  }
+                >
+                  {t('raccoon.cloakForm.removeExtension')}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {tried && problems.cloak?.extensionPaths && (
+          <p className="m-0 text-help text-error-text">{problems.cloak.extensionPaths}</p>
+        )}
+      </div>
+      <Input
+        label={t('raccoon.cloakForm.extraArgsLabel')}
+        inputSize="xsmall"
+        wrapperClassName="gap-[6px]"
+        technical
+        maxLength={8192}
+        placeholder={t('raccoon.cloakForm.extraArgsHint')}
+        aria-invalid={!!problems.cloak?.extraLaunchArgs || undefined}
+        value={cloak.extraLaunchArgs}
+        error={tried ? problems.cloak?.extraLaunchArgs : undefined}
+        onChange={(event) => patchCloak({ extraLaunchArgs: event.target.value })}
       />
     </div>
   )

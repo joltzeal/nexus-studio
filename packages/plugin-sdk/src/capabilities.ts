@@ -58,6 +58,8 @@ export type EmailProvider = CapabilityDescriptor
 export type ProductCatalog = CapabilityDescriptor
 /** Durable, host-scheduled sales workflows with scoped browser tools. */
 export type SalesAgent = CapabilityDescriptor
+/** Plaintext virtual payment card & billing profile inventory. */
+export type VirtualCardPool = CapabilityDescriptor
 
 export interface PluginCapabilityContracts {
   'proxy.provider': ProxyProvider
@@ -73,4 +75,5 @@ export interface PluginCapabilityContracts {
   'email.provider': EmailProvider
   'product.catalog': ProductCatalog
   'sales.agent': SalesAgent
+  'virtual.card': VirtualCardPool
 }

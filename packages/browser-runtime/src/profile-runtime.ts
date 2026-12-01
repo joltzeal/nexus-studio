@@ -145,6 +145,7 @@ export function browserOptionsForWindow(
   record: Pick<RuntimeWindow, 'proxy' | 'proxy_plugin' | 'settings'>,
   automationDebugging = false,
   hostPlatform: NodeJS.Platform = process.platform,
+  headless = false,
 ): Parameters<typeof launchPersistentContext>[0] {
   if (record.proxy_plugin && !record.proxy?.trim()) {
     throw new Error('PROFILE_PROXY_MISSING')
@@ -171,17 +172,34 @@ export function browserOptionsForWindow(
       ? [`--lang=${localeParts[0]!}`, `--fingerprint-locale=${localeParts.join(',')}`]
       : []
 
+  const licenseRouteArg =
+    cloak?.licenseRoute && (cloak.licenseRoute !== 'proxy' || hasProxy)
+      ? [`--license-route=${cloak.licenseRoute}`]
+      : []
+  const commonExtras = {
+    ...(cloak?.colorScheme ? { colorScheme: cloak.colorScheme } : {}),
+    ...(cloak?.humanize
+      ? {
+          humanize: true,
+          ...(cloak.humanPreset ? { humanPreset: cloak.humanPreset } : {}),
+        }
+      : {}),
+    ...(cloak?.extensionPaths?.length ? { extensionPaths: cloak.extensionPaths } : {}),
+  }
+
   if (cloak?.nativeFingerprint) {
     return {
       userDataDir,
-      headless: false,
+      headless,
       stealthArgs: false,
       ...(record.proxy ? { proxy: record.proxy } : {}),
       ...(rawTimezone ? { timezone: rawTimezone } : {}),
       ...(singleLocale ? { locale: singleLocale } : {}),
+      ...commonExtras,
       args: [
         '--no-sandbox',
         '--fingerprint=off',
+        ...licenseRouteArg,
         ...multiLocaleArgs,
         ...debugArgs,
         ...operatorArgs,
@@ -193,14 +211,15 @@ export function browserOptionsForWindow(
   // CDP Emulation.setDeviceMetricsOverride and suppresses --start-maximized).
   // Legacy non-default window presets map to a real OS --window-size instead.
   const windowSizeArg =
-    settings.viewport === '1440x900'
+    !headless && settings.viewport === '1440x900'
       ? ['--window-size=1440,900']
-      : settings.viewport === '1920x1080'
+      : !headless && settings.viewport === '1920x1080'
         ? ['--window-size=1920,1080']
         : []
 
   const args = [
     `--fingerprint=${settings.fingerprintSeed}`,
+    ...licenseRouteArg,
     ...multiLocaleArgs,
     ...fingerprintArgs(settings, hasProxy, hostPlatform),
     ...windowSizeArg,
@@ -209,11 +228,12 @@ export function browserOptionsForWindow(
   ]
   return {
     userDataDir,
-    headless: false,
+    headless,
     ...(record.proxy ? { proxy: record.proxy } : {}),
     ...(hasProxy && settings.geoip ? { geoip: true } : {}),
     ...(rawTimezone ? { timezone: rawTimezone } : {}),
     ...(singleLocale ? { locale: singleLocale } : {}),
+    ...commonExtras,
     args,
   }
 }
@@ -451,13 +471,20 @@ async function launchProfileContext(
   globalThis.fetch = launchFetch
   let expired = false
   let acquired = false
+  const headless = snapshot || process.env.NEXUS_CLOAK_HEADLESS === '1'
   try {
+    const windowOptions = browserOptionsForWindow(
+      userDataDir,
+      snapshot ? { ...record, proxy: null, proxy_plugin: null } : record,
+      !snapshot,
+      process.platform,
+      headless,
+    )
+    if (snapshot) {
+      delete windowOptions.extensionPaths
+    }
     const options = {
-      ...browserOptionsForWindow(
-        userDataDir,
-        snapshot ? { ...record, proxy: null, proxy_plugin: null } : record,
-        !snapshot,
-      ),
+      ...windowOptions,
       licenseKey,
       browserVersion: record.kernel_version,
       releaseChannel: 'stable' as const,
@@ -470,6 +497,7 @@ async function launchProfileContext(
         ? {
             headless: true,
             geoip: false,
+            humanize: false,
           }
         : {}),
     }

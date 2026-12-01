@@ -141,7 +141,11 @@ function isLaunchCancelled(error: unknown): boolean {
 
 async function confirmNativeDirect(profiles: BrowserWindow[]): Promise<boolean> {
   const direct = profiles.filter(
-    (profile) => profile.providerId === 'shardbrowser' && profile.proxyMode === 'direct',
+    (profile) =>
+      (profile.providerId === 'shardbrowser' ||
+        profile.providerId === 'cloakbrowser' ||
+        profile.providerId === 'camoufox') &&
+      profile.proxyMode === 'direct',
   )
   if (direct.length === 0 || !useDirectStart.getState().ask) return true
   const one = direct.length === 1
@@ -164,6 +168,13 @@ async function confirmNativeDirect(profiles: BrowserWindow[]): Promise<boolean> 
     ],
   })
   return yes === true
+}
+
+let nativeHeadlessLauncher: ((ids: string[]) => Promise<string[]>) | null = null
+
+export async function launchNativeHeadless(ids: string[]): Promise<string[]> {
+  if (!nativeHeadlessLauncher) return ids
+  return nativeHeadlessLauncher(ids)
 }
 
 export function connectProfileTable(workspace: NativeWorkspace) {
@@ -277,11 +288,25 @@ export function connectProfileTable(workspace: NativeWorkspace) {
       state.loading !== previousLoading ||
       state.error !== previousError
     if (!projectionChanged) return
+    const prevFolderList = previousFolders
     previousProfiles = state.profiles
     previousFolders = state.folders
     previousProxies = useProxy.getState().proxies
     previousLoading = state.loading
     previousError = state.error
+    if (!connectionChanged && prevFolderList) {
+      const currentFolderName = useProfileUi.getState().folder
+      if (
+        currentFolderName !== 'all' &&
+        !state.folders.some((row) => row.name === currentFolderName)
+      ) {
+        const prevFolder = prevFolderList.find((row) => row.name === currentFolderName)
+        const renamed = prevFolder
+          ? state.folders.find((row) => row.id === prevFolder.id)
+          : undefined
+        useProfileUi.getState().setFolder(renamed ? renamed.name : 'all')
+      }
+    }
     projectNativeFolderMeta(state.folders)
     const folders = new Map(state.folders.map((row) => [row.id, row.name]))
     const running: Record<string, number> = {}
@@ -399,7 +424,7 @@ export function connectProfileTable(workspace: NativeWorkspace) {
       return false
     }
   }
-  async function run(ids: string[], action: 'start' | 'stop') {
+  async function run(ids: string[], action: 'start' | 'stop', headless = false) {
     const failed: string[] = []
     if (action === 'start') {
       const starting = ids
@@ -437,7 +462,9 @@ export function connectProfileTable(workspace: NativeWorkspace) {
             confirmLabel: action === 'start' ? t('commands.start') : t('commands.stop'),
             attempt: async ({ password }) => {
               if (action === 'start')
-                await beginLaunch(id, () => workspace.start(id, password, true))
+                await beginLaunch(id, () =>
+                  workspace.start(id, password, true, headless),
+                )
               else await workspace.stop(id, password)
             },
             onBusyCancel:
@@ -456,7 +483,7 @@ export function connectProfileTable(workspace: NativeWorkspace) {
           }
         } else {
           if (action === 'start')
-            await beginLaunch(id, () => workspace.start(id, undefined, true))
+            await beginLaunch(id, () => workspace.start(id, undefined, true, headless))
           else await workspace.stop(id)
         }
       } catch (error) {
@@ -950,6 +977,8 @@ export function connectProfileTable(workspace: NativeWorkspace) {
       }
     },
   })
+  const headlessRunner = (ids: string[]) => run(ids, 'start', true)
+  nativeHeadlessLauncher = headlessRunner
   project()
   const unsubscribe = workspace.subscribe(project)
   const unsubscribeProxies = useProxy.subscribe((state, previous) => {
@@ -959,6 +988,7 @@ export function connectProfileTable(workspace: NativeWorkspace) {
     if (state.items !== previous.items) useProfile.setState({ fingerprints: state.items })
   })
   return () => {
+    if (nativeHeadlessLauncher === headlessRunner) nativeHeadlessLauncher = null
     for (const timer of cancelledTimers.values()) clearTimeout(timer)
     cancelledTimers.clear()
     unsubscribe()

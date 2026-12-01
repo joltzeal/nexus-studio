@@ -70,6 +70,7 @@ const KEEP = new Set([
   'ClientRects',
   'WebRTC IP',
   'RAC-...',
+  'RLAB-...',
   'PC',
   'Chrome',
   'Firefox',

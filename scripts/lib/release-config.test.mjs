@@ -103,20 +103,35 @@ describe('desktop release configuration', () => {
     expect(releaseConfig.bundle.macOS?.entitlements).toBeUndefined()
   })
 
-  it('packages the separately signed Node binary as a macOS helper', () => {
+  it('packages the separately signed Node binary as a macOS helper and grants media device entitlements to the app bundle', () => {
+    const v2Config = JSON.parse(
+      readFileSync(resolve(root, 'apps/desktop/src-tauri/tauri.v2.conf.json'), 'utf8'),
+    )
     const macConfig = JSON.parse(
       readFileSync(
         resolve(root, 'apps/desktop/src-tauri/tauri.release.macos.conf.json'),
         'utf8',
       ),
     )
+    const appEntitlements = readFileSync(
+      resolve(root, 'apps/desktop/src-tauri/AppEntitlements.plist'),
+      'utf8',
+    )
 
+    expect(v2Config.bundle.macOS.entitlements).toBe('AppEntitlements.plist')
     expect(macConfig.bundle.externalBin).toEqual([])
+    expect(macConfig.bundle.macOS.entitlements).toBe('AppEntitlements.plist')
     expect(macConfig.bundle.macOS.files).toEqual({
       'Helpers/node': 'binaries/node-helper',
     })
     expect(macConfig.build.beforeBundleCommand).toBe(
       'node ../../scripts/prepare-macos-node.mjs',
+    )
+    expect(appEntitlements).toContain('<key>com.apple.security.device.camera</key>')
+    expect(appEntitlements).toContain('<key>com.apple.security.device.audio-input</key>')
+    expect(appEntitlements).not.toContain('com.apple.security.cs.allow-jit')
+    expect(appEntitlements).not.toContain(
+      'com.apple.security.cs.allow-unsigned-executable-memory',
     )
   })
 

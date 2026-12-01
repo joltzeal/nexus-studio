@@ -37,6 +37,13 @@ async function readBody(request: Request): Promise<{ raw: string; data: Data }> 
   return { raw, data: data as Data }
 }
 
+function isAdminAuthorized(request: Request, env: Env): boolean {
+  return Boolean(
+    env.ADMIN_TOKEN &&
+    request.headers.get('authorization') === `Bearer ${env.ADMIN_TOKEN}`,
+  )
+}
+
 async function lease(
   env: Env,
   id: string,
@@ -74,17 +81,26 @@ async function authenticateDevice(
   }
 }
 
+async function adminGetProducts(request: Request, env: Env): Promise<Response> {
+  if (!isAdminAuthorized(request, env)) return reject()
+  const rows = await env.DB.prepare(
+    'SELECT sku, plugin_id AS pluginId, duration_months AS durationMonths, price_cny AS priceCny FROM products WHERE enabled = 1 ORDER BY sku ASC',
+  ).all<{
+    sku: string
+    pluginId: string
+    durationMonths: number
+    priceCny: number
+  }>()
+  return json({ products: rows.results })
+}
+
 async function admin(
   request: Request,
   env: Env,
   path: string,
   data: Data,
 ): Promise<Response> {
-  if (
-    !env.ADMIN_TOKEN ||
-    request.headers.get('authorization') !== `Bearer ${env.ADMIN_TOKEN}`
-  )
-    return reject()
+  if (!isAdminAuthorized(request, env)) return reject()
   if (path === '/v1/admin/cards') {
     const sku = string(data.sku)
     const count = data.count
@@ -119,6 +135,32 @@ async function admin(
       ),
     )
     return json({ codes }, 201)
+  }
+  if (path === '/v1/admin/cards/revoke') {
+    const card = string(data.card, 128)
+    if (!card) return reject(400)
+    const hash = await cardHash(card, env.CARD_PEPPER)
+    const record = await env.DB.prepare(
+      'SELECT status, license_id FROM cards WHERE card_hash = ?',
+    )
+      .bind(hash)
+      .first<{ status: string; license_id: string | null }>()
+    if (!record) return reject(404)
+    const statements = [
+      env.DB.prepare("UPDATE cards SET status = 'revoked' WHERE card_hash = ?").bind(
+        hash,
+      ),
+    ]
+    if (record.license_id) {
+      statements.push(
+        env.DB.prepare(
+          "UPDATE licenses SET status = 'revoked', revision = revision + 1 WHERE id = ? AND status = 'active'",
+        ).bind(record.license_id),
+      )
+    }
+    const results = await env.DB.batch(statements)
+    const licenseRevoked = Boolean(record.license_id && results[1]?.meta.changes)
+    return json({ revoked: true, licenseRevoked })
   }
   if (path === '/v1/admin/licenses/revoke') {
     const id = string(data.licenseId)
@@ -235,17 +277,25 @@ async function refresh(
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    if (request.method === 'GET' && new URL(request.url).pathname === '/health')
-      return json({ ok: true })
-    if (request.method !== 'POST') return reject(404)
+    const path = new URL(request.url).pathname
+    if (request.method === 'GET' && path === '/health')
+      return json({ ok: true, gate: 'plugin' })
     if (!env.DB || !env.CARD_PEPPER || !env.LEASE_SIGNING_KEY || !env.LEASE_KEY_ID)
       return json({ error: 'not_configured' }, 503)
-    const path = new URL(request.url).pathname
+    if (request.method === 'GET' && path === '/v1/admin/products') {
+      try {
+        return await adminGetProducts(request, env)
+      } catch {
+        return json({ error: 'service_unavailable' }, 503)
+      }
+    }
+    if (request.method !== 'POST') return reject(404)
     if (
       ![
         '/v1/cards/redeem',
         '/v1/leases/refresh',
         '/v1/admin/cards',
+        '/v1/admin/cards/revoke',
         '/v1/admin/licenses/revoke',
       ].includes(path)
     )

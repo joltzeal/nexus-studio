@@ -8,6 +8,10 @@ const NODE_JIT_ENTITLEMENTS = [
   'com.apple.security.cs.allow-jit',
   'com.apple.security.cs.allow-unsigned-executable-memory',
 ]
+const MACOS_APP_MEDIA_ENTITLEMENTS = [
+  'com.apple.security.device.camera',
+  'com.apple.security.device.audio-input',
+]
 
 export function resolvePackagedRuntime({ platform, bundlePath }) {
   if (platform === 'darwin') {
@@ -95,6 +99,11 @@ function verifyMacosSignatures(paths, spawn) {
     NODE_JIT_ENTITLEMENTS.some((entitlement) => applicationOutput.includes(entitlement))
   ) {
     throw new Error('Packaged application must not receive Node JIT entitlements')
+  }
+  for (const entitlement of MACOS_APP_MEDIA_ENTITLEMENTS) {
+    if (!entitlementIsTrue(applicationOutput, entitlement)) {
+      throw new Error(`Packaged application entitlement must be true: ${entitlement}`)
+    }
   }
 }
 

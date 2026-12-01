@@ -1844,6 +1844,7 @@ pub(crate) fn prepare(service: &WindowService, input: PrepareCopyInput) -> Brows
         shardbrowser: Some(config),
         cloakbrowser: None,
         bitbrowser: None,
+        camoufox: None,
     };
     let target_group_id = match &prepared_folder {
         PreparedFolder::Root => None,

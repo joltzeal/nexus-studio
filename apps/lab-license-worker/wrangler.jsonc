@@ -1,0 +1,16 @@
+{
+  "name": "raccoon-lab-license",
+  "account_id": "aad2ea366b599f9857806bc75d220e5f",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-15",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "raccoon-lab-license",
+      "database_id": "a8b34947-4bcf-44df-ac51-c9c161ccd864",
+      "migrations_dir": "migrations",
+    },
+  ],
+}

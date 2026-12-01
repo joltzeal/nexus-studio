@@ -63,7 +63,11 @@ export function contextProblem(context: ProfileBatchContext): string | null {
   if (!context.probe.capabilities.create) return '此接入当前不支持创建 Profile'
   if (context.probe.scopeId !== context.connection.scopeId)
     return '当前厂商账号或 Workspace 与已确认的范围不一致，请到设置重新确认'
-  if (context.connection.providerId === 'shardbrowser' && !context.kernels.length)
+  if (
+    (context.connection.providerId === 'shardbrowser' ||
+      context.connection.providerId === 'camoufox') &&
+    !context.kernels.length
+  )
     return '请先在实验室下载浏览器内核'
   if (context.connection.providerId === 'shardbrowser' && !context.fingerprints.length)
     return '浏览器指纹库为空，请先导入可用指纹'
@@ -111,6 +115,12 @@ export const profileBatchApi = {
         (kernel) => kernel.version,
       )
       entries = fingerprints(library)
+    }
+    if (connection.providerId === 'camoufox') {
+      const status = await nativeApi.call('camoufox_kernel_status')
+      kernels = (status as { installed: { version: string }[] }).installed.map(
+        (kernel) => kernel.version,
+      )
     }
     if (connection.providerId === 'cloakbrowser') {
       const [license, status] = await Promise.all([

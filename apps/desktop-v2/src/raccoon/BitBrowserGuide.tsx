@@ -1,8 +1,8 @@
-import { useState } from 'react'
-import { Button, EmptyState } from '@proxyshard/shardx-ui-kit'
+import { useEffect, useState } from 'react'
+import { Button, EmptyState, Input } from '@proxyshard/shardx-ui-kit'
 import type { BrowserConnection, BrowserConnectionProbe } from '@nexus/contracts/browser'
 import { nativeApi, nativeError } from './api'
-import { workspace } from './store'
+import { useWorkspace, workspace } from './store'
 import { t, useT } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import { NavBrowsersIcon, PlayIcon } from '../shared/icons'
@@ -14,7 +14,7 @@ export function useBitBrowserLauncher() {
     setLaunching(true)
     try {
       await nativeApi.call('browser_bitbrowser_launch')
-      await workspace.refresh().catch(() => {})
+      await workspace.reloadConnections().catch(() => {})
       return true
     } catch (error) {
       await workspace.refresh().catch(() => {})
@@ -25,6 +25,80 @@ export function useBitBrowserLauncher() {
     }
   }
   return { launching, launch }
+}
+
+export function useBitBrowserEndpointEditor() {
+  const state = useWorkspace()
+  const bitConnection = state.connections.find((row) => row.providerId === 'bitbrowser')
+  const savedEndpoint = bitConnection?.endpoint ?? 'http://127.0.0.1:54345'
+  const [draft, setDraft] = useState(savedEndpoint)
+  const [saving, setSaving] = useState(false)
+  const [detecting, setDetecting] = useState(false)
+
+  useEffect(() => {
+    setDraft(savedEndpoint)
+  }, [savedEndpoint])
+
+  const dirty = draft.trim().length > 0 && draft.trim() !== savedEndpoint
+  const busy = saving || detecting
+
+  const save = async () => {
+    if (busy || !draft.trim()) return false
+    setSaving(true)
+    try {
+      const saved = await workspace.saveBitBrowserEndpoint(draft)
+      setDraft(saved.endpoint)
+      toast.saved(t('raccoon.bitGuide.portSaved', { endpoint: saved.endpoint }))
+      return true
+    } catch (error) {
+      toast.fail({
+        title: t('raccoon.bitGuide.portSaveFailed'),
+        detail: nativeError(error),
+      })
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const detect = async () => {
+    if (busy) return false
+    setDetecting(true)
+    try {
+      const result = await workspace.detectBitBrowserEndpoint()
+      setDraft(result.endpoint)
+      if (result.probe.connected) {
+        toast.saved(t('raccoon.bitGuide.detectConnected', { endpoint: result.endpoint }))
+        return true
+      }
+      if (result.changed) {
+        toast.ok(t('raccoon.bitGuide.detectConfigured', { endpoint: result.endpoint }))
+        return true
+      }
+      toast.err(t('raccoon.bitGuide.detectNotFound'))
+      return false
+    } catch (error) {
+      toast.fail({
+        title: t('raccoon.bitGuide.detectFailed'),
+        detail: nativeError(error),
+      })
+      return false
+    } finally {
+      setDetecting(false)
+    }
+  }
+
+  return {
+    savedEndpoint,
+    draft,
+    setDraft,
+    dirty,
+    saving,
+    detecting,
+    busy,
+    save,
+    detect,
+  }
 }
 
 export function bitBrowserOffline(
@@ -42,10 +116,11 @@ export function BitBrowserGuide({
 }) {
   const t = useT()
   const { launching, launch } = useBitBrowserLauncher()
+  const endpoint = useBitBrowserEndpointEditor()
   const retry = () => {
     void workspace.refresh().catch(() => {})
   }
-  const actions = (
+  const primaryButtons = (
     <>
       <Button
         variant="primary"
@@ -53,11 +128,28 @@ export function BitBrowserGuide({
         size="xsmall"
         leftIcon={<PlayIcon className="size-3.5" />}
         isLoading={launching}
+        disabled={endpoint.busy}
         onClick={() => void launch()}
       >
         {t('raccoon.bitGuide.openBitBrowser')}
       </Button>
-      <Button size="xsmall" mode="stroke" variant="neutral" onClick={retry}>
+      <Button
+        size="xsmall"
+        mode="stroke"
+        variant="neutral"
+        isLoading={endpoint.detecting}
+        disabled={launching || endpoint.saving}
+        onClick={() => void endpoint.detect()}
+      >
+        {t('raccoon.bitGuide.autoDetect')}
+      </Button>
+      <Button
+        size="xsmall"
+        mode="stroke"
+        variant="neutral"
+        disabled={launching || endpoint.busy}
+        onClick={retry}
+      >
         {t('raccoon.shell.recheck')}
       </Button>
     </>
@@ -76,7 +168,7 @@ export function BitBrowserGuide({
             {t('raccoon.bitGuide.offlineHint')}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">{actions}</div>
+        <div className="flex shrink-0 items-center gap-2">{primaryButtons}</div>
       </div>
     )
   }
@@ -86,7 +178,37 @@ export function BitBrowserGuide({
         icon={<NavBrowsersIcon className="size-[21px] text-primary-base" />}
         title={t('raccoon.bitGuide.offlineTitle')}
         hint={t('raccoon.bitGuide.offlineHint')}
-        actions={actions}
+        actions={
+          <div className="flex flex-col items-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {primaryButtons}
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <div className="w-[220px]">
+                <Input
+                  value={endpoint.draft}
+                  aria-label={t('raccoon.settings.bitEndpointTitle')}
+                  placeholder={t('raccoon.settings.bitEndpointPlaceholder')}
+                  disabled={endpoint.busy || launching}
+                  onChange={(event) => endpoint.setDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') void endpoint.save()
+                  }}
+                />
+              </div>
+              <Button
+                size="xsmall"
+                mode="stroke"
+                variant="neutral"
+                isLoading={endpoint.saving}
+                disabled={!endpoint.dirty || endpoint.detecting || launching}
+                onClick={() => void endpoint.save()}
+              >
+                {t('profileForm.save')}
+              </Button>
+            </div>
+          </div>
+        }
       />
     </div>
   )

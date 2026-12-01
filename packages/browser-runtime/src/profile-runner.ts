@@ -27,16 +27,20 @@ async function prepare(download: boolean): Promise<void> {
     }
   }
   try {
+    const channel =
+      process.env.CLOAKBROWSER_RELEASE_CHANNEL === 'preview' ? 'preview' : 'stable'
     const binary = download
       ? await downloadBinary(
           process.env.CLOAKBROWSER_LICENSE_KEY,
           process.env.CLOAKBROWSER_VERSION,
           reportProgress,
+          channel,
         )
       : await prepareBinary(
           process.env.CLOAKBROWSER_LICENSE_KEY,
           process.env.CLOAKBROWSER_VERSION,
           reportProgress,
+          channel,
         )
     process.stdout.write(`${JSON.stringify(binary)}\n`)
   } finally {
@@ -53,7 +57,43 @@ async function main(): Promise<void> {
     await prepare(action === 'download')
   } else if (action === 'latest') {
     const { checkLatestKernel } = await import('./kernel-release.js')
-    process.stdout.write(`${JSON.stringify(await checkLatestKernel())}\n`)
+    const channel =
+      process.env.CLOAKBROWSER_RELEASE_CHANNEL === 'preview' ? 'preview' : 'stable'
+    process.stdout.write(
+      `${JSON.stringify(await checkLatestKernel(process.platform, process.arch, channel))}\n`,
+    )
+  } else if (action === 'license-claim-start') {
+    const licenseModule = new URL('./license.js', import.meta.resolve('cloakbrowser'))
+    const { getClaimCode, claimLink } = (await import(licenseModule.href)) as {
+      getClaimCode: () => string
+      claimLink: (code: string) => string
+    }
+    const code = getClaimCode()
+    process.stdout.write(`${JSON.stringify({ url: claimLink(code) })}\n`)
+  } else if (action === 'license-claim-poll') {
+    const licenseModule = new URL('./license.js', import.meta.resolve('cloakbrowser'))
+    const { getClaimCode, checkClaim, FreeKeyAlreadyHeld } = (await import(
+      licenseModule.href
+    )) as {
+      getClaimCode: () => string
+      checkClaim: (code: string) => Promise<string | undefined>
+      FreeKeyAlreadyHeld: new () => Error
+    }
+    try {
+      const key = await checkClaim(getClaimCode())
+      process.stdout.write(
+        `${JSON.stringify(key ? { status: 'issued', key } : { status: 'pending' })}\n`,
+      )
+    } catch (error) {
+      if (
+        error instanceof FreeKeyAlreadyHeld ||
+        (error instanceof Error && error.name === 'FreeKeyAlreadyHeld')
+      ) {
+        process.stdout.write(`${JSON.stringify({ status: 'already_held' })}\n`)
+      } else {
+        throw error
+      }
+    }
   } else if (action === 'version' && userDataDir) {
     const { binaryVersion } = await import('./profile-runtime.js')
     process.stdout.write(

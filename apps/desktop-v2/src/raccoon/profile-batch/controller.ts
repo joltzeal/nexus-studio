@@ -8,6 +8,7 @@ import {
   type RaccoonCreateWindowInput,
   type RaccoonWindow,
 } from '../profile-metadata.ts'
+import { isCamoufoxKernelVersion } from '../kernel-update.ts'
 
 export const MAX_BATCH_PROFILES = 100
 const MAX_SEED = 2_147_483_647
@@ -118,6 +119,7 @@ export function validBatchKernel(
   version: string | null,
 ): version is string {
   if (!version) return false
+  if (provider === 'camoufox') return isCamoufoxKernelVersion(version)
   if (provider === 'aliasmode')
     return engine === 'firefox'
       ? version.length <= 80 && /^aliasmode-runtime-[a-zA-Z0-9.-]+-r\d+$/.test(version)
@@ -165,7 +167,7 @@ export class ProfileBatchController {
       const seed = profile.settings.fingerprintSeed
       return seed !== null && seed >= bounds.min && seed <= bounds.max ? [seed] : []
     }))
-    const managed = ['shardbrowser', 'cloakbrowser', 'aliasmode'].includes(
+    const managed = ['shardbrowser', 'cloakbrowser', 'aliasmode', 'camoufox'].includes(
       config.connection.providerId,
     )
     const generateSeed =
@@ -277,7 +279,7 @@ export class ProfileBatchController {
     onChange: (items: readonly ProfileBatchItem[]) => void,
     selected: ReadonlySet<string> | null,
   ) {
-    const managed = ['shardbrowser', 'cloakbrowser', 'aliasmode'].includes(
+    const managed = ['shardbrowser', 'cloakbrowser', 'aliasmode', 'camoufox'].includes(
       this.config.connection.providerId,
     )
     const unresolvedKernel =
@@ -306,9 +308,12 @@ export class ProfileBatchController {
               connectionId: this.config.connection.id,
               name: item.name,
               settings: { ...this.config.template.settings, fingerprintSeed: item.seed },
-              kernelVersion: ['shardbrowser', 'cloakbrowser', 'aliasmode'].includes(
-                this.config.connection.providerId,
-              )
+              kernelVersion: [
+                'shardbrowser',
+                'cloakbrowser',
+                'aliasmode',
+                'camoufox',
+              ].includes(this.config.connection.providerId)
                 ? this.kernelVersion
                 : this.config.template.kernelVersion,
             })

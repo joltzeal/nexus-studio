@@ -16,6 +16,10 @@ import {
   saveOtherProfileForm,
 } from '../../../raccoon/other-provider-form-adapter'
 import {
+  camoufoxFormProblem,
+  saveCamoufoxProfileForm,
+} from '../../../raccoon/camoufox-form-adapter'
+import {
   nativeExtraLaunchArgsDirty,
   nativeStartUrlDirty,
 } from '../../../raccoon/native-form-state'
@@ -55,6 +59,7 @@ import {
   ADSPOWER_FORM_TABS,
   ALIAS_FORM_TABS,
   BIT_FORM_TABS,
+  CAMOUFOX_FORM_TABS,
   CLOAK_FORM_TABS,
   adspowerChangedTabs,
   adspowerProblems,
@@ -62,11 +67,14 @@ import {
   aliasProblems,
   bitChangedTabs,
   bitProblems,
+  camoufoxChangedTabs,
+  camoufoxProblems,
   cloakChangedTabs,
   cloakProblems,
   type AdspowerProfileFields,
   type AliasProfileFields,
   type BitProfileFields,
+  type CamoufoxProfileFields,
   type CloakProfileFields,
 } from './profile-form-rules'
 
@@ -74,6 +82,7 @@ export type {
   AdspowerProfileFields,
   AliasProfileFields,
   BitProfileFields,
+  CamoufoxProfileFields,
   CloakProfileFields,
 } from './profile-form-rules'
 
@@ -91,7 +100,12 @@ export const PROFILE_FORM_TABS: readonly ProfileFormTab[] = [
 ]
 
 export type ProfileFormProvider =
-  'shardbrowser' | 'cloakbrowser' | 'bitbrowser' | 'adspower' | 'aliasmode'
+  | 'shardbrowser'
+  | 'cloakbrowser'
+  | 'bitbrowser'
+  | 'adspower'
+  | 'aliasmode'
+  | 'camoufox'
 
 /** What the form edits: the profile's own fields, and the parts that live
  *  elsewhere (its Folder, its tags, a proxy to add from a pasted line).
@@ -112,6 +126,8 @@ export type ProfileFormDraft = {
   adspower?: AdspowerProfileFields | null
   /** AliasMode creation/edit fields; null for other providers. */
   alias?: AliasProfileFields | null
+  /** Camoufox creation/edit fields; null for other providers. */
+  camoufox?: CamoufoxProfileFields | null
 }
 
 /** A new form's Folder and tags, after a named template. They are applied
@@ -313,6 +329,22 @@ export function changedTabs(
     }
     return out
   }
+  if (d.camoufox) {
+    if (
+      d.folder !== o.folder ||
+      d.form.name !== o.form.name ||
+      d.form.notes !== o.form.notes ||
+      d.form.color !== o.form.color ||
+      !sameTags(d, o)
+    )
+      out.add('basics')
+    if (d.form.proxy_id !== o.form.proxy_id || d.newProxyLine !== o.newProxyLine)
+      out.add('proxy')
+    if (o.camoufox) {
+      for (const tab of camoufoxChangedTabs(d.camoufox, o.camoufox)) out.add(tab)
+    }
+    return out
+  }
   if (
     d.folder !== o.folder ||
     !sameTags(d, o) ||
@@ -336,6 +368,7 @@ export type ProfileFormProblems = {
   bit?: Partial<Record<keyof BitProfileFields, string>>
   adspower?: Partial<Record<keyof AdspowerProfileFields, string>>
   alias?: Partial<Record<keyof AliasProfileFields, string>>
+  camoufox?: Partial<Record<keyof CamoufoxProfileFields, string>>
 }
 
 /** Why the form cannot be saved as it is, per field; empty when it can. */
@@ -346,7 +379,8 @@ export function problemsOf(d: ProfileFormDraft | null): ProfileFormProblems {
   if (Array.from(d.form.name.trim()).length > 40) out.name = 'Profile 名称最多 40 个字符'
   if (Array.from(d.form.notes).length > 120) out.notes = '备注最多 120 个字符'
   if (d.cloak) {
-    const cloak = cloakProblems(d.cloak)
+    const hasProxy = Boolean(d.form.proxy_id || d.newProxyLine.trim())
+    const cloak = cloakProblems(d.cloak, hasProxy)
     if (Object.keys(cloak).length > 0) out.cloak = cloak
   }
   if (d.bit) {
@@ -360,6 +394,10 @@ export function problemsOf(d: ProfileFormDraft | null): ProfileFormProblems {
   if (d.alias) {
     const alias = aliasProblems(d.alias)
     if (Object.keys(alias).length > 0) out.alias = alias
+  }
+  if (d.camoufox) {
+    const camoufox = camoufoxProblems(d.camoufox)
+    if (Object.keys(camoufox).length > 0) out.camoufox = camoufox
   }
   return out
 }
@@ -660,7 +698,8 @@ export function openPreparedProfileForm(
     opts.provider === 'cloakbrowser' ||
     opts.provider === 'bitbrowser' ||
     opts.provider === 'adspower' ||
-    opts.provider === 'aliasmode'
+    opts.provider === 'aliasmode' ||
+    opts.provider === 'camoufox'
   // A protected profile opens only once its password is given (#127).
   if (
     !hasProviderDraft &&
@@ -828,6 +867,7 @@ export function formTabs(
   if (provider === 'bitbrowser') return BIT_FORM_TABS
   if (provider === 'adspower') return ADSPOWER_FORM_TABS
   if (provider === 'aliasmode') return ALIAS_FORM_TABS
+  if (provider === 'camoufox') return CAMOUFOX_FORM_TABS
   return PROFILE_FORM_TABS
 }
 
@@ -854,6 +894,12 @@ export function patchAlias(changes: Partial<AliasProfileFields>): void {
   const d = get().draft
   if (!d?.alias || get().status === 'saving') return
   set({ draft: { ...d, alias: { ...d.alias, ...changes } } })
+}
+
+export function patchCamoufox(changes: Partial<CamoufoxProfileFields>): void {
+  const d = get().draft
+  if (!d?.camoufox || get().status === 'saving') return
+  set({ draft: { ...d, camoufox: { ...d.camoufox, ...changes } } })
 }
 
 /** Changes some of the profile's fields; several calls in a row all land. */
@@ -953,6 +999,7 @@ export function canSave(s: ProfileFormState = get()): boolean {
     problems.bit ||
     problems.adspower ||
     problems.alias ||
+    problems.camoufox ||
     passwordProblemOf(s)
   )
     return false
@@ -960,6 +1007,7 @@ export function canSave(s: ProfileFormState = get()): boolean {
   if (s.provider === 'bitbrowser' && bitFormProblem()) return false
   if ((s.provider === 'adspower' || s.provider === 'aliasmode') && otherFormProblem())
     return false
+  if (s.provider === 'camoufox' && camoufoxFormProblem()) return false
   if (
     isNativeRaccoon() &&
     (s.provider === null || s.provider === 'shardbrowser') &&
@@ -1029,7 +1077,8 @@ export async function saveProfileForm(): Promise<boolean> {
     problems.cloak ||
     problems.bit ||
     problems.adspower ||
-    problems.alias
+    problems.alias ||
+    problems.camoufox
   ) {
     set({ tried: true, tab: 'basics' })
     return false
@@ -1047,6 +1096,7 @@ export async function saveProfileForm(): Promise<boolean> {
   if (s.provider === 'bitbrowser') return saveBitProfileForm()
   if (s.provider === 'adspower' || s.provider === 'aliasmode')
     return saveOtherProfileForm()
+  if (s.provider === 'camoufox') return saveCamoufoxProfileForm()
   if (isNativeRaccoon()) return saveNativeProfileForm()
   const session = s.session
   const here = () => get().session === session

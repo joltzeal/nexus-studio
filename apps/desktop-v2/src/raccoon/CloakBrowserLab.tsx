@@ -8,16 +8,21 @@ import {
 } from '@proxyshard/shardx-ui-kit'
 import type { BrowserConnection, BrowserConnectionProbe } from '@nexus/contracts/browser'
 import { SettingRow, SettingsGroup } from '../pages/settings/SettingRow'
+import { SelectField } from '../shared/ui/SelectField'
 import { nativeError, type CloakKernelPhase, type CloakKernelStatus } from './api'
 import {
   cloakKernelApi,
   cloakLicenseApi,
+  type CloakFontDiagnostics,
   type CloakLicenseStatus,
+  type CloakReleaseChannel,
 } from './cloakbrowser-api'
 import { showCloakSessionDiagnostics } from './cloakbrowser-diagnostics'
+import { openExternalUrl } from './external-url'
 import { workspace } from './store'
 import { useT, type T } from '../shared/i18n'
 import { confirmModal } from '../shared/lib/confirm'
+import { toast } from '../shared/model/toast'
 import { kernelUpdates, useKernelUpdate } from './kernel-updates'
 
 function phaseLabel(phase: CloakKernelPhase, t: T): string {
@@ -70,11 +75,16 @@ export function CloakBrowserLab({
   const update = useKernelUpdate('cloakbrowser')
   const [status, setStatus] = useState<CloakKernelStatus | null>(null)
   const [licenseStatus, setLicenseStatus] = useState<CloakLicenseStatus | null>(null)
+  const [fonts, setFonts] = useState<CloakFontDiagnostics | null>(null)
+  const [channel, setChannel] = useState<CloakReleaseChannel>('stable')
   const [key, setKey] = useState('')
   const [loading, setLoading] = useState(false)
-  const [action, setAction] = useState<'delete' | 'license' | 'remove' | null>(null)
+  const [action, setAction] = useState<
+    'delete' | 'license' | 'remove' | 'channel' | 'claim' | null
+  >(null)
   const [error, setError] = useState<string | null>(null)
   const [licenseError, setLicenseError] = useState<string | null>(null)
+  const [claimMessage, setClaimMessage] = useState<string | null>(null)
   const [deleteVersion, setDeleteVersion] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const lock = useRef(false)
@@ -126,6 +136,7 @@ export function CloakBrowserLab({
     if (!enabled) {
       setStatus(null)
       setLicenseStatus(null)
+      setFonts(null)
       return
     }
     let live = true
@@ -133,13 +144,15 @@ export function CloakBrowserLab({
     setLoading(true)
     const read = async () => {
       try {
-        const [kernels, saved] = await Promise.all([
+        const [kernels, saved, fontInfo] = await Promise.all([
           api.current.status(),
           license.current.get(),
+          api.current.fontDiagnostics().catch(() => null),
         ])
         if (!live) return
         setStatus(kernels)
         setLicenseStatus(saved)
+        if (fontInfo) setFonts(fontInfo)
         if (!keyDirty.current) setKey(saved.key ?? '')
         setError(null)
         if (active(kernels.download.phase)) timer = setTimeout(read, 900)
@@ -160,11 +173,11 @@ export function CloakBrowserLab({
     if (lock.current) return
     lock.current = true
     setAction(kind)
-    if (kind !== 'license' && kind !== 'remove') setError(null)
+    if (kind !== 'license' && kind !== 'remove' && kind !== 'claim') setError(null)
     try {
       await body()
     } catch (cause) {
-      setError(nativeError(cause).message)
+      if (kind !== 'claim') setError(nativeError(cause).message)
     } finally {
       try {
         setStatus(await api.current.status())
@@ -184,6 +197,7 @@ export function CloakBrowserLab({
       return
     }
     setLicenseError(null)
+    setClaimMessage(null)
     await run('license', async () => {
       try {
         const next = await license.current.save(value)
@@ -197,6 +211,54 @@ export function CloakBrowserLab({
       }
     })
     void kernelUpdates.checkNow('cloakbrowser').catch(() => {})
+  }
+
+  const startFreeClaim = async () => {
+    setLicenseError(null)
+    setClaimMessage(null)
+    await run('claim', async () => {
+      try {
+        const { url } = await license.current.claimStart()
+        await openExternalUrl(url)
+      } catch (cause) {
+        setLicenseError(nativeError(cause).message)
+        throw cause
+      }
+    })
+  }
+
+  const checkFreeClaim = async () => {
+    setLicenseError(null)
+    setClaimMessage(null)
+    await run('claim', async () => {
+      try {
+        const result = await license.current.claimPoll()
+        if (result.status === 'activated' && result.license) {
+          keyDirty.current = false
+          setLicenseStatus(result.license)
+          setKey(result.license.key ?? '')
+          setClaimMessage(t('raccoon.cloakLab.claimActivated'))
+          toast.ok(t('raccoon.cloakLab.claimActivated'))
+          void workspace.refresh().catch(() => {})
+          void kernelUpdates.checkNow('cloakbrowser').catch(() => {})
+        } else if (result.status === 'already_held') {
+          setClaimMessage(t('raccoon.cloakLab.claimAlreadyHeld'))
+        } else {
+          setClaimMessage(t('raccoon.cloakLab.claimPending'))
+        }
+      } catch (cause) {
+        setLicenseError(nativeError(cause).message)
+        throw cause
+      }
+    })
+  }
+
+  const downloadChannelRelease = async () => {
+    await run('channel', async () => {
+      await api.current.download(null, channel)
+      void workspace.loadKernels('cloakbrowser').catch(() => {})
+      void workspace.refresh().catch(() => {})
+    })
   }
 
   const removeLicense = async () => {
@@ -243,6 +305,19 @@ export function CloakBrowserLab({
     : downloading
       ? phaseLabel(download?.phase ?? 'preparing', t)
       : null
+
+  const channelOptions = [
+    { value: 'stable' as const, label: t('raccoon.cloakLab.channelStable') },
+    { value: 'preview' as const, label: t('raccoon.cloakLab.channelPreview') },
+  ]
+
+  const missingFonts = fonts
+    ? fonts.hostOs === 'macos'
+      ? fonts.windowsMissing
+      : fonts.hostOs === 'windows'
+        ? fonts.macosMissing
+        : [...fonts.windowsMissing, ...fonts.macosMissing]
+    : []
 
   return (
     <>
@@ -359,6 +434,46 @@ export function CloakBrowserLab({
                 </form>
               }
             />
+            {!licenseStatus?.configured && (
+              <SettingRow
+                id="native-cloakbrowser-free-claim"
+                title={t('raccoon.cloakLab.claimRowTitle')}
+                help={t('raccoon.cloakLab.claimHelp')}
+                control={() => (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="xsmall"
+                      variant="neutral"
+                      mode="stroke"
+                      isLoading={action === 'claim'}
+                      disabled={busy || saving}
+                      onClick={() => void startFreeClaim()}
+                    >
+                      {t('raccoon.cloakLab.claimOpenButton')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xsmall"
+                      variant="neutral"
+                      mode="stroke"
+                      isLoading={action === 'claim'}
+                      disabled={busy || saving}
+                      onClick={() => void checkFreeClaim()}
+                    >
+                      {t('raccoon.cloakLab.claimCheckButton')}
+                    </Button>
+                  </div>
+                )}
+                below={
+                  claimMessage ? (
+                    <p role="status" className="m-0 text-help text-text-sub-600">
+                      {claimMessage}
+                    </p>
+                  ) : undefined
+                }
+              />
+            )}
             {licenseError && (
               <p role="alert" className="m-0 px-padding text-help text-error-text">
                 {licenseError}
@@ -385,6 +500,35 @@ export function CloakBrowserLab({
             title={t('raccoon.lab.localEngineTitle')}
             help={t('raccoon.cloakLab.localEngineHelp')}
           >
+            <SettingRow
+              id="native-cloakbrowser-channel"
+              title={t('raccoon.cloakLab.channelTitle')}
+              help={t('raccoon.cloakLab.channelHelp')}
+              control={() => (
+                <div className="flex items-center gap-2">
+                  <div className="w-[160px]">
+                    <SelectField
+                      aria-label={t('raccoon.cloakLab.channelTitle')}
+                      value={channel}
+                      options={channelOptions}
+                      disabled={busy || saving}
+                      onChange={(next) => setChannel(next)}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="xsmall"
+                    variant="neutral"
+                    mode="stroke"
+                    isLoading={action === 'channel'}
+                    disabled={!activation || busy || saving}
+                    onClick={() => void downloadChannelRelease()}
+                  >
+                    {t('raccoon.cloakLab.channelFetch')}
+                  </Button>
+                </div>
+              )}
+            />
             <SettingRow
               id="native-cloakbrowser-update"
               title={t('raccoon.lab.autoUpdateTitle')}
@@ -477,6 +621,27 @@ export function CloakBrowserLab({
                 id="native-cloak-kernels-empty"
                 title={t('raccoon.lab.noEngineInstalledTitle')}
                 help={t('raccoon.cloakLab.noEngineHelp')}
+              />
+            )}
+            {fonts && (
+              <SettingRow
+                id="native-cloak-font-diagnostics"
+                title={t('raccoon.cloakLab.fontsGroupTitle')}
+                help={t('raccoon.cloakLab.fontsSummary', {
+                  winInstalled: fonts.windowsInstalled,
+                  winTotal: fonts.windowsTotal,
+                  macInstalled: fonts.macosInstalled,
+                  macTotal: fonts.macosTotal,
+                })}
+                below={
+                  missingFonts.length > 0 ? (
+                    <p className="m-0 text-help text-warning-text">
+                      {t('raccoon.cloakLab.fontsMissingList', {
+                        fonts: missingFonts.slice(0, 8).join(', '),
+                      })}
+                    </p>
+                  ) : undefined
+                }
               />
             )}
           </SettingsGroup>

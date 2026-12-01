@@ -42,6 +42,10 @@ import {
 import { cloakFormProblem } from '../../../raccoon/cloak-form-adapter'
 import { bitFormProblem } from '../../../raccoon/bit-form-adapter'
 import { otherFormProblem } from '../../../raccoon/other-provider-form-adapter'
+import {
+  camoufoxFormProblem,
+  useCamoufoxForm,
+} from '../../../raccoon/camoufox-form-adapter'
 import { CloakBasicsTab } from './CloakBasicsTab'
 import { CloakFingerprintTab } from './CloakFingerprintTab'
 import { CloakProxyTab } from './CloakProxyTab'
@@ -52,10 +56,12 @@ import {
   AliasBasicsTab,
   AliasFingerprintTab,
 } from './OtherProviderTabs'
+import { CamoufoxBasicsTab, CamoufoxFingerprintTab } from './CamoufoxTabs'
 import {
   adspowerTabProblems,
   aliasTabProblems,
   bitTabProblems,
+  camoufoxTabProblems,
   cloakTabProblems,
 } from '../model/profile-form-rules'
 
@@ -95,12 +101,14 @@ export function ProfileFormDialog() {
   const t = useT()
   const s = useProfileForm()
   useNativeForm()
+  useCamoufoxForm()
   const { open, mode, tab, draft, status, error, session } = s
   const isCloak = s.provider === 'cloakbrowser'
   const isBit = s.provider === 'bitbrowser'
   const isAdspower = s.provider === 'adspower'
   const isAlias = s.provider === 'aliasmode'
-  const isProvider = isCloak || isBit || isAdspower || isAlias
+  const isCamoufox = s.provider === 'camoufox'
+  const isProvider = isCloak || isBit || isAdspower || isAlias || isCamoufox
   const nameRef = useRef<HTMLInputElement>(null)
   const dirty = formDirty(s)
   const changed = changedTabs(s)
@@ -183,11 +191,16 @@ export function ProfileFormDialog() {
       !!problems.alias &&
       (value === 'basics' || value === 'proxy' || value === 'fingerprint') &&
       aliasTabProblems(problems.alias, value)
+    const camoufoxError =
+      !!problems.camoufox &&
+      (value === 'basics' || value === 'proxy' || value === 'fingerprint') &&
+      camoufoxTabProblems(problems.camoufox, value)
     const error =
       cloakError ||
       bitError ||
       adspowerError ||
       aliasError ||
+      camoufoxError ||
       (value === 'basics' &&
         (!!problems.name || !!problems.notes || (!!passwordProblem && s.tried)))
     return {
@@ -234,6 +247,8 @@ export function ProfileFormDialog() {
       <span>{bitFormProblem()}</span>
     ) : (isAdspower || isAlias) && otherFormProblem() ? (
       <span>{otherFormProblem()}</span>
+    ) : isCamoufox && camoufoxFormProblem() ? (
+      <span>{camoufoxFormProblem()}</span>
     ) : isNativeRaccoon() && !isProvider && nativeFormProblem() ? (
       <NativeFormStatus />
     ) : mode === 'edit' && !dirty ? (
@@ -343,11 +358,13 @@ export function ProfileFormDialog() {
                   <AdspowerBasicsTab draft={draft} nameRef={nameRef} />
                 ) : isAlias ? (
                   <AliasBasicsTab draft={draft} nameRef={nameRef} />
+                ) : isCamoufox ? (
+                  <CamoufoxBasicsTab draft={draft} nameRef={nameRef} />
                 ) : (
                   <BasicsTab draft={draft} nameRef={nameRef} />
                 )
               ) : tab === 'proxy' ? (
-                isProvider ? (
+                isCloak ? (
                   <CloakProxyTab draft={draft} />
                 ) : (
                   <ProxyTab draft={draft} />
@@ -359,6 +376,8 @@ export function ProfileFormDialog() {
                   <BitFingerprintTab draft={draft} />
                 ) : isAlias ? (
                   <AliasFingerprintTab draft={draft} />
+                ) : isCamoufox ? (
+                  <CamoufoxFingerprintTab draft={draft} />
                 ) : (
                   <FingerprintTab key={session} draft={draft} />
                 )

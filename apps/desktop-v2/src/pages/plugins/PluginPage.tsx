@@ -10,9 +10,24 @@ import {
   PluginPageLifetime,
   PluginPageLifetimeContext,
 } from '../../raccoon/plugins/page-lifetime'
+import { useWorkspace } from '../../raccoon/store'
+import {
+  DEFAULT_GENERIC_ACCOUNT_POOL_ID,
+  supportsGenericAccountPool,
+} from '../../raccoon/plugins/account-pool/api'
+import {
+  VIRTUAL_CARDS_PLUGIN_ID,
+  supportsVirtualCardsPlugin,
+} from '../../raccoon/plugins/virtual-cards/api'
 
 const ProxyPoolPage = lazy(() =>
   import('./proxy-pool').then((module) => ({ default: module.ProxyPoolPage })),
+)
+const GenericAccountPoolPage = lazy(() =>
+  import('./account-pool').then((module) => ({ default: module.AccountPoolPage })),
+)
+const VirtualCardsPage = lazy(() =>
+  import('./virtual-cards').then((module) => ({ default: module.VirtualCardsPage })),
 )
 const Sim8Page = lazy(() =>
   import('./sim8').then((module) => ({ default: module.Sim8Page })),
@@ -105,7 +120,13 @@ export function PluginPage({
   onManage: () => void
 }) {
   const t = useT()
+  const activeConnectionId = useWorkspace().connectionId
+  const effectiveConnectionId = connectionId ?? activeConnectionId
   const plugin = usePluginCatalog((state) => state.plugins.find((item) => item.id === id))
+  const isGenericAccountPool =
+    id === DEFAULT_GENERIC_ACCOUNT_POOL_ID || supportsGenericAccountPool(plugin)
+  const isVirtualCards =
+    id === VIRTUAL_CARDS_PLUGIN_ID || supportsVirtualCardsPlugin(plugin)
   const relationGate = usePluginCatalog((state) =>
     state.plugins
       .filter(
@@ -123,6 +144,28 @@ export function PluginPage({
       <PluginPageLayout list={<LoadingRows card />} />
     </>
   )
+  if (isGenericAccountPool)
+    return (
+      <Suspense fallback={pending}>
+        <GenericAccountPoolPage
+          key={`${id}:${effectiveConnectionId ?? 'none'}:${plugin?.version ?? ''}:${plugin?.installation ?? ''}:${plugin?.runtimeGeneration ?? ''}`}
+          pluginId={id}
+          connectionId={effectiveConnectionId}
+          onManage={onManage}
+        />
+      </Suspense>
+    )
+  if (isVirtualCards)
+    return (
+      <Suspense fallback={pending}>
+        <VirtualCardsPage
+          key={`${id}:${effectiveConnectionId ?? 'none'}:${plugin?.version ?? ''}:${plugin?.installation ?? ''}:${plugin?.runtimeGeneration ?? ''}`}
+          pluginId={id}
+          connectionId={effectiveConnectionId}
+          onManage={onManage}
+        />
+      </Suspense>
+    )
   if (id === 'studio.proxy-pool')
     return (
       <Suspense fallback={pending}>

@@ -873,34 +873,56 @@ pub async fn shardbrowser_kernel_status(
 
 #[tauri::command]
 pub async fn shardbrowser_kernel_check_latest(
+    windows: State<'_, Arc<WindowService>>,
     service: State<'_, Arc<ShardKernelService>>,
 ) -> Result<ShardRelease, String> {
+    let windows = Arc::clone(&windows);
     let service = Arc::clone(&service);
-    tauri::async_runtime::spawn_blocking(move || service.check_latest())
-        .await
-        .map_err(|_| "内核版本检查中断".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        windows
+            .require_laboratory_license()
+            .map_err(|error| error.message)?;
+        service.check_latest()
+    })
+    .await
+    .map_err(|_| "内核版本检查中断".to_string())?
 }
 
 #[tauri::command]
 pub async fn shardbrowser_kernel_download(
+    windows: State<'_, Arc<WindowService>>,
     service: State<'_, Arc<ShardKernelService>>,
     priority: Option<String>,
 ) -> Result<(), String> {
+    let windows = Arc::clone(&windows);
+    let runner = Arc::clone(&windows.shard.kernels);
     let service = Arc::clone(&service);
-    service.request_download(priority.as_deref())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        windows
+            .require_laboratory_license()
+            .map_err(|error| error.message)?;
+        service.request_download(priority.as_deref())
+    })
+    .await
+    .map_err(|_| "内核任务中断".to_string())??;
     std::mem::drop(tauri::async_runtime::spawn_blocking(move || {
-        service.run_downloads()
+        runner.run_downloads()
     }));
     Ok(())
 }
 
 #[tauri::command]
 pub async fn shardbrowser_kernel_ensure(
+    windows: State<'_, Arc<WindowService>>,
     service: State<'_, Arc<ShardKernelService>>,
     version: Option<String>,
 ) -> Result<String, String> {
+    let windows = Arc::clone(&windows);
     let service = Arc::clone(&service);
     tauri::async_runtime::spawn_blocking(move || {
+        windows
+            .require_laboratory_license()
+            .map_err(|error| error.message)?;
         service.ensure_installed_foreground(version.as_deref())
     })
     .await
@@ -916,13 +938,20 @@ pub async fn shardbrowser_kernel_cancel(
 
 #[tauri::command]
 pub async fn shardbrowser_kernel_repair(
+    windows: State<'_, Arc<WindowService>>,
     service: State<'_, Arc<ShardKernelService>>,
     version: String,
 ) -> Result<(), String> {
+    let windows = Arc::clone(&windows);
     let service = Arc::clone(&service);
-    tauri::async_runtime::spawn_blocking(move || service.sync_runtime_assets(&version))
-        .await
-        .map_err(|_| "运行时资源检查中断".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        windows
+            .require_laboratory_license()
+            .map_err(|error| error.message)?;
+        service.sync_runtime_assets(&version)
+    })
+    .await
+    .map_err(|_| "运行时资源检查中断".to_string())?
 }
 
 #[tauri::command]
@@ -934,14 +963,25 @@ pub async fn shardbrowser_fingerprint_status(
 
 #[tauri::command]
 pub async fn shardbrowser_fingerprint_sync(
+    windows: State<'_, Arc<WindowService>>,
     service: State<'_, Arc<ShardKernelService>>,
 ) -> Result<(), String> {
+    let windows = Arc::clone(&windows);
+    let runner = Arc::clone(&windows.shard.kernels);
     let service = Arc::clone(&service);
-    if !service.begin_fingerprint_sync()? {
+    let started = tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        windows
+            .require_laboratory_license()
+            .map_err(|error| error.message)?;
+        service.begin_fingerprint_sync()
+    })
+    .await
+    .map_err(|_| "指纹库同步检查中断".to_string())??;
+    if !started {
         return Ok(());
     }
     std::mem::drop(tauri::async_runtime::spawn_blocking(move || {
-        service.sync_fingerprints()
+        runner.sync_fingerprints()
     }));
     Ok(())
 }

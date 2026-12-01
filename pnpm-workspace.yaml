@@ -3,6 +3,7 @@ packages:
   - apps/desktop-v2/ui-kit
   - packages/*
   - plugins/*
+  - tools/*
 
 saveExact: true
 

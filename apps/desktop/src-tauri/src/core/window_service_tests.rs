@@ -2771,3 +2771,397 @@ fn acceptance_chain_isolates_workspaces_and_persists_across_service_restart() {
         0
     );
 }
+
+#[test]
+fn laboratory_gate_blocks_managed_enable_create_and_start_while_preserving_data_and_stop() {
+    let root = tempfile::tempdir().unwrap();
+    let db_path = root.path().join("raccoon.sqlite");
+    super::super::database::open_database(&db_path).unwrap();
+    let lab_gate = Arc::new(LaboratoryGate::new(db_path.clone(), None).unwrap());
+    let license = LicenseStore::new(db_path).unwrap();
+    let mut service = WindowService::with_runtime(
+        root.path().join("profiles"),
+        None,
+        license,
+        RuntimePaths::development(),
+    )
+    .unwrap()
+    .with_laboratory_gate(Arc::clone(&lab_gate));
+    let fake_camoufox = Arc::new(FakeProvider {
+        provider_id: Some(BrowserProviderId::Camoufox),
+        ..Default::default()
+    });
+    service.registry.register(fake_camoufox.clone());
+
+    assert_eq!(
+        service.set_managed_camoufox(true).err().unwrap().code,
+        "auth_required"
+    );
+    assert_eq!(
+        service.set_managed_shardbrowser(true).err().unwrap().code,
+        "auth_required"
+    );
+    assert_eq!(
+        service.set_managed_aliasmode(true).err().unwrap().code,
+        "auth_required"
+    );
+    assert_eq!(
+        service.set_managed_cloakbrowser(true).err().unwrap().code,
+        "auth_required"
+    );
+
+    lab_gate.seed_test_pass().unwrap();
+    let enabled = service.set_managed_camoufox(true).unwrap();
+    assert!(enabled.connection.enabled);
+    assert!(
+        service
+            .probe_connection(CAMOUFOX_CONNECTION_ID)
+            .unwrap()
+            .connected
+    );
+
+    let created = service
+        .create(CreateWindowInput {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            connection_id: CAMOUFOX_CONNECTION_ID.into(),
+            temporary: false,
+            name: "Camoufox Lab Profile".into(),
+            color: None,
+            pinned: None,
+            tag_ids: None,
+            proxy_mode: ProxyMode::Direct,
+            proxy: None,
+            proxy_id: None,
+            proxy_plugin: None,
+            proxy_endpoint: None,
+            settings: WindowSettings::default(),
+            group_id: None,
+            kernel_version: Some("135.0.1-beta.24".into()),
+        })
+        .unwrap();
+    service.start_window(&created.id).unwrap();
+    assert_eq!(
+        service.list(Some(CAMOUFOX_CONNECTION_ID)).unwrap()[0].state,
+        WindowState::Running
+    );
+
+    // Simulate lease revocation/clearance on an already-enabled workspace:
+    // existing profiles stay visible and stoppable, while new writes/launches are blocked.
+    lab_gate.clear_test_pass().unwrap();
+
+    let degraded_probe = service.probe_connection(CAMOUFOX_CONNECTION_ID).unwrap();
+    assert!(!degraded_probe.connected);
+    assert!(!degraded_probe.capabilities.create);
+    assert!(!degraded_probe.capabilities.update);
+    assert_eq!(service.list(Some(CAMOUFOX_CONNECTION_ID)).unwrap().len(), 1);
+
+    assert_eq!(
+        service
+            .create(CreateWindowInput {
+                operation_id: uuid::Uuid::new_v4().to_string(),
+                connection_id: CAMOUFOX_CONNECTION_ID.into(),
+                temporary: false,
+                name: "Blocked Second Profile".into(),
+                color: None,
+                pinned: None,
+                tag_ids: None,
+                proxy_mode: ProxyMode::Direct,
+                proxy: None,
+                proxy_id: None,
+                proxy_plugin: None,
+                proxy_endpoint: None,
+                settings: WindowSettings::default(),
+                group_id: None,
+                kernel_version: Some("135.0.1-beta.24".into()),
+            })
+            .err()
+            .unwrap()
+            .code,
+        "auth_required"
+    );
+
+    // Stopping an already-running browser and disabling the connection remain allowed.
+    service.stop(&created.id).unwrap();
+    assert_eq!(
+        service.start_window(&created.id).err().unwrap().code,
+        "auth_required"
+    );
+    let disabled = service.set_managed_camoufox(false).unwrap();
+    assert!(!disabled.connection.enabled);
+}
+
+#[derive(Default)]
+struct FakeRemoteGroupProvider {
+    groups: Mutex<Vec<ProviderGroup>>,
+    profiles: Mutex<Vec<RemoteProfile>>,
+    assigned: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl BrowserProvider for FakeRemoteGroupProvider {
+    fn id(&self) -> BrowserProviderId {
+        BrowserProviderId::BitBrowser
+    }
+    fn probe(&self, _: &BrowserConnection) -> BrowserResult<ProviderProbe> {
+        Ok(ProviderProbe {
+            connected: true,
+            message: "ok".into(),
+            scope_id: None,
+            capabilities: self.capabilities(),
+        })
+    }
+    fn supports_remote_groups(&self) -> bool {
+        true
+    }
+    fn list_groups(&self, _: &BrowserConnection) -> BrowserResult<Vec<ProviderGroup>> {
+        Ok(self.groups.lock().unwrap().clone())
+    }
+    fn create_group(&self, _: &BrowserConnection, name: &str) -> BrowserResult<ProviderGroup> {
+        let mut groups = self.groups.lock().unwrap();
+        let group = ProviderGroup {
+            id: format!("rg-{}", groups.len() + 1),
+            name: name.into(),
+        };
+        groups.push(group.clone());
+        Ok(group)
+    }
+    fn update_group(&self, _: &BrowserConnection, group_id: &str, name: &str) -> BrowserResult<()> {
+        let mut groups = self.groups.lock().unwrap();
+        if let Some(found) = groups.iter_mut().find(|g| g.id == group_id) {
+            found.name = name.into();
+        }
+        Ok(())
+    }
+    fn delete_group(&self, _: &BrowserConnection, group_id: &str) -> BrowserResult<()> {
+        self.groups.lock().unwrap().retain(|g| g.id != group_id);
+        Ok(())
+    }
+    fn assign_profiles_group(
+        &self,
+        _: &BrowserConnection,
+        profile_ids: &[String],
+        group_id: &str,
+    ) -> BrowserResult<()> {
+        self.assigned
+            .lock()
+            .unwrap()
+            .push((group_id.into(), profile_ids.to_vec()));
+        let mut profiles = self.profiles.lock().unwrap();
+        for profile in profiles.iter_mut() {
+            if profile_ids.contains(&profile.id) {
+                profile.provider_config["raw"]["groupId"] = json!(group_id);
+            }
+        }
+        Ok(())
+    }
+    fn list_profiles(&self, _: &BrowserConnection) -> BrowserResult<Vec<RemoteProfile>> {
+        Ok(self.profiles.lock().unwrap().clone())
+    }
+    fn create_profile(
+        &self,
+        _: &BrowserConnection,
+        record: &WindowRecord,
+        _: &str,
+    ) -> BrowserResult<CreatedProfile> {
+        let gid = record
+            .provider_config
+            .get("targetGroupId")
+            .and_then(Value::as_str)
+            .unwrap_or("rg-1")
+            .to_owned();
+        let pid = format!("bit-created-{}", self.profiles.lock().unwrap().len() + 1);
+        let remote = RemoteProfile {
+            id: pid.clone(),
+            name: record.name.clone(),
+            kernel_version: record.kernel_version.clone(),
+            created_at: Some(1),
+            provider_config: json!({
+                "identity": {"profileId": pid, "ownerId": "u1"},
+                "raw": {"groupId": gid}
+            }),
+        };
+        self.profiles.lock().unwrap().push(remote.clone());
+        Ok(CreatedProfile {
+            profile_id: pid,
+            kernel_version: record.kernel_version.clone(),
+            binary_path: None,
+            provider_config: remote.provider_config,
+        })
+    }
+    fn update_profile(
+        &self,
+        _: &BrowserConnection,
+        _: &WindowRecord,
+        _: &WindowRecord,
+    ) -> BrowserResult<()> {
+        Ok(())
+    }
+    fn delete_profile(&self, _: &BrowserConnection, _: &WindowRecord) -> BrowserResult<()> {
+        Ok(())
+    }
+    fn start_profile(
+        &self,
+        _: &BrowserConnection,
+        _: &WindowRecord,
+        _: &ResolvedProxy,
+    ) -> BrowserResult<()> {
+        Ok(())
+    }
+    fn stop_profile(&self, _: &BrowserConnection, _: &WindowRecord) -> BrowserResult<()> {
+        Ok(())
+    }
+    fn observe_profiles(
+        &self,
+        _: &BrowserConnection,
+        records: &[WindowRecord],
+    ) -> BrowserResult<ObservedProfiles> {
+        let profiles = self.profiles.lock().unwrap().clone();
+        let states = records
+            .iter()
+            .map(|r| (r.binding.profile_id.clone(), WindowState::Stopped))
+            .collect();
+        Ok(ObservedProfiles { states, profiles })
+    }
+    fn capabilities(&self) -> BrowserCapabilities {
+        BitBrowserProvider::new().capabilities()
+    }
+}
+
+#[test]
+fn bitbrowser_folders_sync_two_ways_and_preserve_explicit_all_profiles_move() {
+    let root = tempfile::tempdir().unwrap();
+    let db_path = root.path().join("raccoon.sqlite");
+    let license = LicenseStore::new(db_path.clone()).unwrap();
+    let mut service = WindowService::with_runtime(
+        root.path().join("profiles"),
+        None,
+        license,
+        RuntimePaths::development(),
+    )
+    .unwrap();
+    let provider = Arc::new(FakeRemoteGroupProvider {
+        groups: Mutex::new(vec![
+            ProviderGroup {
+                id: "rg-a".into(),
+                name: "US Stores".into(),
+            },
+            ProviderGroup {
+                id: "rg-b".into(),
+                name: "EU Stores".into(),
+            },
+        ]),
+        profiles: Mutex::new(vec![RemoteProfile {
+            id: "bit-p1".into(),
+            name: "Store 1".into(),
+            kernel_version: Some("130".into()),
+            created_at: Some(10),
+            provider_config: json!({
+                "identity": {"profileId": "bit-p1", "ownerId": "u1"},
+                "raw": {"groupId": "rg-a"}
+            }),
+        }]),
+        assigned: Mutex::new(Vec::new()),
+    });
+    service.registry.register(provider.clone());
+    let group_store = crate::core::group_store::GroupStore::new(db_path).unwrap();
+
+    // 1. Sync all external profiles pulls BitBrowser groups into Folders and maps groupId.
+    let synced = service
+        .sync_all_external_profiles(BITBROWSER_CONNECTION_ID)
+        .unwrap();
+    assert_eq!(synced.len(), 1);
+    let folders = service
+        .list_folders(&group_store, BITBROWSER_CONNECTION_ID)
+        .unwrap();
+    assert_eq!(folders.len(), 2);
+    let us_folder = folders.iter().find(|f| f.name == "US Stores").unwrap();
+    let eu_folder = folders.iter().find(|f| f.name == "EU Stores").unwrap();
+    let listed = service.list(Some(BITBROWSER_CONNECTION_ID)).unwrap();
+    assert_eq!(listed[0].group_id.as_deref(), Some(us_folder.id.as_str()));
+
+    // 2. Creating, renaming, and moving folders in Raccoon syncs back to BitBrowser.
+    let created_folder = service
+        .create_folder(
+            &group_store,
+            BITBROWSER_CONNECTION_ID,
+            "UK Stores",
+            "",
+            crate::core::group_store::FolderAppearance::default(),
+        )
+        .unwrap();
+    assert!(created_folder.provider_group_id.is_some());
+    service
+        .update_folder(
+            &group_store,
+            BITBROWSER_CONNECTION_ID,
+            &created_folder.id,
+            "UK VIP",
+            "",
+            None,
+        )
+        .unwrap();
+    assert!(
+        provider
+            .groups
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|g| g.name == "UK VIP")
+    );
+
+    service
+        .move_group(MoveWindowsGroupInput {
+            connection_id: BITBROWSER_CONNECTION_ID.into(),
+            ids: vec![listed[0].id.clone()],
+            group_id: Some(eu_folder.id.clone()),
+        })
+        .unwrap();
+    assert_eq!(
+        provider.assigned.lock().unwrap().last().unwrap(),
+        &("rg-b".to_string(), vec!["bit-p1".to_string()])
+    );
+
+    // 3. Moving a profile to "All Profiles" (None) does not snap back on the next poll,
+    //    unless the profile is moved to a different group inside BitBrowser.
+    service
+        .move_group(MoveWindowsGroupInput {
+            connection_id: BITBROWSER_CONNECTION_ID.into(),
+            ids: vec![listed[0].id.clone()],
+            group_id: None,
+        })
+        .unwrap();
+    let polled = service.poll_workspace(BITBROWSER_CONNECTION_ID).unwrap();
+    assert_eq!(polled.profiles[0].group_id, None);
+
+    provider.profiles.lock().unwrap()[0].provider_config["raw"]["groupId"] = json!("rg-a");
+    let polled_after_remote_move = service.poll_workspace(BITBROWSER_CONNECTION_ID).unwrap();
+    assert_eq!(
+        polled_after_remote_move.profiles[0].group_id.as_deref(),
+        Some(us_folder.id.as_str())
+    );
+}
+
+#[test]
+fn bitbrowser_endpoint_detection_updates_configured_port_when_offline() {
+    let root = tempfile::tempdir().unwrap();
+    let license = LicenseStore::new(root.path().join("raccoon.sqlite")).unwrap();
+    let service = WindowService::with_runtime(
+        root.path().join("profiles"),
+        None,
+        license,
+        RuntimePaths::development(),
+    )
+    .unwrap();
+    let detected = service
+        .detect_bitbrowser_endpoint_candidates(&[], Some(54346))
+        .unwrap();
+    assert!(detected.changed);
+    assert_eq!(detected.endpoint, "http://127.0.0.1:54346");
+    assert_eq!(
+        service
+            .connections
+            .get(BITBROWSER_CONNECTION_ID)
+            .unwrap()
+            .endpoint,
+        "http://127.0.0.1:54346"
+    );
+}
