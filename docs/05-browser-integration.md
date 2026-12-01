@@ -44,8 +44,12 @@ Folder 使用 UUID 及连接范围，新数据库 schema 为 4。
 ## ShardBrowser 直接内核接入（0.2 开发中）
 
 实验室中的 ShardBrowser 由 Raccoon 管理，不安装或调用 ShardBrowser Launcher。
-Rust `ShardBrowserProvider` 通过本地适配的 MIT `shardx` SDK 创建持久身份、
-启动 Chromium 并提供 loopback CDP；每个窗口的独立 profile 位于 Raccoon
+Rust `ShardBrowserProvider` 通过本地适配的 MIT `shardx` SDK 创建持久身份并
+启动 Chromium：工作台普通人工点击启动走纯人工路径（`cdp = false`，不传
+`--remote-debugging-*` 与 `--shardx-automation`，通过进程命令行身份 +
+`SingletonLock` 锁文件探活，运行收据 `port = 0`）；仅在自动化任务、无头启动、
+同步组或自动化 HTTP 接口显式需要时按需开启 loopback CDP 与 `--shardx-automation`。
+每个窗口的独立 profile 位于 Raccoon
 受管目录，SDK 下载的版本位于独立内核目录。新建窗口从已安装版本选择，
 绑定之后固定版本和 profile；普通启动不查询或安装新内核。
 SDK 源码位于 `packages/shardx-sdk/`，保留上游 MIT 许可，添加了本机固定
@@ -54,8 +58,10 @@ SDK 源码位于 `packages/shardx-sdk/`，保留上游 MIT 许可，添加了本
 
 创建、启停、删除和 Agent CDP 走统一 `BrowserProvider`。创建收据在窗口目录，
 并绑定原始 profile 文件摘要；
-运行收据保存 PID、可执行路径与 CDP 调试端点；跨应用启动后须核对进程
-命令行及调试端点，无法确认时报告 `unknown` 并阻止重复启动。
+运行收据保存 PID、可执行路径及按需启用的 CDP 调试端点（纯人工模式 `port = 0`）；
+跨应用启动后须核对进程命令行与 `SingletonLock`（人工模式）或调试端点（自动化模式），
+无法确认时报告 `unknown` 并阻止重复启动；纯人工模式运行期间若请求自动化会话或
+CDP 地址将明确返回 `unavailable`。
 代理出口查询失败时阻断启动，不允许通过直连查询填充身份数据。
 不支持接管 Launcher 里已有的环境、加密导出和跨设备同步。
 当前源码尚未运行 Rust 编译、安装、代理实测或 Windows/macOS 真机启动；
@@ -66,6 +72,9 @@ ShardBrowser 与 CloakBrowser 的实验室页面共用静默版本判定：本�
 不要求用户检查或指定版本。旧桌面入口和 v2 都在应用壳中启动更新器，页面只消费
 状态；检查失败、未激活和下载失败分别保留真实状态。完整规则见
 [浏览器内核](27-browser-kernels.md)。
+
+ShardBrowser 扩展库内置 `raccoon-companion`（`extensions/raccoon-companion`）MV3 扩展：
+启动或读取扩展库时自动写入受管目录并标记 `source: builtin`（扩展库页面带「内置」标识且禁止移除，新建与存量 Profile 均不默认勾选，须按 Profile 显式开启）。勾选该扩展的 ShardBrowser Profile 启动时，Rust `companion_bridge` 生成单次会话 256 位鉴权令牌并写入 `<profile>/NativeMessagingHosts/com.raccoon.companion.json`，通过 `chrome.runtime.connectNative` 管道读写当前窗口资料、代理配置（全局代理库 / `studio.proxy-pool` / 手动代理 / 直连及换 IP）与所有声明 `ui.profileTable` 的插件面板（账号池、虚拟卡、Vinted 账号池等）。扩展不含 `content_scripts`、`host_permissions`、`web_accessible_resources`、固定公钥或 `chrome_url_overrides`，CSP 固定 `connect-src 'none'`，人工启动仍保持 `enable_cdp = false` 与 `--proxy-bypass-list=<-loopback>`；输入 `chrome://raccoon` 由扩展捕获跳转至全屏页，工具栏按钮打开 `chrome.sidePanel` 侧边栏。Rust 编译与双平台实机浏览器联调仍待独立验收。
 
 > 0.2 重写分支现状：新工作区会自动建立常开的 `builtin-bitbrowser` 接入；
 > 比特浏览器是默认 Provider，实验室只管理其他实验接入。实验室中的
@@ -94,7 +103,11 @@ ShardBrowser 与 CloakBrowser 的实验室页面共用静默版本判定：本�
 > 新建弹窗不显示指纹库空状态；编辑直接读取该 Profile 的固定内核版本；
 > 侧边栏隐藏仅属于 ShardBrowser 的指纹、书签和扩展入口，Profile Peek 也不显示指纹区。
 > Profile 绑定内核与种子后不变，
-> 克隆会生成新的 Raccoon UUID 和种子。CloakBrowser 启动前写入本地会话收据，
+> 克隆会生成新的 Raccoon UUID 和种子。CloakBrowser 普通人工点击启动通过
+> `openManualProfile` 直接拉起固定内核二进制（不挂载 Playwright，不传
+> `--remote-debugging-*` 与 `--enable-automation`，以 `PID + SingletonLock` 探活），
+> 仅在自动化任务、无头启动或自动化接口请求时按需建立 Playwright 调试上下文；
+> 启动前写入本地会话收据，
 > 重启后可核对浏览器与运行组件的归属，并从 Profile 行结束残留会话。双平台实机验收仍待执行。
 
 ## 比特浏览器默认接入（0.2 开发中）
@@ -151,10 +164,11 @@ CloakBrowser、AliasMode、ShardBrowser、Camoufox 等实验接入。当前接�
 macOS arm64 和 Windows x64。窗口由独立的 `AliasModeProvider` 创建，
 绑定本机已安装的固定版本、随机指纹种子和专属 `profiles/aliasmode/<uuid>`，
 启动时核对可执行文件摘要；代理缺失或在线出口查询失败时阻断启动。
-正常运行期间可经 loopback CDP 执行受控自动化。
+普通人工点击启动时不传 `--remote-debugging-*`，以 `PID + SingletonLock` 探活
+（运行收据 `port = 0`）；仅在自动化任务或按需启用调试时开放 loopback CDP。
 
-受管进程启动时写入 PID、profile 和调试端口收据。应用重启后核对命令行
-的用户目录、端口与 Chromium 调试端点 ID 再标记为运行；已核对的进程可从窗口页停止。
+受管进程启动时写入 PID、profile 和调试端口收据（纯人工模式为 `0`）。应用重启后核对命令行
+的用户目录，并按模式核对 `SingletonLock` 或端口与 Chromium 调试端点 ID 再标记为运行；已核对的进程可从窗口页停止。
 无法确认身份时标记 `unknown` 并阻止重复启动，进程退出后才核查
 Chromium 锁文件。所有 SOCKS5 代理及 HTTP 认证代理通过仅监听 loopback 的 HTTP
 中继转发，不将凭据传给 Chromium 启动参数；浏览器始终向中继发送 HTTP

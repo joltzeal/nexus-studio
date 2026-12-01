@@ -7,6 +7,7 @@ const [baseUrl, sku, requestedCount, destination, proxy] = process.argv.slice(2)
 const origin = URL.parse(baseUrl ?? '')
 const count = Number(requestedCount)
 const pluginSlugs = [
+  'account-pool',
   'address-generator',
   'ai-image',
   'email',

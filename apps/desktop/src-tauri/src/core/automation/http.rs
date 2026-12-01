@@ -1808,33 +1808,44 @@ async fn start_profile(
 ) -> ApiResult {
     let request =
         optional_body::<StartProfileRequest>(&body, "Invalid start options")?.unwrap_or_default();
-    if request.cdp == Some(false) {
-        return Err(BrowserError::unsupported(
-            "Raccoon currently launches managed Profiles with loopback CDP enabled",
+    let headless = request.headless.unwrap_or(false);
+    if headless && request.cdp == Some(false) {
+        return Err(BrowserError::new(
+            "invalid_config",
+            "无头模式必须启用自动化调试通道，不能同时传 cdp=false",
         )
         .into());
     }
+    let enable_automation = request.cdp.unwrap_or(true) || headless;
     let connection_id = scope.connection_id;
     let profile_id = id.clone();
     let password = request.password;
-    let headless = request.headless.unwrap_or(false);
     let confirm_direct = request.confirm_direct;
     let (profile, cdp) = blocking(move || {
         let profile = windows.get_summary(&connection_id, &profile_id)?;
-        windows.start_window_with_password_options(
+        windows.start_window_with_automation_options(
             &profile_id,
             password.as_deref(),
             headless,
+            enable_automation,
             confirm_direct,
         )?;
-        let cdp = if matches!(
-            profile.provider_id,
-            BrowserProviderId::ShardBrowser | BrowserProviderId::CloakBrowser
-        ) {
-            windows
-                .cdp_info(&connection_id, &profile_id)
-                .ok()
-                .and_then(|info| serde_json::to_value(info).ok())
+        let cdp = if enable_automation
+            && matches!(
+                profile.provider_id,
+                BrowserProviderId::ShardBrowser | BrowserProviderId::CloakBrowser
+            ) {
+            if request.cdp == Some(true) {
+                Some(
+                    serde_json::to_value(windows.cdp_info(&connection_id, &profile_id)?)
+                        .map_err(|_| BrowserError::new("unavailable", "CDP 信息序列化失败"))?,
+                )
+            } else {
+                windows
+                    .cdp_info(&connection_id, &profile_id)
+                    .ok()
+                    .and_then(|info| serde_json::to_value(info).ok())
+            }
         } else {
             None
         };

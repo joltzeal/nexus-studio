@@ -15,6 +15,7 @@ const subscription: ProviderSubscription = {
   name: 'Decodo 数据中心',
   productType: 'datacenter',
   source: 'manual',
+  scheme: 'http',
   expiresAt: '2026-12-22T05:10:00.000Z',
   createdAt: '2026-11-21T00:00:00.000Z',
   updatedAt: '2026-11-21T00:00:00.000Z',
@@ -72,6 +73,59 @@ async function input(selector: string, value: string) {
   })
 }
 
+async function pickOption(selectTriggerLabel: string, optionLabel: string) {
+  const label = [...document.querySelectorAll('[id$="-label"]')].find(
+    (el) => el.textContent?.trim() === selectTriggerLabel,
+  )
+  const trigger = label?.id
+    ? document.querySelector<HTMLElement>(`[aria-labelledby="${label.id}"]`)
+    : document.querySelector<HTMLElement>(`[aria-label="${selectTriggerLabel}"]`)
+  expect(trigger).toBeTruthy()
+  await act(async () => trigger!.click())
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (item) => item.textContent?.trim() === optionLabel,
+  )
+  expect(option).toBeTruthy()
+  await act(async () => option!.click())
+}
+
+async function pickExpiryDateTime(year: number, month: number, day: number, hour: string, minute: string) {
+  const trigger = document.querySelector<HTMLButtonElement>('[data-expiry-trigger]')!
+  expect(trigger).toBeTruthy()
+  await act(async () => trigger.click())
+
+  for (let guard = 0; guard < 24; guard += 1) {
+    const heading = [...document.querySelectorAll('span')].find((el) =>
+      /\d{4} 年 \d{2} 月/.test(el.textContent ?? ''),
+    )
+    const match = /(\d{4}) 年 (\d{2}) 月/.exec(heading?.textContent ?? '')
+    if (!match) break
+    const curYear = Number(match[1])
+    const curMonth = Number(match[2])
+    const diff = (year - curYear) * 12 + (month - curMonth)
+    if (diff === 0) break
+    const navBtn = document.querySelector<HTMLButtonElement>(
+      `button[aria-label="${diff > 0 ? '下个月' : '上个月'}"]`,
+    )!
+    await act(async () => navBtn.click())
+  }
+
+  const dateKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+  const dayButton = document.querySelector<HTMLButtonElement>(
+    `button[data-calendar-date="${dateKey}"]`,
+  )!
+  expect(dayButton).toBeTruthy()
+  await act(async () => dayButton.click())
+
+  await pickOption('到期小时', `${hour} 时`)
+  await pickOption('到期分钟', `${minute} 分`)
+
+  const done = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+    (item) => item.textContent === '完成',
+  )!
+  await act(async () => done.click())
+}
+
 async function upload(name: string, bytes: Uint8Array<ArrayBuffer>) {
   const field = document.querySelector<HTMLInputElement>('input[type="file"]')!
   const file = new File([bytes], name)
@@ -90,7 +144,7 @@ async function save() {
 it('creates a manual subscription with the selected TXT and an exact local expiry', async () => {
   await open(null)
   await input('input[type="text"]', 'Decodo 数据中心')
-  await input('input[type="datetime-local"]', '2026-12-22T13:10')
+  await pickExpiryDateTime(2026, 12, 22, '13', '10')
   const text = 'dc.example.test:8010:fixture:fixture-password\r\n'
   await upload('decodo.txt', new TextEncoder().encode(text))
   expect(document.body.textContent).not.toContain('fixture-password')
@@ -105,7 +159,7 @@ it('creates a manual subscription with the selected TXT and an exact local expir
           accountId,
           name: 'Decodo 数据中心',
           productType: 'datacenter',
-          expiresAt: new Date('2026-12-22T13:10').toISOString(),
+          expiresAt: new Date(2026, 11, 22, 13, 10, 0, 0).toISOString(),
           enabled: true,
           scheme: 'http',
           text,
@@ -127,7 +181,7 @@ it('rejects invalid UTF-8 without calling the plugin', async () => {
 it('rejects a TXT batch above 1000 records before the plugin call', async () => {
   await open(null)
   await input('input[type="text"]', 'Decodo 数据中心')
-  await input('input[type="datetime-local"]', '2026-12-22T13:10')
+  await pickExpiryDateTime(2026, 12, 22, '13', '10')
   const text = Array.from(
     { length: 1001 },
     (_, index) => `dc.example.test:${8000 + index}`,
@@ -138,15 +192,17 @@ it('rejects a TXT batch above 1000 records before the plugin call', async () => 
   expect(native.invoke).not.toHaveBeenCalled()
 })
 
-it('renews the same subscription without replacing the existing endpoints', async () => {
+it('renews the same subscription and allows changing protocol without replacing TXT', async () => {
   await open(subscription)
-  await input('input[type="datetime-local"]', '2026-12-23T09:00')
+  await pickOption('代理协议', 'SOCKS5')
+  await pickExpiryDateTime(2026, 12, 23, '09', '00')
   await save()
   const payload = native.invoke.mock.calls[0]![1].input.payload
   expect(payload).toMatchObject({
     id: subscription.id,
     accountId,
-    expiresAt: new Date('2026-12-23T09:00').toISOString(),
+    scheme: 'socks5',
+    expiresAt: new Date(2026, 11, 23, 9, 0, 0, 0).toISOString(),
   })
   expect(payload).not.toHaveProperty('text')
 })

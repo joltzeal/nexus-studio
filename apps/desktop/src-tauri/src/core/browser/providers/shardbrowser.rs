@@ -791,6 +791,12 @@ impl ShardBrowserProvider {
             &fs::read(folder.join("running.json")).map_err(|_| uncertain())?,
         )
         .map_err(|_| uncertain())?;
+        if receipt.port == 0 {
+            return Err(BrowserError::new(
+                "unavailable",
+                "当前 Profile 以纯人工模式运行（未开启调试端口）；如需连接 CDP 或执行自动化，请先停止窗口后按需启动",
+            ));
+        }
         let endpoint = CdpEndpoint::from_port(receipt.port)?;
         if !endpoint.matches_debugger_path(&receipt.debugger_path) {
             return Err(uncertain());
@@ -934,7 +940,10 @@ impl ShardBrowserProvider {
         let receipt: RunningReceipt =
             serde_json::from_slice(&fs::read(&running).map_err(|_| uncertain())?)
                 .map_err(|_| uncertain())?;
-        if receipt.profile_id != id || receipt.pid == 0 || receipt.port == 0 {
+        if receipt.profile_id != id
+            || receipt.pid == 0
+            || (receipt.port == 0 && !receipt.debugger_path.is_empty())
+        {
             return Ok(WindowState::Unknown);
         }
         let created = self.receipt(id)?;
@@ -969,6 +978,12 @@ impl ShardBrowserProvider {
         };
         match identity {
             Some(true) => {
+                if receipt.port == 0 {
+                    if shardx::singleton_lock_held(&folder, receipt.pid) {
+                        return Ok(WindowState::Running);
+                    }
+                    return Ok(WindowState::Unknown);
+                }
                 let endpoint = CdpEndpoint::from_port(receipt.port);
                 if endpoint
                     .is_ok_and(|endpoint| endpoint.matches_debugger_path(&receipt.debugger_path))
@@ -1099,10 +1114,14 @@ impl ShardBrowserProvider {
         proxy: &ResolvedProxy,
         sync_group: Option<&str>,
         headless: bool,
+        automation: bool,
     ) -> BrowserResult<()> {
-        self.launch_with_sync_checked(connection, record, proxy, sync_group, headless, None)
+        self.launch_with_sync_checked(
+            connection, record, proxy, sync_group, headless, automation, None,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch_with_sync_checked(
         &self,
         connection: &BrowserConnection,
@@ -1110,6 +1129,7 @@ impl ShardBrowserProvider {
         proxy: &ResolvedProxy,
         sync_group: Option<&str>,
         headless: bool,
+        automation: bool,
         cancelled: Option<&(dyn Fn() -> bool + Sync)>,
     ) -> BrowserResult<()> {
         if let Some(group) = sync_group {
@@ -1278,6 +1298,19 @@ impl ShardBrowserProvider {
         )?;
         options.extensions = extensions;
         options.extension_library = Some(extension_library);
+        if crate::core::shardbrowser_extensions::profile_has_companion_extension(record) {
+            let companion_root = crate::core::shardbrowser_extensions::companion_extension_root(
+                &self.root,
+                &connection.id,
+            )?;
+            let companion_env = crate::core::companion_bridge::prepare_shardbrowser_launch(
+                &connection.id,
+                &record.id,
+                &folder,
+                &companion_root,
+            )?;
+            options.env.extend(companion_env);
+        }
         options.change_ip = change_ip_proxy_id.is_some();
         options.change_ip_key = change_ip_key;
         options.geo_custom_url = workbench
@@ -1323,34 +1356,47 @@ impl ShardBrowserProvider {
         // the SDK. Forcing either here would make a UDP-capable proxy look like
         // a TCP-only one and needlessly disable QUIC.
         options.user_data_dir = Some(self.root.clone());
+        let enable_cdp = automation || headless || sync_group.is_some();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|_| unavailable())?;
-        let mut session = match cancelled {
-            Some(cancelled) => {
+        let mut session = match (enable_cdp, cancelled) {
+            (true, Some(cancelled)) => {
                 runtime.block_on(sdk.launch_pinned_cdp_checked(profile, options, cancelled))
             }
-            None => runtime.block_on(sdk.launch_pinned_cdp(profile, options)),
+            (true, None) => runtime.block_on(sdk.launch_pinned_cdp(profile, options)),
+            (false, Some(cancelled)) => {
+                runtime.block_on(sdk.launch_pinned_checked(profile, options, cancelled))
+            }
+            (false, None) => runtime.block_on(sdk.launch_pinned(profile, options)),
         }
         .map_err(launch_failure)?;
         let persist = (|| {
             if session.user_data_dir != folder {
                 return Err(uncertain());
             }
-            let url = url::Url::parse(session.cdp_url.as_deref().ok_or_else(unavailable)?)
-                .map_err(|_| unavailable())?;
-            let port = url.port().ok_or_else(unavailable)?;
-            let endpoint = CdpEndpoint::from_port(port)?;
-            if !endpoint.matches_debugger_path(url.path()) {
-                return Err(unavailable());
-            }
+            let (port, debugger_path) = if enable_cdp {
+                let url = url::Url::parse(session.cdp_url.as_deref().ok_or_else(unavailable)?)
+                    .map_err(|_| unavailable())?;
+                let port = url.port().ok_or_else(unavailable)?;
+                let endpoint = CdpEndpoint::from_port(port)?;
+                if !endpoint.matches_debugger_path(url.path()) {
+                    return Err(unavailable());
+                }
+                (port, url.path().to_owned())
+            } else {
+                if !shardx::singleton_lock_held(&folder, session.pid) {
+                    return Err(unavailable());
+                }
+                (0, String::new())
+            };
             let receipt = RunningReceipt {
                 pid: session.pid,
                 profile_id: record.id.clone(),
                 binary_path: record.binary_path.clone().ok_or_else(unavailable)?,
                 port,
-                debugger_path: url.path().into(),
+                debugger_path,
             };
             write_receipt(&folder.join("running.json"), &receipt)?;
             Ok(())
@@ -1635,7 +1681,7 @@ impl BrowserProvider for ShardBrowserProvider {
         record: &WindowRecord,
         proxy: &ResolvedProxy,
     ) -> BrowserResult<()> {
-        self.launch_with_sync(connection, record, proxy, None, false)
+        self.launch_with_sync(connection, record, proxy, None, false, false)
     }
     fn start_profile_checked(
         &self,
@@ -1653,6 +1699,28 @@ impl BrowserProvider for ShardBrowserProvider {
             proxy,
             sync_group,
             headless,
+            headless || sync_group.is_some(),
+            Some(cancelled),
+        )
+    }
+    fn start_profile_with_mode(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+        proxy: &ResolvedProxy,
+        sync_group: Option<&str>,
+        headless: bool,
+        automation: bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> BrowserResult<()> {
+        let sync_group = if headless { None } else { sync_group };
+        self.launch_with_sync_checked(
+            connection,
+            record,
+            proxy,
+            sync_group,
+            headless,
+            automation || headless || sync_group.is_some(),
             Some(cancelled),
         )
     }
@@ -1662,7 +1730,7 @@ impl BrowserProvider for ShardBrowserProvider {
         record: &WindowRecord,
         proxy: &ResolvedProxy,
     ) -> BrowserResult<()> {
-        self.launch_with_sync(connection, record, proxy, None, true)
+        self.launch_with_sync(connection, record, proxy, None, true, true)
     }
     fn validate_sync_group(
         &self,
@@ -1678,7 +1746,7 @@ impl BrowserProvider for ShardBrowserProvider {
         proxy: &ResolvedProxy,
         sync_group: &str,
     ) -> BrowserResult<()> {
-        self.launch_with_sync(connection, record, proxy, Some(sync_group), false)
+        self.launch_with_sync(connection, record, proxy, Some(sync_group), false, true)
     }
     fn stop_profile(
         &self,
@@ -1708,15 +1776,17 @@ impl BrowserProvider for ShardBrowserProvider {
             if process_identity(receipt.pid, &folder, &receipt.binary_path) != Some(true) {
                 return Err(uncertain());
             }
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|_| unavailable())?;
-            let websocket = format!("ws://127.0.0.1:{}{}", receipt.port, receipt.debugger_path);
-            runtime.block_on(shardx::request_browser_close(&websocket));
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while pid_alive(receipt.pid) != Some(false) && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(100));
+            if receipt.port > 0 && !receipt.debugger_path.is_empty() {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|_| unavailable())?;
+                let websocket = format!("ws://127.0.0.1:{}{}", receipt.port, receipt.debugger_path);
+                runtime.block_on(shardx::request_browser_close(&websocket));
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while pid_alive(receipt.pid) != Some(false) && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
             }
             if pid_alive(receipt.pid) != Some(false) {
                 if process_identity(receipt.pid, &folder, &receipt.binary_path) != Some(true) {
@@ -1845,6 +1915,12 @@ impl BrowserProvider for ShardBrowserProvider {
             &fs::read(folder.join("running.json")).map_err(|_| unavailable())?,
         )
         .map_err(|_| unavailable())?;
+        if receipt.port == 0 {
+            return Err(BrowserError::new(
+                "unavailable",
+                "当前 Profile 以纯人工模式运行（未开启调试端口）；如需执行自动化任务，请先停止窗口后按需启动",
+            ));
+        }
         Ok(AutomationSession::Cdp(CdpEndpoint::from_port(
             receipt.port,
         )?))
@@ -2335,7 +2411,7 @@ mod tests {
             &RunningReceipt {
                 pid,
                 profile_id: id.clone(),
-                binary_path: binary,
+                binary_path: binary.clone(),
                 port: 12345,
                 debugger_path: "/devtools/browser/fixture".into(),
             },
@@ -2344,6 +2420,37 @@ mod tests {
         assert_eq!(provider.state(&id).unwrap(), WindowState::Stopped);
         assert!(!marker_exists(&folder.join("SingletonLock")).unwrap());
         assert!(!marker_exists(&folder.join("running.json")).unwrap());
+
+        // Pure manual mode receipt (`port: 0, debugger_path: ""`) also cleans up cleanly on confirmed exit,
+        // while rejecting malformed `port: 0` with non-empty `debugger_path` as Unknown.
+        std::os::unix::fs::symlink(format!("host-{pid}"), folder.join("SingletonLock")).unwrap();
+        write_receipt(
+            &folder.join("running.json"),
+            &RunningReceipt {
+                pid,
+                profile_id: id.clone(),
+                binary_path: binary.clone(),
+                port: 0,
+                debugger_path: String::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(provider.state(&id).unwrap(), WindowState::Stopped);
+        assert!(!marker_exists(&folder.join("SingletonLock")).unwrap());
+        assert!(!marker_exists(&folder.join("running.json")).unwrap());
+
+        write_receipt(
+            &folder.join("running.json"),
+            &RunningReceipt {
+                pid,
+                profile_id: id.clone(),
+                binary_path: binary,
+                port: 0,
+                debugger_path: "/devtools/browser/invalid".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(provider.state(&id).unwrap(), WindowState::Unknown);
         fs::remove_dir_all(root).unwrap();
     }
 

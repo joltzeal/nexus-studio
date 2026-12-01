@@ -1,14 +1,18 @@
+import { closeSync, openSync } from 'node:fs'
+import * as tty from 'node:tty'
 import {
-  ALL_PLUGIN_SLUGS,
-  PLUGIN_LABELS,
   checkGateHealth,
   issueLabCodes,
   issuePluginCards,
   listLabSkus,
+  listPluginProducts,
+  resolveIssuablePlugins,
   revokeLabTarget,
   revokePluginTarget,
+  type DiscoveredPluginOption,
   type GateHealthStatus,
   type LabSku,
+  type PluginProduct,
 } from './client.ts'
 import {
   loadGateConfig,
@@ -50,17 +54,84 @@ interface SelectItem<T> {
   value: T
 }
 
+interface InteractiveTerminal {
+  input: tty.ReadStream
+  output: tty.WriteStream
+  dispose: () => void
+}
+
+function openInteractiveTerminal(): InteractiveTerminal {
+  if (process.stdin.isTTY && process.stdout.isTTY) {
+    return {
+      input: process.stdin,
+      output: process.stdout,
+      dispose: () => {},
+    }
+  }
+  if (process.platform !== 'win32') {
+    let readFd: number | null = null
+    let writeFd: number | null = null
+    try {
+      readFd = openSync('/dev/tty', 'r')
+      writeFd = openSync('/dev/tty', 'w')
+      const input = new tty.ReadStream(readFd)
+      const output = new tty.WriteStream(writeFd)
+      return {
+        input,
+        output,
+        dispose: () => {
+          input.destroy()
+          output.destroy()
+          try {
+            if (readFd !== null) closeSync(readFd)
+          } catch {
+            // Stream destroy may already close fd
+          }
+          try {
+            if (writeFd !== null) closeSync(writeFd)
+          } catch {
+            // Stream destroy may already close fd
+          }
+        },
+      }
+    } catch {
+      if (readFd !== null) {
+        try {
+          closeSync(readFd)
+        } catch {
+          // Ignore close error on fallback cleanup
+        }
+      }
+      if (writeFd !== null) {
+        try {
+          closeSync(writeFd)
+        } catch {
+          // Ignore close error on fallback cleanup
+        }
+      }
+    }
+  }
+  throw new Error(
+    '当前环境没有交互式终端 (TTY)。请在本地终端直接运行 `pnpm run gate:tui`，或使用 `pnpm run gate:tui -- --check` 执行非交互自检。',
+  )
+}
+
+const REPAINT_TOKEN = '__REPAINT__'
+
 class KeyReader {
   private queue: string[] = []
   private waiter: ((key: string) => void) | null = null
   private onDataBound: (chunk: string) => void
+  private term: InteractiveTerminal
+  private active = false
 
-  constructor() {
+  constructor(term: InteractiveTerminal) {
+    this.term = term
     this.onDataBound = (chunk: string) => {
       const tokens = tokenizeInput(chunk)
       for (const token of tokens) {
         if (token === '\u0003') {
-          restoreTerminal()
+          this.stop()
           process.exit(0)
         }
         if (this.waiter) {
@@ -74,21 +145,50 @@ class KeyReader {
     }
   }
 
-  start(): void {
-    if (process.stdin.isTTY) {
-      process.stdin.setRawMode(true)
+  write(text: string): void {
+    if (!this.active) return
+    this.term.output.write(text)
+  }
+
+  requestRepaint(): void {
+    if (!this.active) return
+    if (this.waiter) {
+      const resolve = this.waiter
+      this.waiter = null
+      resolve(REPAINT_TOKEN)
     }
-    process.stdin.setEncoding('utf8')
-    process.stdin.resume()
-    process.stdin.on('data', this.onDataBound)
+  }
+
+  start(): void {
+    if (this.active) return
+    this.active = true
+    this.term.output.write(ALT_ON)
+    if (this.term.input.isTTY) {
+      this.term.input.setRawMode(true)
+    }
+    this.term.input.setEncoding('utf8')
+    this.term.input.resume()
+    this.term.input.on('data', this.onDataBound)
   }
 
   stop(): void {
-    process.stdin.off('data', this.onDataBound)
-    if (process.stdin.isTTY) {
-      process.stdin.setRawMode(false)
+    if (!this.active) return
+    this.active = false
+    this.term.input.off('data', this.onDataBound)
+    if (this.term.input.isTTY) {
+      try {
+        this.term.input.setRawMode(false)
+      } catch {
+        // Ignore raw mode reset on closed fd
+      }
     }
-    process.stdin.pause()
+    this.term.input.pause()
+    try {
+      this.term.output.write(ALT_OFF)
+    } catch {
+      // Ignore write error on closed fd
+    }
+    this.term.dispose()
   }
 
   nextKey(): Promise<string> {
@@ -153,12 +253,6 @@ function tokenizeInput(chunk: string): string[] {
     i += charStr.length
   }
   return out
-}
-
-function restoreTerminal(): void {
-  if (process.stdout.isTTY) {
-    process.stdout.write(ALT_OFF)
-  }
 }
 
 interface DashboardState {
@@ -241,11 +335,12 @@ async function promptSelect<T>(
       )
     }
 
-    process.stdout.write(
+    keys.write(
       `${renderHeader(state, subtitle)}${body.join('\n')}\n\n  ${c.dim}${footer}${c.reset}\n`,
     )
 
     const key = await keys.nextKey()
+    if (key === REPAINT_TOKEN) continue
     state.flash = null
     if (key === 'UP' || key === 'k') {
       index = (index - 1 + items.length) % items.length
@@ -276,7 +371,7 @@ async function promptInput(
   let value = options.defaultValue ?? ''
   let error: string | null = null
 
-  process.stdout.write(CURSOR_ON)
+  keys.write(CURSOR_ON)
   try {
     while (true) {
       const shown =
@@ -292,9 +387,10 @@ async function promptInput(
         lines.push(`  ${c.red}⚠ ${error}${c.reset}`)
       }
       lines.push('', `  ${c.dim}输入内容 · Enter 确认 · Esc 取消返回${c.reset}`)
-      process.stdout.write(lines.join('\n'))
+      keys.write(lines.join('\n'))
 
       const key = await keys.nextKey()
+      if (key === REPAINT_TOKEN) continue
       if (key === 'ESC') {
         return null
       }
@@ -322,7 +418,7 @@ async function promptInput(
       }
     }
   } finally {
-    process.stdout.write(CURSOR_OFF)
+    keys.write(CURSOR_OFF)
   }
 }
 
@@ -384,9 +480,10 @@ async function showIssuedBatchScreen(
     out.push(
       `  ${c.dim}Space ${reveal ? '隐藏明文' : '显示明文'} · c 复制当前码 · a 复制整批全部码 · ↑/↓ 选择 · Esc/q 返回主菜单${c.reset}\n`,
     )
-    process.stdout.write(out.join('\n'))
+    keys.write(out.join('\n'))
 
     const key = await keys.nextKey()
+    if (key === REPAINT_TOKEN) continue
     copyNotice = null
     if (key === 'UP' || key === 'k') {
       selected = (selected - 1 + info.rows.length) % info.rows.length
@@ -418,7 +515,7 @@ async function showIssuedBatchScreen(
   }
 }
 
-async function refreshHealthAll(state: DashboardState): Promise<void> {
+async function refreshHealthAll(state: DashboardState, keys?: KeyReader): Promise<void> {
   const [lab, plugin] = await Promise.all([
     checkGateHealth(state.labConfig).catch((err: unknown) => ({
       error: err instanceof Error ? err.message : String(err),
@@ -429,9 +526,11 @@ async function refreshHealthAll(state: DashboardState): Promise<void> {
   ])
   state.labHealth = lab
   state.pluginHealth = plugin
+  keys?.requestRepaint()
 }
 
 async function flowIssueLab(keys: KeyReader, state: DashboardState): Promise<void> {
+  keys.write(renderHeader(state, '正在同步实验室门禁套餐规格…'))
   let skus: LabSku[] = [
     {
       sku: 'lab-trial-7d',
@@ -535,7 +634,7 @@ async function flowIssueLab(keys: KeyReader, state: DashboardState): Promise<voi
   ])
   if (!confirm) return
 
-  process.stdout.write(
+  keys.write(
     `${renderHeader(state, '正在连接 raccoon-lab-license 签发验证码…')}`,
   )
   const writer = await BatchWriter.create({
@@ -567,26 +666,42 @@ async function flowIssueLab(keys: KeyReader, state: DashboardState): Promise<voi
   }
 }
 
+function formatTermLabel(durationMonths: number): string {
+  if (durationMonths === 1) return '月卡 (1 个月)'
+  if (durationMonths === 3) return '季卡 (3 个月)'
+  if (durationMonths === 12) return '年卡 (12 个月)'
+  return `${durationMonths} 个月套餐`
+}
+
 async function flowIssuePlugin(keys: KeyReader, state: DashboardState): Promise<void> {
-  const pluginChoice = await promptSelect<string>(
+  keys.write(renderHeader(state, '正在同步线上与本地付费插件清单…'))
+  const remoteProducts = await listPluginProducts(state.pluginConfig).catch(
+    (): PluginProduct[] | null => null,
+  )
+  const plugins = await resolveIssuablePlugins(remoteProducts)
+  const readyPlugins = plugins.filter((p) => p.remoteReady)
+  const pendingPlugins = plugins.filter((p) => !p.remoteReady)
+
+  const pluginChoice = await promptSelect<DiscoveredPluginOption | 'all-year'>(
     keys,
     state,
     '签发插件激活码 (RAC-) — 选择目标插件或全套年卡',
     [
       {
-        label: `★ 全套 ${ALL_PLUGIN_SLUGS.length} 个付费插件年卡通发 (all-year)`,
-        hint: '一次性为每个付费第一方插件各签发 N 张年卡',
+        label: `★ 全套 ${readyPlugins.length} 个在线付费插件年卡通发 (all-year)`,
+        hint:
+          pendingPlugins.length > 0
+            ? `为线上已就绪的 ${readyPlugins.length} 个插件各签发年卡（另有 ${pendingPlugins.length} 个新插件待推送远端 D1）`
+            : '一次性为每个付费第一方插件各签发 N 张年卡',
         value: 'all-year',
       },
-      ...ALL_PLUGIN_SLUGS.map((slug) => {
-        const pluginId = `studio.${slug}`
-        const cnName = PLUGIN_LABELS[pluginId] ?? slug
-        return {
-          label: `${cnName} (${pluginId})`,
-          hint: `${slug}-{month,quarter,year}`,
-          value: slug,
-        }
-      }),
+      ...plugins.map((plugin) => ({
+        label: `${plugin.label} (${plugin.pluginId})`,
+        hint: plugin.remoteReady
+          ? plugin.skus.map((s) => s.sku).join(' / ')
+          : '⚠ 本地已新增，待执行远端 D1 迁移同步',
+        value: plugin,
+      })),
     ],
   )
   if (!pluginChoice) return
@@ -595,22 +710,41 @@ async function flowIssuePlugin(keys: KeyReader, state: DashboardState): Promise<
   let skuSummary: string
 
   if (pluginChoice === 'all-year') {
-    targetSkus = ALL_PLUGIN_SLUGS.map((slug) => `${slug}-year`)
+    if (readyPlugins.length === 0) {
+      state.flash = {
+        kind: 'err',
+        text: '远端 D1 尚无可用付费插件套餐，请先执行 D1 迁移同步',
+      }
+      return
+    }
+    targetSkus = readyPlugins.map((plugin) => {
+      const yearSku =
+        plugin.skus.find((s) => s.durationMonths === 12) ??
+        plugin.skus[plugin.skus.length - 1]
+      return yearSku ? yearSku.sku : `${plugin.slug}-year`
+    })
     skuSummary = 'all-year'
   } else {
-    const term = await promptSelect<'month' | 'quarter' | 'year'>(
+    if (!pluginChoice.remoteReady) {
+      state.flash = {
+        kind: 'err',
+        text: `${pluginChoice.pluginId} 尚未同步至远端 D1，请先运行 wrangler -c apps/license-worker/wrangler.jsonc d1 migrations apply DB --remote`,
+      }
+      return
+    }
+    const pickedSku = await promptSelect<string>(
       keys,
       state,
-      `选择套餐周期 — studio.${pluginChoice}`,
-      [
-        { label: '月卡 (1 个月)', hint: `${pluginChoice}-month`, value: 'month' },
-        { label: '季卡 (3 个月)', hint: `${pluginChoice}-quarter`, value: 'quarter' },
-        { label: '年卡 (12 个月)', hint: `${pluginChoice}-year`, value: 'year' },
-      ],
+      `选择套餐周期 — ${pluginChoice.label} (${pluginChoice.pluginId})`,
+      pluginChoice.skus.map((s) => ({
+        label: formatTermLabel(s.durationMonths),
+        hint: s.sku,
+        value: s.sku,
+      })),
     )
-    if (!term) return
-    skuSummary = `${pluginChoice}-${term}`
-    targetSkus = [skuSummary]
+    if (!pickedSku) return
+    skuSummary = pickedSku
+    targetSkus = [pickedSku]
   }
 
   const rawCount = await promptInput(
@@ -666,7 +800,7 @@ async function flowIssuePlugin(keys: KeyReader, state: DashboardState): Promise<
 
   try {
     for (const sku of targetSkus) {
-      process.stdout.write(
+      keys.write(
         `${renderHeader(state, `正在签发 ${sku} (${writer.savedRows().length}/${totalCards})…`)}`,
       )
       const codes = await issuePluginCards(state.pluginConfig, { sku, count })
@@ -845,11 +979,7 @@ async function flowConfigureProxy(keys: KeyReader, state: DashboardState): Promi
 }
 
 export async function runInteractiveTui(): Promise<void> {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new Error(
-      '当前终端不是交互式 TTY。请在本地终端运行 `rtk proxy pnpm run gate:tui`，或使用 `--check` 执行非交互自检。',
-    )
-  }
+  const term = openInteractiveTerminal()
 
   const state: DashboardState = {
     labConfig: await loadGateConfig('laboratory'),
@@ -858,15 +988,15 @@ export async function runInteractiveTui(): Promise<void> {
     pluginHealth: null,
     flash: null,
   }
+  const initialPlugins = await resolveIssuablePlugins(null)
 
-  const keys = new KeyReader()
-  process.stdout.write(ALT_ON)
+  const keys = new KeyReader(term)
   keys.start()
-  const onExit = () => restoreTerminal()
+  const onExit = () => keys.stop()
   process.on('exit', onExit)
 
   try {
-    void refreshHealthAll(state)
+    void refreshHealthAll(state, keys)
     while (true) {
       const action = await promptSelect<
         'issue_lab' | 'issue_plugin' | 'history' | 'revoke' | 'check' | 'proxy' | 'quit'
@@ -882,7 +1012,7 @@ export async function runInteractiveTui(): Promise<void> {
           },
           {
             label: '签发「插件门禁」激活码 (RAC-...)',
-            hint: `${ALL_PLUGIN_SLUGS.length} 个付费第一方插件单发 或 all-year 全套年卡`,
+            hint: `${initialPlugins.length} 个付费插件单发 或 all-year 全套年卡（自动同步线上/本地清单）`,
             value: 'issue_plugin',
           },
           {
@@ -920,14 +1050,13 @@ export async function runInteractiveTui(): Promise<void> {
       else if (action === 'revoke') await flowRevoke(keys, state)
       else if (action === 'proxy') await flowConfigureProxy(keys, state)
       else if (action === 'check') {
-        process.stdout.write(renderHeader(state, '正在检测两套线上 Worker 健康状态…'))
-        await refreshHealthAll(state)
+        keys.write(renderHeader(state, '正在检测两套线上 Worker 健康状态…'))
+        await refreshHealthAll(state, keys)
         state.flash = { kind: 'ok', text: '已完成线上双门禁连通性检测' }
       }
     }
   } finally {
-    keys.stop()
     process.off('exit', onExit)
-    restoreTerminal()
+    keys.stop()
   }
 }

@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const FIRST_PARTY_PLUGIN_IDS: &[&str] = &[
+    "studio.account-pool",
     "studio.address-generator",
     "studio.ai-image",
     "studio.email",
@@ -783,6 +784,10 @@ mod tests {
             store.require_for(virtual_cards, None),
             Err(LicenseError::NotActivated)
         );
-        assert!(LicenseTarget::for_plugin("studio.account-pool", None).is_none());
+        let account_pool = LicenseTarget::for_plugin("studio.account-pool", None).unwrap();
+        assert_eq!(
+            store.require_for(account_pool, None),
+            Err(LicenseError::NotActivated)
+        );
     }
 }

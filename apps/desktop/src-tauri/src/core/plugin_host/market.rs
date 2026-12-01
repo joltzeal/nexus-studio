@@ -292,10 +292,6 @@ impl Catalog {
                 if !entry.requires_license {
                     return Err(MarketError::Malformed);
                 }
-            } else if entry.manifest.id == "studio.account-pool"
-                && identity != FIRST_PARTY_CATALOG_IDENTITY
-            {
-                continue;
             }
             if entry.requires_license && licensing.is_none() {
                 return Err(MarketError::Malformed);

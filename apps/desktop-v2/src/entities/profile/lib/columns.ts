@@ -46,7 +46,7 @@ export const PROFILE_COLUMNS: readonly ColumnDef<ProfileColumnId>[] = [
   { id: "folder", title: (t) => t("profileTable.colFolder"), need: 110, min: 72, max: 320, shown: true, hideable: true, movable: true },
   { id: "tags", title: (t) => t("profileTable.colTags"), need: 96, min: 64, max: 480, shown: true, hideable: true, movable: true },
   { id: "proxy", title: (t) => t("profileTable.colProxy"), need: 110, min: 80, max: 480, shown: true, hideable: false, movable: true },
-  { id: "plugins", title: (t) => t("profileTable.colPlugins"), need: 84, min: 64, max: 320, grow: 24, shown: true, hideable: true, movable: true },
+  { id: "plugins", title: (t) => t("profileTable.colPlugins"), align: "center", need: 44, min: 44, max: 360, grow: 8, shown: true, hideable: true, movable: true },
   // New with the owner feature (2026-09-26): hidden until chosen, placed
   // before Notes (Notes stays last: the row actions float over it). Run
   // time is wide enough for "1234 小时 59 分钟".
@@ -59,6 +59,12 @@ export const PROFILE_COLUMNS: readonly ColumnDef<ProfileColumnId>[] = [
 ];
 
 export const PROFILE_COLUMN = Object.fromEntries(PROFILE_COLUMNS.map((d) => [d.id, d])) as Record<ProfileColumnId, ColumnDef<ProfileColumnId>>;
+
+/** Exact non-scrolling width for `count` 24 px plugin icon buttons with `gap-1` (3 px) plus side breathing room. */
+export function pluginsColumnWidth(count: number): number {
+  if (count <= 0) return 44;
+  return Math.max(44, count * 24 + Math.max(0, count - 1) * 3 + 12);
+}
 
 /** The select box and the row actions around the data columns, the gap
  *  between tracks and the row's side padding (both sides), px. */

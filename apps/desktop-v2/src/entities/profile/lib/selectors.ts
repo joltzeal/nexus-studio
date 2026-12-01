@@ -8,7 +8,7 @@ import { useProfileUi } from "./useProfileUi";
 import { layoutColumns, type ColumnsApi, type TableLayout } from "../../../shared/lib/tableColumns";
 import { SELECT_TRACK } from "../../../shared/lib/selectionMode";
 import { rowActionsCoverPx } from "../../../shared/ui/RowHoverActions";
-import { PROFILE_COLUMNS, PROFILE_EDITABLE, PROFILE_FLOATING_ACTIONS, PROFILE_TABLE, type ProfileColumnId } from "./columns";
+import { pluginsColumnWidth, PROFILE_COLUMNS, PROFILE_EDITABLE, PROFILE_FLOATING_ACTIONS, PROFILE_TABLE, type ProfileColumnId } from "./columns";
 import { allQuery, allViews, sameQuery, useViews, viewOwnFilters, viewQuery, type ProfileView, type ViewContext, type ViewQuery } from "./views";
 import { tagsOf, useTags } from "../../tag";
 import { useMinuteClock } from "../../../shared/lib/useNow";
@@ -258,28 +258,47 @@ export function useProfileLayout(): TableLayout<ProfileColumnId> {
   // Tags holds 96 to 190 px before any tag exists (CRAFT-14): chosen, but left
   // out until the first tag is made.
   const noTags = useTags((s) => s.tags.length === 0);
-  const noPlugins = usePluginCatalog((s) => !s.plugins.some((plugin) => plugin.enabled && plugin.state !== 'available' && plugin.ui?.profileTable));
+  const pluginCount = usePluginCatalog((s) =>
+    s.plugins.filter((plugin) => plugin.enabled && plugin.state !== 'available' && plugin.ui?.profileTable).length,
+  );
+  const noPlugins = pluginCount === 0;
+  const pluginsPx = pluginsColumnWidth(pluginCount);
   // The row actions as wide as their words need in this language.
   const tail = useActionsTail((s) => s.tail);
   return useMemo(
-    () => layoutColumns(PROFILE_COLUMNS, columns, widths, {
-      ...PROFILE_TABLE,
-      tail,
-      leadTrack: SELECT_TRACK,
-      available,
-      auto,
-      full,
-      floor,
-      exclude: [...(inFolder ? ["folder" as const] : []), ...(noTags ? ["tags" as const] : []), ...(noPlugins ? ['plugins' as const] : [])],
-      // The row actions float over the last column (the owner's choice);
-      // when the column before it has an edit button, the last one is at
-      // least as wide as they are, so they never cover that button.
-      lastFloor: (_last, prev) =>
-        prev !== undefined && PROFILE_EDITABLE.has(prev)
-          ? rowActionsCoverPx(PROFILE_FLOATING_ACTIONS) - PROFILE_TABLE.gap
-          : 0,
-    }),
-    [columns, widths, auto, full, floor, available, inFolder, noTags, noPlugins, tail],
+    () => {
+      const effectiveWidths =
+        !noPlugins && widths.plugins !== undefined && widths.plugins < pluginsPx
+          ? { ...widths, plugins: pluginsPx }
+          : widths;
+      const effectiveAuto = noPlugins
+        ? auto
+        : { ...auto, plugins: Math.max(auto?.plugins ?? 0, pluginsPx) };
+      const effectiveFull = noPlugins
+        ? full
+        : { ...full, plugins: Math.max(full?.plugins ?? 0, pluginsPx) };
+      const effectiveFloor = noPlugins
+        ? floor
+        : { ...floor, plugins: Math.max(floor?.plugins ?? 0, pluginsPx) };
+      return layoutColumns(PROFILE_COLUMNS, columns, effectiveWidths, {
+        ...PROFILE_TABLE,
+        tail,
+        leadTrack: SELECT_TRACK,
+        available,
+        auto: effectiveAuto,
+        full: effectiveFull,
+        floor: effectiveFloor,
+        exclude: [...(inFolder ? ["folder" as const] : []), ...(noTags ? ["tags" as const] : []), ...(noPlugins ? ['plugins' as const] : [])],
+        // The row actions float over the last column (the owner's choice);
+        // when the column before it has an edit button, the last one is at
+        // least as wide as they are, so they never cover that button.
+        lastFloor: (_last, prev) =>
+          prev !== undefined && PROFILE_EDITABLE.has(prev)
+            ? rowActionsCoverPx(PROFILE_FLOATING_ACTIONS) - PROFILE_TABLE.gap
+            : 0,
+      });
+    },
+    [columns, widths, auto, full, floor, available, inFolder, noTags, noPlugins, pluginsPx, tail],
   );
 }
 

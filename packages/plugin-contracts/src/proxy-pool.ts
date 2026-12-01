@@ -50,6 +50,14 @@ export const ProviderAccountSchema = z.strictObject({
 })
 export type ProviderAccount = z.infer<typeof ProviderAccountSchema>
 
+export const ProviderProxySchemeSchema = z.enum([
+  'http',
+  'https',
+  'socks5',
+  'socks5h',
+])
+export type ProviderProxyScheme = z.infer<typeof ProviderProxySchemeSchema>
+
 export const ProviderSubscriptionSchema = z.strictObject({
   id,
   accountId: id,
@@ -57,6 +65,7 @@ export const ProviderSubscriptionSchema = z.strictObject({
   name,
   productType: ProxyProductSchema,
   source: z.enum(['api', 'manual']),
+  scheme: ProviderProxySchemeSchema.optional(),
   expiresAt: date.nullable(),
   enabled: z.boolean(),
   expired: z.boolean(),
@@ -73,7 +82,7 @@ export const ManualProviderSubscriptionInputSchema = z.strictObject({
   productType: ProxyProductSchema,
   expiresAt: date,
   enabled: z.boolean().default(true),
-  scheme: z.enum(['http', 'https', 'socks5', 'socks5h']).default('http'),
+  scheme: ProviderProxySchemeSchema.default('http'),
   text: z.string().max(500_000).optional(),
 })
 export type ManualProviderSubscriptionInput = z.input<

@@ -27,6 +27,7 @@ function ExtensionCard({ e, copies, update, linking }: { e: ExtensionEntry; copi
   const t = useT();
   const src = iconSrc(e.icon);
   const name = extensionName(e);
+  const builtin = e.source?.kind === "builtin";
   return (
     // Content on its own element: an article. The grid item around it is the
     // tile (the kit DataList's) and what takes focus; Remove is in its menu (CRAFT-03).
@@ -49,6 +50,11 @@ function ExtensionCard({ e, copies, update, linking }: { e: ExtensionEntry; copi
           <Tooltip content={name} whenTruncated><h2 className="m-0 truncate text-secondary font-medium text-text-strong-950">{name}</h2></Tooltip>
           <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-secondary text-text-soft-400">
             <span className="truncate">{e.version ? `v${e.version}, ${fmtBytes(e.size_bytes)}` : fmtBytes(e.size_bytes)}</span>
+            {builtin && (
+              <Badge size="small" color="information" className="shrink-0">
+                {t("extensions.builtinBadge")}
+              </Badge>
+            )}
             {/* The same extension twice: each card says so and keeps its own Remove. */}
             {copies > 1 && (
               <Badge size="small" color="warning" className="shrink-0">
@@ -133,7 +139,7 @@ function useUpdateMenu() {
     const skip: MenuItem = { label: t("extensions.skipVersion"), icon: icon(UndoIcon), disabled: busy, onSelect: () => void store.skip(e) };
     const out: MenuItem[] = [];
     // A link under way downloads to compare files: nothing to cancel or update yet.
-    if (store.linking[e.id]) return out;
+    if (store.linking[e.id] || e.source?.kind === "builtin") return out;
     switch (u?.state) {
       case "unlinked":
         out.push({ label: t("extensions.linkStore"), icon: icon(GlobeIcon), onSelect: () => store.setLinkFor(e) });
@@ -302,14 +308,17 @@ export function ExtensionsPage() {
           onDelete={(ids) => {
             for (const id of ids) {
               const e = items.find((x) => x.id === id);
-              if (e) void remove(e);
+              if (e && e.source?.kind !== "builtin") void remove(e);
             }
           }}
           menuItems={(e) => {
             const first = updateMenu(e, updates[e.id], !!working[e.id]);
+            const builtin = e.source?.kind === "builtin";
             // The backend refuses it while the new version goes in.
             const swapping = updates[e.id]?.state === "downloading" || updates[e.id]?.state === "applying";
-            const noRemove = noDelete ?? (swapping ? t("extensions.removeWhileUpdating") : null);
+            const noRemove = builtin
+              ? t("extensions.builtinProtected")
+              : noDelete ?? (swapping ? t("extensions.removeWhileUpdating") : null);
             return [
               ...first,
               ...(first.length > 0 ? [{ type: "separator" as const }] : []),

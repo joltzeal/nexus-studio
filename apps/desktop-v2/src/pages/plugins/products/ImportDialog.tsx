@@ -3,13 +3,16 @@ import {
   Alert,
   Button,
   DialogModal,
-  Input,
   Select,
   Textarea,
 } from '@proxyshard/shardx-ui-kit'
 import type { ProductImportReport } from '@nexus/plugin-contracts/products'
 import { productApi } from '../../../raccoon/plugins/products/api'
 import { productError } from '../../../raccoon/plugins/products/form'
+import {
+  PluginFileUploadField,
+  type SelectedUploadFileInfo,
+} from '../PluginUploadField'
 
 const templates = {
   csv: 'name,title,description,price,currency,category,condition,brand,size,tags,note,status\n',
@@ -36,6 +39,7 @@ export function ImportDialog({
 }) {
   const [format, setFormat] = useState<'csv' | 'json'>('csv')
   const [content, setContent] = useState('')
+  const [selectedFile, setSelectedFile] = useState<SelectedUploadFileInfo | null>(null)
   const [report, setReport] = useState<ProductImportReport | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -75,6 +79,7 @@ export function ImportDialog({
           if (signal.aborted) return
           setReport(result)
           setContent('')
+          setSelectedFile(null)
           onImported()
         })
       }
@@ -104,7 +109,7 @@ export function ImportDialog({
             )}
           </div>
         )}
-        <div className="flex flex-wrap items-end gap-2">
+        <div className="flex flex-wrap items-end justify-between gap-2">
           <Select
             size="xsmall"
             label="文件格式"
@@ -116,29 +121,6 @@ export function ImportDialog({
             ]}
             onChange={(value) => setFormat(value === 'json' ? 'json' : 'csv')}
           />
-          <Input
-            inputSize="xsmall"
-            label="本地文件"
-            disabled={busy}
-            type="file"
-            accept=".csv,.json,text/csv,application/json"
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
-              if (!file) return
-              void run(async (signal) => {
-                if (file.size > 512 * 1024) throw new Error('导入文件不能超过 512 KiB。')
-                const extension = file.name.split('.').at(-1)?.toLowerCase()
-                if (extension !== 'csv' && extension !== 'json')
-                  throw new Error('请选择 CSV 或 JSON 文件。')
-                const text = await file.text()
-                if (signal.aborted) return
-                setFormat(extension)
-                setContent(text)
-                setReport(null)
-              })
-            }}
-          />
           <Button
             type="button"
             size="xsmall"
@@ -149,6 +131,34 @@ export function ImportDialog({
             下载模板
           </Button>
         </div>
+        <PluginFileUploadField
+          label="本地文件"
+          title="拖入 CSV 或 JSON 文件到此处，或从本机选择"
+          hint="支持 .csv、.json 文件 / 单个上限 512 KiB"
+          accept=".csv,.json,text/csv,application/json"
+          disabled={busy}
+          selectedFile={selectedFile}
+          onClear={() => {
+            setSelectedFile(null)
+            setContent('')
+          }}
+          onFiles={(files) => {
+            const file = files[0]
+            if (!file) return
+            void run(async (signal) => {
+              if (file.size > 512 * 1024) throw new Error('导入文件不能超过 512 KiB。')
+              const extension = file.name.split('.').at(-1)?.toLowerCase()
+              if (extension !== 'csv' && extension !== 'json')
+                throw new Error('请选择 CSV 或 JSON 文件。')
+              const text = await file.text()
+              if (signal.aborted) return
+              setFormat(extension)
+              setContent(text)
+              setSelectedFile({ name: file.name, size: file.size })
+              setReport(null)
+            })
+          }}
+        />
         <Textarea
           label="商品资料"
           rows={8}
@@ -156,7 +166,10 @@ export function ImportDialog({
           value={content}
           maxLength={512 * 1024}
           disabled={busy}
-          onChange={(event) => setContent(event.target.value)}
+          onChange={(event) => {
+            setContent(event.target.value)
+            setSelectedFile(null)
+          }}
         />
       </div>
     </DialogModal>

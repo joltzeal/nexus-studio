@@ -13,6 +13,7 @@ export function ProxyTab({ draft }: { draft: ProfileFormDraft }) {
       <PropertySheet>
         <ProxyRow
           value={draft.form.proxy_id}
+          currentProfileId={draft.form.id || null}
           // A pick of a proxy that exists drops the line not added yet.
           onChange={(proxy_id) => { patchDraft({ newProxyLine: "" }); patchForm({ proxy_id }); }}
           newLine={draft.newProxyLine}

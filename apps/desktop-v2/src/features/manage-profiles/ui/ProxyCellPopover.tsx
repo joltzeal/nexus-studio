@@ -6,7 +6,7 @@ import { AddIcon } from "../../../shared/icons";
 import { openProfileForm } from "../../profile-form/model/useProfileForm";
 import { toast } from "../../../shared/model/toast";
 import { ProxyPicker } from "./ProxyPicker";
-import { useProxy } from "../../../entities/proxy";
+import { pendingProxyIds, useProxy } from "../../../entities/proxy";
 import { isNativeRaccoon } from "../../../raccoon/runtime";
 
 /// The proxy of one profile, picked in a popover under its cell: a search
@@ -23,7 +23,8 @@ export function ProxyCellPopover({ open, profile, anchorRef, onClose }: {
   const t = useT();
   const projected = useProfile((s) => s.proxies);
   const library = useProxy((s) => s.proxies);
-  const proxies = isNativeRaccoon() ? library : projected;
+  const rawProxies = isNativeRaccoon() ? library : projected;
+  const proxies = rawProxies.filter((item) => !pendingProxyIds.has(item.id));
   const bindProxy = useProfile((s) => s.bindProxy);
   useRightsChange();
   const noCreate = !!teamRefusal("create");
@@ -35,11 +36,12 @@ export function ProxyCellPopover({ open, profile, anchorRef, onClose }: {
       align="start"
       aria-label={t("profileRow.proxyLabel")}
       // The Combobox draws its own insets.
-      className="w-[320px] p-0"
+      className="w-[360px] p-0"
     >
       {open && <ProxyPicker
         value={profile.proxy_id}
         proxies={proxies}
+        currentProfileId={profile.id}
         onPick={(id) => {
           onClose();
           if (id !== profile.proxy_id) void bindProxy(profile.id, id).then((ok) => { if (ok) toast.saved(t("cellEdit.saved", { name: profile.name })); });

@@ -4,7 +4,6 @@ import {
   AlertModal,
   Checkbox,
   DialogModal,
-  Input,
   Textarea,
 } from '@proxyshard/shardx-ui-kit'
 import {
@@ -12,6 +11,7 @@ import {
   components,
   flushPromises,
 } from '../../../raccoon/plugins/component.test-support'
+import { PluginFileUploadField } from '../PluginUploadField'
 import { ImportDialog } from './ImportDialog'
 
 const state = vi.hoisted(() => ({ hooks: null as ComponentHooks | null }))
@@ -26,14 +26,17 @@ vi.mock('react', async (original) => {
   }
 })
 vi.mock('@proxyshard/shardx-ui-kit', () => ({
+  ICON_STROKE: 1.75,
   Alert: () => null,
   AlertModal: () => null,
   Button: () => null,
   Checkbox: () => null,
   DialogModal: () => null,
+  IconButton: () => null,
   Input: () => null,
   Select: () => null,
   Textarea: () => null,
+  cn: (...xs: unknown[]) => xs.filter(Boolean).join(' '),
 }))
 
 let props: Parameters<typeof ImportDialog>[0]
@@ -112,10 +115,8 @@ it.each(['csv', 'txt'])(
   'accepts a 400 KiB %s text file without base64 expansion',
   async (extension) => {
     const file = new File(['x'.repeat(400 * 1024)], `accounts.${extension}`)
-    const input = components(tree(), Input).find((node) => node.props.type === 'file')!
-    input.props.onChange!({
-      target: { files: [file] },
-    } as unknown as ChangeEvent<HTMLInputElement>)
+    const upload = components(tree(), PluginFileUploadField)[0]!
+    upload.props.onFiles([file])
     await flushPromises()
     const text = components(tree(), Textarea).find((node) => node.props.rows === 12)!
     expect((text.props.value as string).length).toBe(400 * 1024)

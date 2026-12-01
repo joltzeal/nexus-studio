@@ -410,3 +410,75 @@ it('surfaces structured PROXY_IN_USE refusal via toast.fail without removing the
     ]),
   )
 })
+
+it('prompts secondary confirmation and automatically releases bound Profiles before deleting a proxy', async () => {
+  const { nativeApi } = await import('../../../raccoon/api')
+  const callSpy = vi.spyOn(nativeApi, 'call').mockImplementation(async (command) => {
+    if (command === 'browser_window_list') {
+      return [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          name: 'Alpha Shop',
+          protected: false,
+          temporary: false,
+          providerId: 'shardbrowser',
+          connectionId: 'conn-1',
+          providerProfileId: 'prov-1',
+          origin: 'created',
+          state: 'stopped',
+          version: '1',
+          groupId: null,
+          proxyMode: 'plugin',
+          proxyId: null,
+          proxy: null,
+          proxyPlugin: PROXY_PLUGIN_ID,
+          proxyEndpoint: 2,
+          kernelVersion: null,
+          createdAt: 1700000000,
+          lastOpenedAt: null,
+          sortOrder: 0,
+          settings: {
+            platform: 'Vinted',
+            startUrl: '',
+            note: '',
+            geoip: true,
+            timezone: '',
+            locale: '',
+            viewport: 'default',
+            fingerprintSeed: null,
+            aliasEngine: null,
+            operatingSystem: 'host',
+            cpuCores: null,
+            extraLaunchArgs: '',
+          },
+        },
+      ]
+    }
+    return {}
+  })
+  vi.mocked(proxyPoolApi.remove).mockResolvedValue(1)
+
+  await act(async () => root.render(<ProxyPoolPage onManage={vi.fn()} />))
+  const checkbox = container.querySelector<HTMLInputElement>(
+    '[data-row-id="2"] input[type="checkbox"]',
+  )
+  await act(async () => checkbox?.click())
+  await clickButton('删除')
+
+  expect(document.body.textContent).toContain('Alpha Shop')
+  expect(document.body.textContent).toContain('自动释放')
+  await clickButton('释放绑定并删除')
+
+  expect(callSpy).toHaveBeenCalledWith(
+    'browser_window_update',
+    expect.objectContaining({
+      input: expect.objectContaining({
+        id: '11111111-1111-4111-8111-111111111111',
+        proxyMode: 'direct',
+        proxyPlugin: null,
+        proxyEndpoint: null,
+      }),
+    }),
+  )
+  expect(proxyPoolApi.remove).toHaveBeenCalledWith(['2'])
+})

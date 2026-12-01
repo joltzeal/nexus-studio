@@ -24,11 +24,11 @@ import {
 import {
   PasswordIcon,
   PinIconApp,
-  RouteIcon,
   SyncConflictIcon,
   SyncedIcon,
 } from '../../shared/icons'
 import { poolDefaultChoice, poolProxyEndpoint } from '../../raccoon/profile-proxy'
+import { PoolProxyCell } from '../../features/manage-profiles/ui/PoolProxyCell'
 import { ProxyFlag } from '../../shared/ui/ProxyFlag'
 import { StatusPill } from '../../shared/ui/StatusPill'
 import { CellEditButton } from '../../shared/ui/CellEditButton'
@@ -441,7 +441,7 @@ export const ProfileRow = memo(function ProfileRow({
             key="plugins"
             role="gridcell"
             data-cell="plugins"
-            className="flex min-w-0 items-center"
+            className="flex min-w-0 items-center justify-center self-stretch"
           >
             <ProfilePluginCell profileId={p.id} tabbable={tabbable} />
           </div>
@@ -651,14 +651,9 @@ export const ProfileRow = memo(function ProfileRow({
               {/* The edit button sits right after what the cell shows (CellEditButton). */}
               <span className="relative flex min-w-0 items-center">
                 {proxyPoolId !== null || p.proxy_id === poolDefaultChoice ? (
-                  <span className="flex min-w-0 items-center gap-1.5 text-secondary text-text-sub-600">
-                    <RouteIcon className="size-3.5 shrink-0" />
-                    <span className="truncate">
-                      {proxyPoolId !== null
-                        ? t('raccoon.proxyPool.endpointShort', { id: proxyPoolId })
-                        : t('raccoon.proxyPool.defaultAssign')}
-                    </span>
-                  </span>
+                  p.proxy_id ? (
+                    <PoolProxyCell choice={p.proxy_id} />
+                  ) : null
                 ) : proxy ? (
                   // The proxy's name, as Proxies and Peek show it (CRAFT-13); an
                   // unnamed one (or one named by its address, as a pasted line

@@ -16,9 +16,9 @@ import {
   DocsIcon,
   DownloadIcon,
   RefreshIcon,
-  UploadIcon,
 } from '../../../shared/icons'
 import { PluginRowAction } from '../PluginRowAction'
+import { PluginFileUploadField } from '../PluginUploadField'
 import { toast } from '../../../shared/model/toast'
 
 const api = createLabelsApi(callPlugin)
@@ -47,7 +47,6 @@ export function LabelExtractor() {
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState<string | null>(null)
   const optionsId = useId()
-  const input = useRef<HTMLInputElement>(null)
   const currentFiles = useRef<LabelFile[]>([])
   const controller = useRef<AbortController | null>(null)
   const sessions = useRef(new Set<string>())
@@ -298,62 +297,22 @@ export function LabelExtractor() {
           {error}
         </Alert>
       )}
-      <section
-        aria-label="上传面单"
-        aria-busy={busy}
-        className="flex shrink-0 flex-wrap items-center gap-4 rounded-control border border-dashed border-stroke-soft-200 p-4"
-        onDragOver={(event) => {
-          event.preventDefault()
-          event.dataTransfer.dropEffect = busy || saving ? 'none' : 'copy'
-        }}
-        onDrop={(event) => {
-          event.preventDefault()
-          add(event.dataTransfer.files)
-        }}
-      >
-        <UploadIcon className="size-[20px] shrink-0 text-text-soft-400" />
-        <div className="min-w-0 flex-1">
-          <p className="m-0 text-body text-text-strong-950">
-            拖入 PDF 面单，自动提取为 A6
-          </p>
-          <p className="m-0 mt-1 text-help text-text-soft-400">
-            支持多选 / 每个文件不超过 10 MiB
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {busy && (
-            <Button
-              size="xsmall"
-              mode="ghost"
-              variant="neutral"
-              onClick={() => controller.current?.abort()}
-            >
-              取消
-            </Button>
-          )}
-          <Button
-            size="xsmall"
-            isLoading={busy}
-            disabled={busy || !!saving}
-            onClick={() => input.current?.click()}
-          >
-            选择 PDF
-          </Button>
-        </div>
-        <Input
-          ref={input}
-          wrapperClassName="sr-only"
-          type="file"
-          accept=".pdf,application/pdf"
-          multiple
-          aria-label="上传 PDF 面单"
-          disabled={busy || !!saving}
-          onChange={(event) => {
-            if (event.target.files) add(event.target.files)
-            event.target.value = ''
-          }}
-        />
-      </section>
+      <PluginFileUploadField
+        ariaLabel="上传面单"
+        inputAriaLabel="上传 PDF 面单"
+        title="拖入 PDF 面单，自动提取为 A6"
+        loadingTitle="正在提取 A6 面单…"
+        hint="支持多选 / 每个文件不超过 10 MiB"
+        buttonLabel="选择 PDF"
+        cancelLabel="取消"
+        accept=".pdf,application/pdf"
+        multiple
+        isLoading={busy}
+        disabled={!!saving}
+        className="shrink-0"
+        onCancel={() => controller.current?.abort()}
+        onFiles={(next) => add(next)}
+      />
       {results.length > 0 && (
         <section aria-label="面单文件" className="flex min-h-0 flex-1 flex-col gap-2">
           <div className="flex shrink-0 items-center justify-between gap-3">

@@ -1,16 +1,8 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ChangeEvent,
-  type FormEvent,
-} from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Alert,
   Button,
   EmptyState,
-  Input,
   SegmentControl,
   Select,
 } from '@proxyshard/shardx-ui-kit'
@@ -22,7 +14,6 @@ import {
   RefreshIcon,
   SearchIcon,
   StarOutlineIcon,
-  UploadIcon,
 } from '../../../shared/icons'
 import { clip } from '../../../shared/lib/clipboard'
 import { useListEndRoom } from '../../../shared/ui/ListColumn'
@@ -59,6 +50,7 @@ import {
 } from '../../../raccoon/plugins/shared-supply/model'
 import { ProductGrid, ProductImage } from './ProductGrid'
 import { ProductDetail } from './ProductDetail'
+import { PluginImageUploadField } from '../PluginUploadField'
 
 type Section = 'browse' | 'search' | 'image' | 'favorites'
 
@@ -152,12 +144,24 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
   const [searchPending, setSearchPending] = useState(false)
   const [imagePending, setImagePending] = useState(false)
   const [imageSearched, setImageSearched] = useState(false)
+  const [searchedImage, setSearchedImage] = useState<{
+    name: string
+    previewUrl: string | null
+  } | null>(null)
+  const searchedPreviewRef = useRef<string | null>(null)
   const [favoritesDurable, setFavoritesDurable] = useState<boolean | null>(null)
   const [searchRevision, setSearchRevision] = useState(0)
   const [error, setError] = useState<string | null>(null)
-  const imageInput = useRef<HTMLInputElement>(null)
   const imageRequest = useRef(0)
   const favoriteRequest = useRef(0)
+  useEffect(() => {
+    return () => {
+      if (searchedPreviewRef.current) {
+        URL.revokeObjectURL(searchedPreviewRef.current)
+        searchedPreviewRef.current = null
+      }
+    }
+  }, [])
   const favoriteIds = useMemo(
     () => new Set(favorites.map((item) => item.id)),
     [favorites],
@@ -422,11 +426,26 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
     }
   }
 
-  const imageSearch = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    event.target.value = ''
+  const updateSearchedPreview = (file: File | null) => {
+    if (searchedPreviewRef.current) {
+      URL.revokeObjectURL(searchedPreviewRef.current)
+      searchedPreviewRef.current = null
+    }
+    if (!file) {
+      setSearchedImage(null)
+      return
+    }
+    const previewUrl =
+      typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null
+    searchedPreviewRef.current = previewUrl
+    setSearchedImage({ name: file.name, previewUrl })
+  }
+
+  const imageSearch = async (files: File[]) => {
+    const file = files[0]
     if (!file) return
     const request = ++imageRequest.current
+    updateSearchedPreview(file)
     setImagePending(true)
     setError(null)
     setCheckedIds(new Set())
@@ -556,27 +575,27 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
               </PluginFilterRow>
             )}
             {section === 'image' && (
-              <div className="flex items-center gap-2">
-                <div hidden>
-                  <Input
-                    ref={imageInput}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    aria-label="选择搜索图片"
-                    onChange={(event) => void imageSearch(event)}
-                  />
-                </div>
-                <Button
-                  variant="neutral"
-                  mode="stroke"
-                  size="xsmall"
-                  leftIcon={<UploadIcon className="size-3.5" />}
-                  onClick={() => imageInput.current?.click()}
-                  isLoading={imagePending}
-                >
-                  上传图片搜索
-                </Button>
-              </div>
+              <PluginImageUploadField
+                ariaLabel="以图搜图上传"
+                inputAriaLabel="选择搜索图片"
+                title="拖入商品图片到此处，自动检索相似货源"
+                hint="支持 JPEG、PNG、WebP / 单张不超过 5 MB / 边长 100–8000 px"
+                buttonLabel="上传图片搜索"
+                replaceButtonLabel="更换搜索图片"
+                accept="image/jpeg,image/png,image/webp"
+                limit={1}
+                isLoading={imagePending}
+                previewUrl={searchedImage?.previewUrl ?? null}
+                selectedImageName={searchedImage?.name ?? null}
+                onFiles={(files) => void imageSearch(files)}
+                onClear={() => {
+                  imageRequest.current += 1
+                  setImagePending(false)
+                  setImageRows([])
+                  setImageSearched(false)
+                  updateSearchedPreview(null)
+                }}
+              />
             )}
           </div>
         }

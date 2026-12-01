@@ -12,6 +12,7 @@ import type {
   ProviderSubscription,
   ProxySiteDefinition,
 } from '@nexus/plugin-contracts/proxy-pool'
+import type { RaccoonWindow } from '../../../raccoon/profile-metadata'
 import { errorMessage } from '../../../raccoon/plugins/proxy-pool/model'
 import {
   PROXY_PRODUCT_LABELS,
@@ -19,6 +20,11 @@ import {
 } from '../../../raccoon/plugins/proxy-pool/providers'
 import { ManualProviderSubscriptionDialog } from './ManualProviderSubscriptionDialog'
 import { ProviderAccountDialog } from './ProviderAccountDialog'
+import {
+  findProviderTargetBoundProfiles,
+  formatBoundProfilesPreview,
+  releaseBoundPoolProfiles,
+} from './releaseBoundProfiles'
 
 type Snapshot = {
   providers: ProxySiteDefinition[]
@@ -33,7 +39,13 @@ type Editor =
       accountId: string
       editing: ProviderSubscription | null
     }
-type Deletion = { kind: 'account' | 'subscription'; id: string; name: string }
+type Deletion = {
+  kind: 'account' | 'subscription'
+  id: string
+  name: string
+  checking: boolean
+  boundProfiles: RaccoonWindow[]
+}
 
 export function ProvidersDialog({
   initialAccountId,
@@ -104,6 +116,27 @@ export function ProvidersDialog({
       sequence.current++
     }
   }, [refresh])
+
+  function requestDeletion(kind: 'account' | 'subscription', id: string, name: string) {
+    setDeleting({ kind, id, name, checking: true, boundProfiles: [] })
+    void findProviderTargetBoundProfiles({ kind, id })
+      .then(({ boundProfiles }) => {
+        if (!mounted.current) return
+        setDeleting((current) =>
+          current && current.kind === kind && current.id === id
+            ? { ...current, checking: false, boundProfiles }
+            : current,
+        )
+      })
+      .catch(() => {
+        if (!mounted.current) return
+        setDeleting((current) =>
+          current && current.kind === kind && current.id === id
+            ? { ...current, checking: false }
+            : current,
+        )
+      })
+  }
 
   function saved(message: string) {
     setEditor(null)
@@ -246,9 +279,7 @@ export function ProvidersDialog({
                   mode="ghost"
                   variant="neutral"
                   disabled={busy}
-                  onClick={() =>
-                    setDeleting({ kind: 'account', id: account.id, name: account.name })
-                  }
+                  onClick={() => requestDeletion('account', account.id, account.name)}
                 >
                   删除接入
                 </Button>
@@ -280,6 +311,7 @@ export function ProvidersDialog({
                         <p className="text-secondary text-text-sub-600">
                           {PROXY_PRODUCT_LABELS[subscription.productType]} /{' '}
                           {subscription.source === 'manual' ? '手动上传' : 'API 同步'}
+                          {subscription.scheme && ` / ${subscription.scheme.toUpperCase()}`}
                           {' / '}
                           {subscription.memberCount} 条代理
                           {subscription.expiresAt &&
@@ -288,8 +320,8 @@ export function ProvidersDialog({
                           {!subscription.enabled && ' / 已停用'}
                         </p>
                       </div>
-                      {subscription.source === 'manual' && (
-                        <div className="flex shrink-0 gap-1">
+                      <div className="flex shrink-0 gap-1">
+                        {subscription.source === 'manual' && (
                           <Button
                             size="xsmall"
                             mode="ghost"
@@ -306,23 +338,23 @@ export function ProvidersDialog({
                           >
                             编辑 / 续期
                           </Button>
-                          <Button
-                            size="xsmall"
-                            mode="ghost"
-                            variant="neutral"
-                            disabled={busy}
-                            onClick={() =>
-                              setDeleting({
-                                kind: 'subscription',
-                                id: subscription.id,
-                                name: subscription.name,
-                              })
-                            }
-                          >
-                            删除
-                          </Button>
-                        </div>
-                      )}
+                        )}
+                        <Button
+                          size="xsmall"
+                          mode="ghost"
+                          variant="neutral"
+                          disabled={busy}
+                          onClick={() =>
+                            requestDeletion(
+                              'subscription',
+                              subscription.id,
+                              subscription.name,
+                            )
+                          }
+                        >
+                          删除
+                        </Button>
+                      </div>
                     </li>
                   ))}
                 </ul>
@@ -371,10 +403,23 @@ export function ProvidersDialog({
       )}
       <AlertModal
         open={deleting !== null}
-        title={`删除 ${deleting?.name ?? ''}`}
-        description="删除后，使用这些代理的 Profile 仍保留原关联，重新选择可用代理后才能启动。"
-        confirmLabel="删除"
-        isLoading={busy}
+        status="error"
+        title={
+          deleting && deleting.boundProfiles.length > 0
+            ? `删除 ${deleting.name} 并释放绑定`
+            : `删除 ${deleting?.name ?? ''}`
+        }
+        description={
+          deleting?.checking
+            ? '正在检查关联的 Profile 代理绑定…'
+            : deleting && deleting.boundProfiles.length > 0
+              ? `当前有 ${deleting.boundProfiles.length} 个配置绑定了该${deleting.kind === 'account' ? '服务商接入' : '订阅'}下的代理（${formatBoundProfilesPreview(deleting.boundProfiles)}）。确认删除后将自动释放这些配置的代理绑定（恢复为直连），并从本地代理池移除对应代理。`
+              : `确认后将从本地代理池移除该${deleting?.kind === 'account' ? '服务商接入及其订阅与代理' : '订阅及其代理'}。若存在关联配置将自动释放其代理绑定。`
+        }
+        confirmLabel={
+          deleting && deleting.boundProfiles.length > 0 ? '释放绑定并删除' : '确认删除'
+        }
+        isLoading={busy || Boolean(deleting?.checking)}
         onOpenChange={(open) => {
           if (!open && !working.current) setDeleting(null)
         }}
@@ -382,13 +427,26 @@ export function ProvidersDialog({
           if (!working.current) setDeleting(null)
         }}
         onConfirm={() => {
-          if (!deleting) return
+          if (!deleting || deleting.checking) return
+          const target = deleting
           void run(async () => {
-            if (deleting.kind === 'account') await proxySiteApi.deleteAccount(deleting.id)
-            else await proxySiteApi.deleteSubscription(deleting.id)
+            const { boundProfiles } = await findProviderTargetBoundProfiles({
+              kind: target.kind,
+              id: target.id,
+            })
+            const released =
+              boundProfiles.length > 0
+                ? await releaseBoundPoolProfiles(boundProfiles)
+                : 0
+            if (target.kind === 'account') await proxySiteApi.deleteAccount(target.id)
+            else await proxySiteApi.deleteSubscription(target.id)
             if (!mounted.current) return
             setDeleting(null)
-            setNotice('已删除')
+            setNotice(
+              released > 0
+                ? `已删除，并自动释放 ${released} 个配置的代理绑定`
+                : '已删除',
+            )
             setWarnings([])
             onInventoryChanged()
             await refresh()

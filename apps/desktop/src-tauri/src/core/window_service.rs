@@ -4100,6 +4100,9 @@ impl WindowService {
             let result = self.delete_window_held(id, delete_environment);
             (connection_id, result)
         };
+        if result.is_ok() {
+            super::companion_bridge::revoke_profile(id);
+        }
         if let Some(connection_id) = connection_id.as_deref()
             && (result.is_ok()
                 || result
@@ -4308,6 +4311,16 @@ impl WindowService {
         headless: bool,
         confirm_direct: bool,
     ) -> BrowserResult<()> {
+        self.start_window_with_automation_options(id, password, headless, headless, confirm_direct)
+    }
+    pub(crate) fn start_window_with_automation_options(
+        &self,
+        id: &str,
+        password: Option<&str>,
+        headless: bool,
+        automation: bool,
+        confirm_direct: bool,
+    ) -> BrowserResult<()> {
         let (connection_id, result) = {
             let _guard = self.hold(id)?;
             let stored = self.store.get(id).map_err(failure)?;
@@ -4328,8 +4341,14 @@ impl WindowService {
             } else {
                 stored
             };
-            let result =
-                self.start_window_held_with_sync(id, record, None, headless, confirm_direct);
+            let result = self.start_window_held_with_mode(
+                id,
+                record,
+                None,
+                headless,
+                automation || headless,
+                confirm_direct,
+            );
             (connection_id, result)
         };
         if result.is_ok()
@@ -4354,7 +4373,7 @@ impl WindowService {
                 "密码保护的 Profile 暂不支持同步组启动",
             ));
         }
-        self.start_window_held_with_sync(id, record, Some(group), false, confirm_direct)
+        self.start_window_held_with_mode(id, record, Some(group), false, true, confirm_direct)
     }
     pub(crate) fn start_synced_group(
         &self,
@@ -4447,22 +4466,15 @@ impl WindowService {
                 "Agent 不能启动密码保护的 Profile",
             ));
         }
-        self.start_window_held(id, record, confirm_direct)
+        self.start_window_held_with_mode(id, record, None, false, true, confirm_direct)
     }
-    fn start_window_held(
-        &self,
-        id: &str,
-        record: WindowRecord,
-        confirm_direct: bool,
-    ) -> BrowserResult<()> {
-        self.start_window_held_with_sync(id, record, None, false, confirm_direct)
-    }
-    fn start_window_held_with_sync(
+    fn start_window_held_with_mode(
         &self,
         id: &str,
         mut record: WindowRecord,
         sync_group: Option<&str>,
         headless: bool,
+        automation: bool,
         confirm_direct: bool,
     ) -> BrowserResult<()> {
         self.require_active_profile(id)?;
@@ -4546,12 +4558,13 @@ impl WindowService {
             return Err(error);
         }
         let provider = self.registry.get(connection.provider_id)?;
-        let result = provider.start_profile_checked(
+        let result = provider.start_profile_with_mode(
             &connection,
             &record,
             &proxy,
             sync_group,
             headless,
+            automation || headless || sync_group.is_some(),
             &|| cancel.check().is_err(),
         );
         if let Err(error) = result {
@@ -4631,6 +4644,9 @@ impl WindowService {
             };
             (connection_id, result)
         };
+        if result.is_ok() {
+            super::companion_bridge::revoke_profile(id);
+        }
         if result.is_ok()
             || result
                 .as_ref()

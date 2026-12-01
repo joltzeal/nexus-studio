@@ -1,5 +1,8 @@
-/** Where an extension came from: only a Web Store item in v1 (source.rs SourceRef). */
-export type ExtensionSource = { kind: "webstore"; id: string } | { kind: "url"; url: string };
+/** Where an extension came from: builtin, Web Store, or direct URL. */
+export type ExtensionSource =
+  | { kind: "builtin" }
+  | { kind: "webstore"; id: string }
+  | { kind: "url"; url: string };
 
 export type ExtensionEntry = {
   id: string;

@@ -43,6 +43,7 @@ import { nativeCommandReason } from '../../raccoon/command-policy'
 import { toast } from '../../shared/model/toast'
 import { ProfilePluginButtons } from '../PluginPanel/ProfilePluginButtons'
 import { AgentHistoryAction } from '../../raccoon/plugins/AgentHistoryAction'
+import { usePluginCatalog } from '../../raccoon/plugins/catalog'
 
 /// The side panel that shows one profile while the list stays in view
 /// (CONTEXT: Peek). It only shows: the header's Edit, and each section's,
@@ -128,6 +129,7 @@ export function ProfilePeek() {
     >
       <ProfilePeekHeader profile={shown} onClose={close} />
       <PeekBody>
+        <ProfilePeekContentHeader profileId={shown.id} />
         <PropertySheet>
           <PeekSection id="profile" title={t('peek.profile')} action={edit('basics')}>
             <ProfileDetails profile={shown} showExtensions={showExtensions} />
@@ -271,8 +273,6 @@ function ProfilePeekHeader({
       status={note ? <Tooltip content={note}>{pill}</Tooltip> : pill}
       extra={
         <>
-          <ProfilePluginButtons profileId={profile.id} className="max-w-[64px] shrink-0" />
-          <AgentHistoryAction kind="window" id={profile.id} compact />
           {/* Its word goes first when the header is tight; the tooltip says it then. */}
           <Tooltip
             content={nativeEditRefusal ?? (canEdit ? t('peek.edit') : t('peek.view'))}
@@ -365,5 +365,35 @@ function ProfilePeekHeader({
       closeShortcut={capOf(command('profile.closePeek'))}
       onClose={onClose}
     />
+  )
+}
+
+function ProfilePeekContentHeader({ profileId }: { profileId: string }) {
+  const t = useT()
+  const plugins = usePluginCatalog((state) => state.plugins)
+  if (!isNativeRaccoon()) return null
+  const hasTablePlugins = plugins.some(
+    (plugin) => plugin.enabled && plugin.state !== 'available' && plugin.ui?.profileTable,
+  )
+  const hasSalesAgent = plugins.some(
+    (plugin) =>
+      plugin.id === 'studio.sales-agent' &&
+      plugin.enabled &&
+      plugin.state !== 'available',
+  )
+  if (!hasTablePlugins && !hasSalesAgent) return null
+  return (
+    <div
+      data-peek-plugins
+      className="flex flex-wrap items-center justify-between gap-2 border-b border-stroke-soft-200 px-inset py-2.5"
+    >
+      <span className="text-section-label text-text-soft-400">
+        {t('profileTable.colPlugins')}
+      </span>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <ProfilePluginButtons profileId={profileId} variant="labeled" />
+        <AgentHistoryAction kind="window" id={profileId} compact />
+      </div>
+    </div>
   )
 }

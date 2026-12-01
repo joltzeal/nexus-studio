@@ -63,6 +63,10 @@ import {
 } from '../../../raccoon/plugins/vinted-accounts/api'
 import { usePluginTask } from '../usePluginTask'
 import {
+  PluginFileUploadField,
+  type SelectedUploadFileInfo,
+} from '../PluginUploadField'
+import {
   EMPTY_MAILBOX_ADVANCED_FILTERS,
   UNGROUPED_FILTER,
   filterMailboxRows,
@@ -120,6 +124,8 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
   const [authorizing, setAuthorizing] = useState<MailboxView | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState('')
+  const [importFileMeta, setImportFileMeta] =
+    useState<SelectedUploadFileInfo | null>(null)
   const [importTransport, setImportTransport] = useState<'graph' | 'imap'>('graph')
   const [importGroup, setImportGroup] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
@@ -466,6 +472,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
         `导入 ${result.total} 行 / 新增 ${result.inserted} / 跳过 ${result.skipped} / 问题明细 ${result.errors.length}${result.errors.length === 50 ? '（最多显示 50 条）' : ''}`,
       )
       setImportText('')
+      setImportFileMeta(null)
       setImportGroup('')
       setImportOpen(false)
       await refresh()
@@ -515,7 +522,10 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     setError(null)
     try {
       const text = await readMailboxImportFile(file)
-      if (task.current(token) && request === importRead.current) setImportText(text)
+      if (task.current(token) && request === importRead.current) {
+        setImportText(text)
+        setImportFileMeta({ name: file.name, size: file.size })
+      }
     } catch (cause) {
       if (task.current(token) && request === importRead.current)
         setError(cause instanceof Error ? cause.message : '文件读取失败')
@@ -1043,13 +1053,20 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
               onChange={(event) => setImportGroup(event.target.value)}
               hint="留空为未分组；输入新名称会为整批邮箱创建并使用该分组"
             />
-            <Input
-              inputSize="xsmall"
+            <PluginFileUploadField
               label="选择 UTF-8 TXT 文件"
-              type="file"
+              title="拖入 UTF-8 TXT 邮箱凭据文件，或从本机选择"
+              hint="支持 .txt 文本 / 每批最多 500 行 / 512 KiB"
               accept=".txt,text/plain"
               disabled={busy || readingFile}
-              onChange={(event) => void chooseImportFile(event.target.files?.[0])}
+              isLoading={readingFile}
+              selectedFile={importFileMeta}
+              onClear={() => {
+                importRead.current++
+                setImportFileMeta(null)
+                setImportText('')
+              }}
+              onFiles={(files) => void chooseImportFile(files[0])}
             />
             <Textarea
               label="四段资料"
@@ -1058,6 +1075,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
               disabled={busy || readingFile}
               onChange={(event) => {
                 importRead.current++
+                setImportFileMeta(null)
                 setImportText(event.target.value)
               }}
               hint="支持换行分隔，每批最多 500 行 / 512 KiB"

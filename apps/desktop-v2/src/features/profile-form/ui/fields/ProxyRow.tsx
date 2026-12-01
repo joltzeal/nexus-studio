@@ -1,32 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Badge, Button, Input, Popover } from '@proxyshard/shardx-ui-kit'
+import { Badge, Button, Input, Popover, Tooltip } from '@proxyshard/shardx-ui-kit'
 import { AddIcon, AlertIcon } from '../../../../shared/icons'
 import { CountryFlag } from '../../../../shared/ui/CountryFlag'
-import { ProxyFlag } from '../../../../shared/ui/ProxyFlag'
 import { ProtocolPill } from '../../../../shared/ui/ProtocolPill'
 import { ProxyAddress } from '../../../../shared/ui/ProxyAddress'
 import { PropertyButton, PropertyRow } from '../../../../shared/ui/peek'
 import { useT } from '../../../../shared/i18n'
 import { proxyMissing, useProfile } from '../../../../entities/profile'
+import { teamRefusal, useInTeam, useRightsChange } from '../../../../entities/space'
 import {
-  bindRefusal,
-  teamRefusal,
-  useInTeam,
-  useRightsChange,
-} from '../../../../entities/space'
-import {
-  duplicateLabels,
-  proxyAddressHint,
+  pendingProxyIds,
   proxyBulkParse,
-  proxyLabel,
   useProxy,
   type ProxyEntry,
 } from '../../../../entities/proxy'
+import {
+  PoolProxyTooltipContent,
+  useResolvedPoolProxy,
+} from '../../../manage-profiles/ui/PoolProxyCell'
 import {
   ProxyChoiceList,
   usePoolProxyLabel,
   useWorkspaceProxyPool,
 } from '../../../manage-profiles/ui/ProxyChoiceList'
+import { useProxyOptions } from '../../../manage-profiles/ui/ProxySelect'
 import { isNativeRaccoon } from '../../../../raccoon/runtime'
 
 /** The choice that stands for the form's proxy still to be added. */
@@ -71,6 +68,7 @@ export function ProxyRow({
   newLine = '',
   onNewLine,
   keep = null,
+  currentProfileId = null,
 }: {
   value: string | null
   onChange: (id: string | null) => void
@@ -78,17 +76,22 @@ export function ProxyRow({
   onNewLine: (line: string) => void
   /** The profile's current unresolved or plugin proxy, addressed by profile id. */
   keep?: { id: string; label: string } | null
+  currentProfileId?: string | null
 }) {
   const t = useT()
   const projectedProxies = useProfile((s) => s.proxies)
   const libraryProxies = useProxy((s) => s.proxies)
-  const proxies = isNativeRaccoon() ? libraryProxies : projectedProxies
-  const profiles = useProfile((s) => s.profiles)
+  const rawProxies = isNativeRaccoon() ? libraryProxies : projectedProxies
+  const proxies = useMemo(
+    () => rawProxies.filter((item) => !pendingProxyIds.has(item.id)),
+    [rawProxies],
+  )
   const [open, setOpen] = useState(false)
   const [adding, setAdding] = useState(false)
   const anchor = useRef<HTMLButtonElement>(null)
   const pending = useParsedLine(newLine)
   const poolLabel = usePoolProxyLabel(value)
+  const poolInfo = useResolvedPoolProxy(value)
   const allowPool = useWorkspaceProxyPool()
   const proxy = value ? proxies.find((p) => p.id === value) : undefined
   // In a team a proxy off this member's list is one they may not see: it comes with the profile.
@@ -100,13 +103,12 @@ export function ProxyRow({
   // A team's new proxy needs Create on it (doors.rs InlineProxy).
   const noCreate = !!teamRefusal('create')
   const addLabel = t('profileForm.addNewProxy')
+  const baseOptions = useProxyOptions(open ? proxies : [], kept ? null : value, {
+    currentProfileId,
+  })
   // Built only while the picker is open: 1,000 proxies are 1,000 rows (PERF-15).
   const options = useMemo(() => {
     if (!open) return []
-    const usedBy = new Map<string, number>()
-    for (const p of profiles)
-      if (p.proxy_id) usedBy.set(p.proxy_id, (usedBy.get(p.proxy_id) ?? 0) + 1)
-    const shared = duplicateLabels(proxies)
     return [
       ...(newLine
         ? [
@@ -120,38 +122,9 @@ export function ProxyRow({
       ...(keep
         ? [{ value: keep.id, label: keep.label, hint: t('raccoon.proxyPool.currentHint') }]
         : []),
-      ...proxies.map((p) => {
-        const n = p.id === value ? 0 : (usedBy.get(p.id) ?? 0)
-        const label = proxyLabel(p)
-        const isShared = shared.has(label)
-        const used =
-          n === 1 ? t('peek.proxyUsedByOne') : n > 1 ? t('peek.proxyUsedBy', { n }) : null
-        const refused = team && p.id !== value ? bindRefusal(p.id) : null
-        if (refused)
-          return {
-            value: p.id,
-            label,
-            hint: refused,
-            disabled: true,
-            icon: <ProxyFlag cc={p.country} height={14} />,
-            keywords: [p.host, p.country, p.kind].filter(Boolean),
-          }
-        return {
-          value: p.id,
-          label,
-          // Taken by other profiles says so (O9b: two profiles behind one IP);
-          // a free one shows its address. A name another proxy has too shows
-          // the address and country first, to tell them apart (owner item 11),
-          // and still says so when it is taken.
-          hint: isShared
-            ? [proxyAddressHint(p, true), used].filter(Boolean).join(', ')
-            : (used ?? `${p.host}:${p.port}`),
-          icon: <ProxyFlag cc={p.country} height={14} />,
-          keywords: [p.host, p.country, p.kind].filter(Boolean),
-        }
-      }),
+      ...baseOptions,
     ]
-  }, [open, proxies, profiles, value, newLine, pending, t, team, keep])
+  }, [open, baseOptions, newLine, pending, t, keep])
   const close = () => {
     setOpen(false)
     anchor.current?.focus()
@@ -180,6 +153,33 @@ export function ProxyRow({
                   {t('profileForm.newProxy')}
                 </Badge>
               </>
+            ) : poolInfo?.row ? (
+              <Tooltip
+                warm={false}
+                delay={250}
+                content={<PoolProxyTooltipContent info={poolInfo} t={t} />}
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  {poolInfo.countryCode && (
+                    <CountryFlag cc={poolInfo.countryCode} height={14} />
+                  )}
+                  <span className="min-w-0 truncate">
+                    {poolInfo.hasCustomName
+                      ? poolInfo.customName
+                      : `${poolInfo.row.host}:${poolInfo.row.port}`}
+                  </span>
+                  <ProtocolPill
+                    kind={
+                      poolInfo.row.schemes[0] === 'socks5' ||
+                      poolInfo.row.schemes[0] === 'socks5h'
+                        ? 'socks5'
+                        : poolInfo.row.schemes[0] === 'https'
+                          ? 'https'
+                          : 'http'
+                    }
+                  />
+                </span>
+              </Tooltip>
             ) : poolLabel ? (
               <span className="truncate">{poolLabel}</span>
             ) : kept ? (
@@ -219,7 +219,7 @@ export function ProxyRow({
             align="start"
             aria-label={adding ? addLabel : t('peek.proxy')}
           >
-            <div style={{ width: 320 }}>
+            <div className="w-[360px]">
               {adding ? (
                 <NewLinePanel
                   initial={newLine}
@@ -237,6 +237,7 @@ export function ProxyRow({
                     options={options}
                     value={newLine ? NEW : (value ?? '')}
                     allowPool={allowPool}
+                    currentProfileId={currentProfileId}
                     autoFocus
                     onChange={(v: string) => {
                       if (v !== NEW && ((v || null) !== value || newLine))

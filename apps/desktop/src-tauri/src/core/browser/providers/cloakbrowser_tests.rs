@@ -1370,3 +1370,42 @@ fn runtime_window_envelope_excludes_workbench_only_fields_and_keeps_operator_arg
     assert!(!settings.contains_key("shardbrowserCamera"));
     assert!(!settings.contains_key("bitbrowser"));
 }
+
+#[test]
+fn manual_launch_rejects_automation_sessions_while_on_demand_automation_enables_them() {
+    let (_root, provider, record) = prepared_fixture();
+    let direct = resolved(ProxyMode::Direct, None);
+
+    provider
+        .start_profile(&connection(), &record, &direct)
+        .unwrap();
+    let manual_receipt = provider.read_running_receipt(&record.id).unwrap().unwrap();
+    assert!(manual_receipt.manual);
+    assert_eq!(
+        provider
+            .automation_session(&connection(), &record)
+            .err()
+            .unwrap()
+            .code,
+        "unavailable"
+    );
+    assert_eq!(
+        provider
+            .automation_cdp(&connection(), &record)
+            .err()
+            .unwrap()
+            .code,
+        "unavailable"
+    );
+    provider.stop_profile(&connection(), &record).unwrap();
+
+    provider
+        .start_profile_with_mode(&connection(), &record, &direct, None, false, true, &|| {
+            false
+        })
+        .unwrap();
+    let auto_receipt = provider.read_running_receipt(&record.id).unwrap().unwrap();
+    assert!(!auto_receipt.manual);
+    assert!(provider.automation_session(&connection(), &record).is_ok());
+    provider.stop_profile(&connection(), &record).unwrap();
+}

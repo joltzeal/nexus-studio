@@ -1,8 +1,8 @@
-import { useRef, useState, type DragEvent } from 'react'
-import { Button, IconButton, Input, cn } from '@proxyshard/shardx-ui-kit'
+import { Button, IconButton, cn } from '@proxyshard/shardx-ui-kit'
 import type { InitialImage } from '../../../raccoon/plugins/ai-image/reference-transfer'
 import type { StoredFile } from '../../../raccoon/plugins/ai-image/types'
 import { CloseIcon, UploadIcon } from '../../../shared/icons'
+import { PluginImageUploadField } from '../PluginUploadField'
 import { RecordImage } from './RecordImage'
 
 export interface Reference {
@@ -27,68 +27,20 @@ export function AddReference({
   disabled: boolean
   onFiles: (files: File[]) => void
 }) {
-  const input = useRef<HTMLInputElement>(null)
-  const [dragging, setDragging] = useState(false)
-  const full = count >= limit
-  function files(event: DragEvent<HTMLElement>) {
-    event.preventDefault()
-    setDragging(false)
-    if (disabled || full) return
-    const selected = [...event.dataTransfer.files]
-    if (selected.length > 0) onFiles(selected)
-  }
   return (
-    <section
-      aria-label="添加参考图片"
-      aria-busy={disabled || undefined}
-      className={cn(
-        'flex flex-wrap items-center gap-3 rounded-control border border-dashed border-stroke-soft-200 p-3',
-        dragging && !disabled && !full && 'border-primary-base bg-primary-tint',
-      )}
-      onDragOver={(event) => {
-        event.preventDefault()
-        event.dataTransfer.dropEffect = disabled || full ? 'none' : 'copy'
-        if (!disabled && !full) setDragging(true)
-      }}
-      onDragLeave={() => setDragging(false)}
-      onDrop={files}
-    >
-      <span className="flex size-[36px] shrink-0 items-center justify-center rounded-full bg-bg-weak-50 text-text-soft-400">
-        <UploadIcon className="size-[16px]" />
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="m-0 text-body text-text-strong-950">
-          {full ? '已达到参考图上限' : '拖入图片，或从本机选择'}
-        </p>
-        <p className="m-0 mt-0.5 text-help text-text-sub-600">
-          PNG、JPEG、WebP / 单张最多 8 MiB / 已选择 {count}/{limit} 张
-        </p>
-      </div>
-      <Button
-        size="xsmall"
-        mode="stroke"
-        variant="neutral"
-        disabled={disabled || full}
-        onClick={() => input.current?.click()}
-      >
-        选择图片
-      </Button>
-      <Input
-        ref={input}
-        wrapperClassName="sr-only"
-        type="file"
-        accept="image/jpeg,image/png,image/webp"
-        multiple={limit > 1}
-        disabled={disabled || full}
-        tabIndex={-1}
-        aria-label="选择本地参考图片"
-        onChange={(event) => {
-          const selected = [...(event.target.files ?? [])]
-          event.target.value = ''
-          if (selected.length > 0) onFiles(selected)
-        }}
-      />
-    </section>
+    <PluginImageUploadField
+      ariaLabel="添加参考图片"
+      inputAriaLabel="选择本地参考图片"
+      title="拖入图片，或从本机选择"
+      fullTitle="已达到参考图上限"
+      buttonLabel="选择图片"
+      hint={`PNG、JPEG、WebP / 单张最多 8 MiB / 已选择 ${count}/${limit} 张`}
+      accept="image/jpeg,image/png,image/webp"
+      count={count}
+      limit={limit}
+      disabled={disabled}
+      onFiles={onFiles}
+    />
   )
 }
 

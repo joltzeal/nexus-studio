@@ -52,7 +52,7 @@ use rand::{seq::SliceRandom, SeedableRng};
 use serde_json::Value;
 
 pub use auto_resolve::{has_auto_fields, resolve_auto_fields};
-pub use browser::{Browser, BrowserSession, LaunchOptions, WebRtcMode};
+pub use browser::{singleton_lock_held, Browser, BrowserSession, LaunchOptions, WebRtcMode};
 #[cfg(feature = "control")]
 pub use chromiumoxide;
 #[cfg(feature = "control")]
@@ -503,6 +503,43 @@ impl ShardX {
             return Err(anyhow!(
                 "CDP endpoint unavailable — engine failed to expose remote-debugging port"
             ));
+        }
+        Ok(session)
+    }
+
+    /// Launch a locally pinned identity in pure manual mode (`cdp = false`),
+    /// omitting `--remote-debugging-*` and `--shardx-automation`, and confirming
+    /// startup via PID + `SingletonLock`.
+    pub async fn launch_pinned(
+        &self,
+        profile: Profile,
+        mut opts: LaunchOptions,
+    ) -> Result<BrowserSession> {
+        opts.cdp = false;
+        let mut session = self.browser.launch_pinned(profile, opts).await?;
+        if let Err(err) = browser::wait_for_singleton_lock(&mut session, 15_000).await {
+            let _ = session.stop().await;
+            return Err(err);
+        }
+        Ok(session)
+    }
+
+    /// Launch a locally pinned identity in pure manual mode (`cdp = false`) and
+    /// abandon the launch if `cancelled` becomes true before process spawn.
+    pub async fn launch_pinned_checked(
+        &self,
+        profile: Profile,
+        mut opts: LaunchOptions,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<BrowserSession> {
+        opts.cdp = false;
+        let mut session = self
+            .browser
+            .launch_pinned_checked(profile, opts, cancelled)
+            .await?;
+        if let Err(err) = browser::wait_for_singleton_lock(&mut session, 15_000).await {
+            let _ = session.stop().await;
+            return Err(err);
         }
         Ok(session)
     }

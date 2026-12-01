@@ -14,6 +14,7 @@ import {
 import { callPlugin } from '../call'
 import { PROXY_PLUGIN_ID } from './model'
 import { array, object } from './parse'
+import { invalidateProxyPoolCache } from './pool-cache'
 
 export const PROXY_PRODUCT_LABELS: Record<ProxyProduct, string> = {
   residential: '住宅代理',
@@ -58,8 +59,8 @@ export const proxySiteApi = {
     call('proxy.providerSubscriptions.list', {}, (value) =>
       array(object(value).items, (item) => ProviderSubscriptionSchema.parse(item)),
     ),
-  saveAccount: (input: ProviderAccountInput) =>
-    call(
+  saveAccount: async (input: ProviderAccountInput) => {
+    const result = await call(
       'proxy.providerAccounts.save',
       ProviderAccountInputSchema.parse(input),
       (value) => {
@@ -68,22 +69,30 @@ export const proxySiteApi = {
           throw new Error('服务商接入保存结果无效')
         return saved
       },
-    ),
-  deleteAccount: (id: string) =>
-    call(
+    )
+    invalidateProxyPoolCache()
+    return result
+  },
+  deleteAccount: async (id: string) => {
+    await call(
       'proxy.providerAccounts.delete',
       ProviderIdInputSchema.parse({ id }),
       confirmedRemoval,
-    ),
-  sync: (id: string) =>
-    call(
+    )
+    invalidateProxyPoolCache()
+  },
+  sync: async (id: string) => {
+    const result = await call(
       'proxy.providerAccounts.sync',
       ProviderIdInputSchema.parse({ id }),
       (value) => ProviderSyncResultSchema.parse(value),
       60_000,
-    ),
-  saveManual: (input: ManualProviderSubscriptionInput) =>
-    call(
+    )
+    invalidateProxyPoolCache()
+    return result
+  },
+  saveManual: async (input: ManualProviderSubscriptionInput) => {
+    const result = await call(
       'proxy.providerSubscriptions.manual',
       ManualProviderSubscriptionInputSchema.parse(input),
       (value) => {
@@ -96,11 +105,16 @@ export const proxySiteApi = {
           throw new Error('手动订阅保存结果无效')
         return saved
       },
-    ),
-  deleteSubscription: (id: string) =>
-    call(
+    )
+    invalidateProxyPoolCache()
+    return result
+  },
+  deleteSubscription: async (id: string) => {
+    await call(
       'proxy.providerSubscriptions.delete',
       ProviderIdInputSchema.parse({ id }),
       confirmedRemoval,
-    ),
+    )
+    invalidateProxyPoolCache()
+  },
 }

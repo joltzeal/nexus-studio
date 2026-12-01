@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import {
   Alert,
   Button,
@@ -14,6 +14,7 @@ import type {
 } from '@nexus/plugin-contracts/account-pool'
 import { toast } from '../../../shared/model/toast'
 import type { AccountPoolClient } from '../../../raccoon/plugins/account-pool/api'
+import { PluginFileUploadField } from '../PluginUploadField'
 
 function triggerBrowserDownload(payload: AccountFilePayload) {
   const bytes = Uint8Array.from(atob(payload.base64), (c) => c.charCodeAt(0))
@@ -69,7 +70,6 @@ export function AccountSpreadsheetModal({
   const [report, setReport] = useState<AccountImportReport | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const fileRef = useRef<HTMLInputElement>(null)
 
   const targetPlatform =
     platforms.find((p) => p.id === platformId) ?? platforms[0] ?? null
@@ -220,27 +220,22 @@ export function AccountSpreadsheetModal({
             </Button>
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-tile bg-bg-weak-50 p-3">
-            <span className="min-w-0 truncate text-secondary text-text-sub-600">
-              {chosenFile
-                ? `已选择：${chosenFile.name}`
-                : '请选择 .xlsx 或 .csv 文件（上限 512 KB）'}
-            </span>
-            <Button
-              size="xsmall"
-              mode="stroke"
-              variant="neutral"
-              disabled={busy}
-              onClick={() => fileRef.current?.click()}
-            >
-              选择本地文件
-            </Button>
-          </div>
-
-          <FileTriggerInput
-            inputRef={fileRef}
-            onPickFile={(file) => {
-              setChosenFile(file)
+          <PluginFileUploadField
+            label="上传账号表格"
+            title="拖入 .xlsx 或 .csv 表格文件，或从本机选择"
+            hint="支持 .xlsx 与 .csv 格式 / 单个文件上限 512 KB"
+            buttonLabel="选择本地文件"
+            accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            disabled={busy}
+            selectedFile={
+              chosenFile ? { name: chosenFile.name, size: chosenFile.size } : null
+            }
+            onClear={() => {
+              setChosenFile(null)
+              setReport(null)
+            }}
+            onFiles={(files) => {
+              setChosenFile(files[0] ?? null)
               setReport(null)
             }}
           />
@@ -278,44 +273,5 @@ export function AccountSpreadsheetModal({
         </div>
       )}
     </DialogModal>
-  )
-}
-
-function FileTriggerInput({
-  inputRef,
-  onPickFile,
-}: {
-  inputRef: React.RefObject<HTMLInputElement | null>
-  onPickFile: (file: File | null) => void
-}) {
-  return (
-    <span className="sr-only">
-      <HiddenNativeFilePicker inputRef={inputRef} onPickFile={onPickFile} />
-    </span>
-  )
-}
-
-function HiddenNativeFilePicker({
-  inputRef,
-  onPickFile,
-}: {
-  inputRef: React.RefObject<HTMLInputElement | null>
-  onPickFile: (file: File | null) => void
-}) {
-  return (
-    <div
-      ref={(node) => {
-        if (!node || node.firstChild) return
-        const el = document.createElement('input')
-        el.type = 'file'
-        el.accept =
-          '.csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        el.onchange = () => {
-          onPickFile(el.files?.[0] ?? null)
-        }
-        ;(inputRef as { current: HTMLInputElement | null }).current = el
-        node.appendChild(el)
-      }}
-    />
   )
 }

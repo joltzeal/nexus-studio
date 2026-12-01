@@ -16,14 +16,15 @@ const looksLikeLine = (q: string) => /\S:\d{1,5}(?!\d)/.test(q) || q.includes(":
 /// highlighted, type a name, a host or a country, the arrows, Enter binds. A
 /// pasted proxy line that matches nothing is the last row: "Add proxy “…”"
 /// saves it and binds it.
-export function ProxyPicker({ value, proxies, onPick, footer }: {
+export function ProxyPicker({ value, proxies, onPick, footer, currentProfileId }: {
   value: string | null;
   proxies: ProxyEntry[];
   onPick: (id: string | null) => void;
   footer?: ReactNode;
+  currentProfileId?: string | null;
 }) {
   const t = useT();
-  const options = useProxyOptions(proxies, value);
+  const options = useProxyOptions(proxies, value, { currentProfileId });
   useRightsChange();
   const allowPool = useWorkspaceProxyPool();
   const adding = useRef(false);
@@ -52,6 +53,7 @@ export function ProxyPicker({ value, proxies, onPick, footer }: {
       options={options}
       value={value}
       allowPool={allowPool}
+      currentProfileId={currentProfileId}
       onChange={onPick}
       // A team's new proxy needs Create on it (doors.rs proxy_save).
       create={!teamRefusal("create") ? (line) => { void add(line); } : undefined}

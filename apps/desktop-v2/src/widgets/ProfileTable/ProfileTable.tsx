@@ -7,7 +7,7 @@ import { useLang, useT } from "../../shared/i18n";
 import { ListHeader, useAutoWidths, type ColumnSort } from "../../shared/ui/listHeader";
 import {
   rowKey, setOnRestored, useListSearch, useProfile, useProfileUi, useProfileLayout, useSizingRows, useVisible, useProxyMap,
-  useProfileColumnsApi, PROFILE_COLUMNS, PROFILE_FLOATING_ACTIONS, PROFILE_SORTS, type ProfileColumnId, type ProfileMeta,
+  useProfileColumnsApi, pluginsColumnWidth, PROFILE_COLUMNS, PROFILE_FLOATING_ACTIONS, PROFILE_SORTS, type ProfileColumnId, type ProfileMeta,
 } from "../../entities/profile";
 import { tagsOf, useTags } from "../../entities/tag";
 import type { ProxyEntry } from "../../entities/proxy";
@@ -94,15 +94,16 @@ export function ProfileTable({ loading }: { loading: boolean }) {
   // fits, and so the widths, follow an hour clock (review M1).
   const hour = useMinuteClock((m) => Math.floor(m / 3_600_000));
   const pluginCount = usePluginCatalog((state) => state.plugins.filter((plugin) => plugin.enabled && plugin.state !== 'available' && plugin.ui?.profileTable).length);
+  const pluginsFitWidth = pluginsColumnWidth(pluginCount);
   const fits = useMemo(
-    () => ({ ...profileFits({ proxyOf: (id) => proxyMap[id], tagsOf: (id) => tagsOf(id, { tags, byProfile }), lang, now: Date.now() }), plugins: () => Math.max(0, pluginCount * 28 - 4) }),
+    () => ({ ...profileFits({ proxyOf: (id) => proxyMap[id], tagsOf: (id) => tagsOf(id, { tags, byProfile }), lang, now: Date.now() }), plugins: () => pluginsFitWidth }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `hour` moves `now` on
-    [proxyMap, tags, byProfile, lang, hour, pluginCount],
+    [proxyMap, tags, byProfile, lang, hour, pluginsFitWidth],
   );
   const folded = useMemo(
-    () => profileFolded({ proxyOf: (id) => proxyMap[id], tagsOf: (id) => tagsOf(id, { tags, byProfile }), lang, now: Date.now() }),
+    () => ({ ...profileFolded({ proxyOf: (id) => proxyMap[id], tagsOf: (id) => tagsOf(id, { tags, byProfile }), lang, now: Date.now() }), plugins: () => pluginsFitWidth }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `hour` moves `now` on
-    [proxyMap, tags, byProfile, lang, hour],
+    [proxyMap, tags, byProfile, lang, hour, pluginsFitWidth],
   );
   useAutoWidths({
     defs: PROFILE_COLUMNS,

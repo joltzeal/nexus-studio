@@ -105,11 +105,11 @@ rtk proxy pnpm run market:publish --catalog catalog-v2.json --dry-run
 
 ## 官方插件接入
 
-官方 `catalog-v2.json` 使用独立的目录签名密钥，为 12 个付费包声明卡密授权，`studio.account-pool` 作为免费官方基础插件发布（`requiresLicense: false`）。
+官方 `catalog-v2.json` 使用独立的目录签名密钥，为全部 13 个官方第一方包声明卡密授权（`requiresLicense: true`）。
 
 | 插件 ID                    | 包版本  | 插件最低主程序版本 | 付费门禁 |
 | -------------------------- | ------- | ------------------ | -------- |
-| `studio.account-pool`      | `1.0.0` | `0.2.15`           | 否       |
+| `studio.account-pool`      | `1.0.0` | `0.2.15`           | 是       |
 | `studio.address-generator` | `1.3.0` | `0.1.43`           | 是       |
 | `studio.ai-image`          | `1.6.5` | `0.1.38`           | 是       |
 | `studio.email`             | `1.2.1` | `0.1.35`           | 是       |

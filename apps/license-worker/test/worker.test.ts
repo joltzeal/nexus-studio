@@ -97,6 +97,7 @@ beforeEach(async () => {
     '0001_init.sql',
     '0002_all_plugin_products.sql',
     '0003_virtual_cards_product.sql',
+    '0004_account_pool_product.sql',
   ]) {
     const migration = await readFile(
       fileURLToPath(new URL(`../migrations/${migrationName}`, import.meta.url)),
@@ -151,6 +152,7 @@ describe('license Worker with D1', () => {
 
   it('issues plugin-scoped cards for all first-party plugin SKUs', async () => {
     const plugins = [
+      'studio.account-pool',
       'studio.address-generator',
       'studio.ai-image',
       'studio.email',
@@ -200,9 +202,9 @@ describe('license Worker with D1', () => {
     const { products } = (await listResponse.json()) as {
       products: Array<{ sku: string; pluginId: string }>
     }
-    expect(products).toHaveLength(36)
+    expect(products).toHaveLength(39)
     expect(products.some((row) => row.pluginId === 'raccoon.laboratory')).toBe(false)
-    expect(products.some((row) => row.pluginId === 'studio.account-pool')).toBe(false)
+    expect(products.some((row) => row.pluginId === 'studio.account-pool')).toBe(true)
 
     const unredeemed = await issueCard('sim8-month')
     const revokeUnused = await call('/v1/admin/cards/revoke', { card: unredeemed })

@@ -36,10 +36,9 @@ offlineUntil, refreshAfter, revision, keyId, issuerId
 已安装插件由宿主监督循环在后台续租。
 
 `apps/license-worker` 已部署 Worker 和 D1，提供管理员发卡、单设备兑换、
-设备签名刷新、撤销与签名租约。Desktop 宿主对 12 个付费第一方插件独立执行授权门禁
-（基础账号池 `studio.account-pool` 为免费官方插件，不设付费门禁），
+设备签名刷新、撤销与签名租约。Desktop 宿主对全部 13 个付费第一方插件独立执行授权门禁，
 覆盖安装、启动、重启、调用与 Agent gateway；插件中心提供逐插件激活入口。
-本轮代码尚未做桌面发行安装验证，不能把现有已发布应用描述为已支持付费插件。
+本轮代码尚未做桌面发行安装验证，不能把现有已发布应用描述为已支持新增付费插件门禁。
 卡网回调、续费与换机尚未接入；R2 插件包沿用内置盐值加密，
 不能用作付费插件的可靠防复制措施。
 
@@ -48,10 +47,11 @@ offlineUntil, refreshAfter, revision, keyId, issuerId
 同设备卡密恢复、设备签名刷新和签名租约；卡网回调、订单核验、续费、
 换机和独立包密钥仍为后续设计。
 
-所有付费第一方插件均有月、季、年套餐（15 / 30 / 100 元），SKU slug 如下（`studio.account-pool` 免费无门禁）：
+所有 13 个付费第一方插件均有月、季、年套餐（15 / 30 / 100 元），SKU slug 如下：
 
 | 插件 ID                    | SKU slug            |
 | -------------------------- | ------------------- |
+| `studio.account-pool`      | `account-pool`      |
 | `studio.address-generator` | `address-generator` |
 | `studio.ai-image`          | `ai-image`          |
 | `studio.email`             | `email`             |
@@ -65,10 +65,10 @@ offlineUntil, refreshAfter, revision, keyId, issuerId
 | `studio.virtual-cards`     | `virtual-cards`     |
 | `studio.window-sync`       | `window-sync`       |
 
-套餐 SKU 由 `<slug>-month`、`<slug>-quarter`、`<slug>-year` 组成。
+套餐 SKU 由 `<slug>-month`、`<slug>-quarter`、`<slug>-year` 组成（`0004_account_pool_product.sql` 待刷新 Wrangler 登录态后推送远端 D1）。
 插件门禁服务部署于 Cloudflare 账户 `bravesfly@hotmail.com`（`aad2ea366b599f9857806bc75d220e5f`）下的
 `raccoon-plugin-license`（`https://raccoon-plugin-license.maridar.workers.dev`，D1 `raccoon-plugin-license`）。
-操作员发卡可使用本地交互式终端程序 `rtk proxy pnpm run gate:tui`（`tools/gate-issuer-tui/`）或
+操作员发卡可使用本地交互式终端程序 `pnpm run gate:tui`（`tools/gate-issuer-tui/`，自动合并线上 `/v1/admin/products` 与本地新插件清单）或
 `apps/license-worker/scripts/issue-cards.mjs`；凭据与安全说明保存在仓库外的
 `~/.config/raccoon/license-worker/`。
 
@@ -138,7 +138,7 @@ Worker 用 Ed25519 私钥签发固定版本的租约，Desktop 内置轮换公�
 
 ## 宿主强制门禁（付费插件）
 
-宿主使用编译入应用的 12 个付费第一方插件 ID 清单判定收费范围（`studio.account-pool` 仅限制官方目录身份发布、不加入收费门禁），未知和第三方 ID
+宿主使用编译入应用的 13 个付费第一方插件 ID 清单判定收费范围，未知和第三方 ID
 不因命名空间而被错误加锁。该固定清单不依赖可编辑 UI 或未签名 `catalog.json`；
 新增付费第一方插件必须同步更新 Rust 清单、市场配置、Worker SKU 与回归测试。
 

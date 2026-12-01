@@ -45,9 +45,47 @@ const CANCELLED: &str = "the update was cancelled";
 const LOAD_WAIT_MESSAGE: &str =
     "扩展仍被正在运行或状态未确认的 Profile 使用，已保留更新并等待 Profile 停止";
 
+pub const BUILTIN_COMPANION_ID: &str = "raccoon-companion";
+
+const BUILTIN_COMPANION_FILES: &[(&str, &[u8])] = &[
+    (
+        "manifest.json",
+        include_bytes!("../../../../../extensions/raccoon-companion/manifest.json"),
+    ),
+    (
+        "raccoon-companion.html",
+        include_bytes!("../../../../../extensions/raccoon-companion/raccoon-companion.html"),
+    ),
+    (
+        "raccoon-companion-sw.js",
+        include_bytes!("../../../../../extensions/raccoon-companion/raccoon-companion-sw.js"),
+    ),
+    (
+        "raccoon-companion.js",
+        include_bytes!("../../../../../extensions/raccoon-companion/raccoon-companion.js"),
+    ),
+    (
+        "raccoon-companion.css",
+        include_bytes!("../../../../../extensions/raccoon-companion/raccoon-companion.css"),
+    ),
+    (
+        "icons/32.png",
+        include_bytes!("../../../../../extensions/raccoon-companion/icons/32.png"),
+    ),
+    (
+        "icons/128.png",
+        include_bytes!("../../../../../extensions/raccoon-companion/icons/128.png"),
+    ),
+    (
+        "fonts/InterVariable.woff2",
+        include_bytes!("../../../../../apps/desktop-v2/src/app/fonts/InterVariable.woff2"),
+    ),
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExtensionSource {
+    Builtin,
     Webstore { id: String },
     Url { url: String },
 }
@@ -439,8 +477,12 @@ pub(crate) fn validate_profile_selection(
         return Ok(());
     }
     let workspace = provider_workspace(provider_root)?;
+    let library = library_dir_at(&workspace, connection_id, true)?;
     let db =
         open_database(&crate::core::workspace_paths::database_path(&workspace)).map_err(storage)?;
+    if ids.iter().any(|id| id == BUILTIN_COMPANION_ID) {
+        ensure_builtin_extension_unlocked(&library, &db, connection_id)?;
+    }
     for id in ids {
         let found = db
             .query_row(
@@ -456,6 +498,89 @@ pub(crate) fn validate_profile_selection(
                 "所选扩展已不在 ShardBrowser 扩展库中，请重新选择",
             ));
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn profile_has_companion_extension(record: &WindowRecord) -> bool {
+    selected_ids(record)
+        .map(|ids| ids.iter().any(|id| id == BUILTIN_COMPANION_ID))
+        .unwrap_or(false)
+}
+
+pub(crate) fn companion_extension_root(
+    provider_root: &Path,
+    connection_id: &str,
+) -> BrowserResult<PathBuf> {
+    let workspace = provider_workspace(provider_root)?;
+    let library = library_dir_at(&workspace, connection_id, true)?;
+    let path = manifest_root(&library.join(BUILTIN_COMPANION_ID))?;
+    validate_live_root(&library, &path)?;
+    Ok(path)
+}
+
+fn ensure_builtin_extension_unlocked(
+    library: &Path,
+    db: &Connection,
+    connection_id: &str,
+) -> BrowserResult<()> {
+    let root = library.join(BUILTIN_COMPANION_ID);
+    ensure_directory(&root)?;
+    for (relative, contents) in BUILTIN_COMPANION_FILES {
+        let destination = root.join(relative);
+        if let Some(parent) = destination.parent() {
+            ensure_directory(parent)?;
+        }
+        let up_to_date = match fs::symlink_metadata(&destination) {
+            Ok(meta)
+                if meta.is_file()
+                    && !meta.file_type().is_symlink()
+                    && meta.len() == contents.len() as u64 =>
+            {
+                fs::read(&destination)
+                    .map(|existing| existing.as_slice() == *contents)
+                    .unwrap_or(false)
+            }
+            Ok(meta) if meta.file_type().is_symlink() || meta.is_dir() => {
+                return Err(storage("内置扩展目录包含异常节点"));
+            }
+            _ => false,
+        };
+        if !up_to_date {
+            fs::write(&destination, contents).map_err(storage)?;
+        }
+    }
+    let existing = db
+        .query_row(
+            "SELECT record_json FROM shardbrowser_extensions WHERE connection_id=?1 AND id=?2",
+            params![connection_id, BUILTIN_COMPANION_ID],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(storage)?;
+    let needs_row = match existing {
+        None => true,
+        Some(raw) => serde_json::from_str::<StoredExtension>(&raw)
+            .map(|stored| stored.source != Some(ExtensionSource::Builtin))
+            .unwrap_or(true),
+    };
+    if needs_row {
+        let stored = StoredExtension {
+            v: RECORD_VERSION,
+            added_at: stamp(),
+            source: Some(ExtensionSource::Builtin),
+        };
+        db.execute(
+            "INSERT INTO shardbrowser_extensions(connection_id,id,record_json)
+             VALUES(?1,?2,?3)
+             ON CONFLICT(connection_id,id) DO UPDATE SET record_json=excluded.record_json",
+            params![
+                connection_id,
+                BUILTIN_COMPANION_ID,
+                serde_json::to_string(&stored).map_err(storage)?
+            ],
+        )
+        .map_err(storage)?;
     }
     Ok(())
 }
@@ -952,6 +1077,9 @@ pub(crate) fn list_internal(
 ) -> BrowserResult<Vec<ExtensionEntry>> {
     let library = library_dir(service, connection_id)?;
     let db = open_database(&service.store.database_path()).map_err(storage)?;
+    service.shard.with_extension_library_lock(|| {
+        ensure_builtin_extension_unlocked(&library, &db, connection_id)
+    })?;
     let mut query = db
         .prepare(
             "SELECT id,record_json FROM shardbrowser_extensions
@@ -2377,6 +2505,8 @@ fn update_view(
                 ExtensionUpdateState::Waiting
             }
         }
+    } else if matches!(stored.source, Some(ExtensionSource::Builtin)) {
+        ExtensionUpdateState::Current
     } else if !matches!(stored.source, Some(ExtensionSource::Webstore { .. })) {
         ExtensionUpdateState::Unlinked
     } else if record.error.is_some() {
@@ -2402,6 +2532,9 @@ pub(crate) fn updates_internal(
 ) -> BrowserResult<Vec<ExtensionUpdate>> {
     let library = library_dir(service, connection_id)?;
     let db = open_database(&service.store.database_path()).map_err(storage)?;
+    service.shard.with_extension_library_lock(|| {
+        ensure_builtin_extension_unlocked(&library, &db, connection_id)
+    })?;
     let mut query = db
         .prepare(
             "SELECT id FROM shardbrowser_extensions
@@ -2547,6 +2680,12 @@ pub(crate) fn delete_internal(
     if !valid_id(id) {
         return Err(invalid("扩展标识无效"));
     }
+    if id == BUILTIN_COMPANION_ID {
+        return Err(BrowserError::new(
+            "permission_denied",
+            "内置扩展不可从扩展库移除；如需停用请在对应 Profile 的扩展设置中取消勾选",
+        ));
+    }
     let library = library_dir(service, connection_id)?;
     let connection = connection(service, connection_id)?;
     service.shard.with_extension_library_lock(|| {
@@ -2566,7 +2705,13 @@ pub(crate) fn delete_internal(
         }
         let db_path = service.store.database_path();
         let mut db = open_database(&db_path).map_err(storage)?;
-        stored_extension(&db, connection_id, id)?;
+        let stored = stored_extension(&db, connection_id, id)?;
+        if matches!(stored.source, Some(ExtensionSource::Builtin)) {
+            return Err(BrowserError::new(
+                "permission_denied",
+                "内置扩展不可从扩展库移除；如需停用请在对应 Profile 的扩展设置中取消勾选",
+            ));
+        }
         let sealed_holders: Vec<String> = {
             let mut stmt = db
                 .prepare(
@@ -3151,6 +3296,9 @@ pub(crate) async fn update_internal(
     let (store_id, live, mut record) = {
         let db = open_database(&service.store.database_path()).map_err(storage)?;
         let stored = stored_extension(&db, &connection_id, &id)?;
+        if matches!(stored.source, Some(ExtensionSource::Builtin)) {
+            return Ok(UpdateDone::Current);
+        }
         let ExtensionSource::Webstore { id: store_id } = stored
             .source
             .clone()
@@ -3294,6 +3442,12 @@ async fn link_source_internal(
     };
     let live = read_live(&library, &id, stored.clone())?;
     match &stored.source {
+        Some(ExtensionSource::Builtin) => {
+            return Err(BrowserError::new(
+                "permission_denied",
+                "内置扩展随 Raccoon 同步维护，无需关联 Chrome Web Store",
+            ));
+        }
         Some(ExtensionSource::Webstore { id: current }) if current == &store_id => {
             let db = open_database(&service.store.database_path()).map_err(storage)?;
             return Ok(LinkDone::Linked {

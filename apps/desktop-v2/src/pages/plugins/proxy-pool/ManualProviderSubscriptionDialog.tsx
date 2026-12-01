@@ -13,15 +13,20 @@ import {
   PROXY_PRODUCT_LABELS,
   proxySiteApi,
 } from '../../../raccoon/plugins/proxy-pool/providers'
+import {
+  ExpiryDateTimePicker,
+  formatLocalDateTimeValue,
+  parseLocalDateTimeValue,
+} from './ExpiryDateTimePicker'
+import { PluginFileUploadField } from '../PluginUploadField'
 
 const maxFileSize = 500_000
 
 function localDateTime(iso: string | null | undefined) {
   if (!iso) return ''
   const date = new Date(iso)
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-    .toISOString()
-    .slice(0, 16)
+  if (!Number.isFinite(date.getTime())) return ''
+  return formatLocalDateTimeValue(date)
 }
 
 async function readTxt(file: File) {
@@ -56,11 +61,12 @@ export function ManualProviderSubscriptionDialog({
 }) {
   const initialExpiry = localDateTime(editing?.expiresAt)
   const initialProduct = editing?.productType ?? products[0] ?? ''
+  const initialScheme: Scheme = editing?.scheme ?? 'http'
   const [name, setName] = useState(editing?.name ?? '')
   const [product, setProduct] = useState(initialProduct)
   const [expiry, setExpiry] = useState(initialExpiry)
   const [enabled, setEnabled] = useState(editing?.enabled ?? true)
-  const [scheme, setScheme] = useState<Scheme>('http')
+  const [scheme, setScheme] = useState<Scheme>(initialScheme)
   const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -80,12 +86,9 @@ export function ManualProviderSubscriptionDialog({
       setError('请填写订阅名称并选择产品类型')
       return
     }
-    const parsedExpiry = new Date(expiry)
-    if (
-      !Number.isFinite(parsedExpiry.getTime()) ||
-      localDateTime(parsedExpiry.toISOString()) !== expiry
-    ) {
-      setError('请填写有效的到期日期和时间')
+    const parsedExpiry = parseLocalDateTimeValue(expiry)
+    if (!parsedExpiry) {
+      setError('请选择有效的到期日期和时间')
       return
     }
     if (!editing && !file) {
@@ -130,6 +133,7 @@ export function ManualProviderSubscriptionDialog({
         product !== initialProduct ||
         expiry !== initialExpiry ||
         enabled !== (editing?.enabled ?? true) ||
+        scheme !== initialScheme ||
         file !== null
       }
       onOpenChange={(open) => {
@@ -166,43 +170,52 @@ export function ManualProviderSubscriptionDialog({
               if (next) setProduct(next)
             }}
           />
-          <Input
-            label="到期时间（本地时间）"
-            type="datetime-local"
-            inputSize="xsmall"
-            value={expiry}
-            onChange={(event) => setExpiry(event.target.value)}
-          />
-        </div>
-        <Input
-          label={editing ? '替换代理 TXT（可选）' : '代理 TXT'}
-          type="file"
-          inputSize="xsmall"
-          accept=".txt,text/plain"
-          hint={
-            editing
-              ? '留空可只续期或修改订阅信息。上传后会替换订阅的代理列表。'
-              : 'UTF-8，每行一条，最多 1000 条、500000 字节。'
-          }
-          onChange={(event) => {
-            setFile(event.target.files?.[0] ?? null)
-            setError(null)
-          }}
-        />
-        {file && (
           <Select
-            label="无协议行使用的协议"
+            label="代理协议"
             size="xsmall"
             disabled={busy}
             value={scheme}
-            hint="支持代理 URL、主机:端口、主机:端口:用户名:密码。"
+            hint={
+              editing && !file
+                ? '修改后将同步更新当前订阅下所有代理的协议类型。'
+                : '支持代理 URL、主机:端口、主机:端口:用户名:密码。'
+            }
             options={SCHEMES.map((value) => ({ value, label: value.toUpperCase() }))}
             onChange={(value) => {
               const next = SCHEMES.find((item) => item === value)
               if (next) setScheme(next)
             }}
           />
-        )}
+        </div>
+        <ExpiryDateTimePicker
+          label="到期时间（本地时间）"
+          disabled={busy}
+          value={expiry}
+          onChange={(next) => {
+            setExpiry(next)
+            setError(null)
+          }}
+        />
+        <PluginFileUploadField
+          label={editing ? '替换代理 TXT（可选）' : '代理 TXT'}
+          title="拖入 UTF-8 TXT 代理文件到此处，或从本机选择"
+          hint={
+            editing
+              ? '留空可只续期、修改订阅信息或切换代理协议。上传后会替换订阅的代理列表。'
+              : 'UTF-8，每行一条，最多 1000 条、500000 字节。'
+          }
+          accept=".txt,text/plain"
+          disabled={busy}
+          selectedFile={file ? { name: file.name, size: file.size } : null}
+          onClear={() => {
+            setFile(null)
+            setError(null)
+          }}
+          onFiles={(files) => {
+            setFile(files[0] ?? null)
+            setError(null)
+          }}
+        />
         <Switch
           label="启用订阅"
           checked={enabled}

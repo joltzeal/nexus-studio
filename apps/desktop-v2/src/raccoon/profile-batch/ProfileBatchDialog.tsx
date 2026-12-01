@@ -9,10 +9,10 @@ import {
   ProxyChoiceList,
   usePoolProxyLabel,
 } from '../../features/manage-profiles/ui/ProxyChoiceList'
+import { useProxyOptions } from '../../features/manage-profiles/ui/ProxySelect'
 import { ChevronDownIcon } from '../../shared/icons'
 import { useT, type T } from '../../shared/i18n'
 import { FieldGroup } from '../../shared/ui/FieldGroup'
-import { ProxyFlag } from '../../shared/ui/ProxyFlag'
 import { SelectField } from '../../shared/ui/SelectField'
 import { workspace } from '../store'
 import { templateProxyChoice } from './proxy'
@@ -117,27 +117,17 @@ function BatchProxyField({
             anchorRef={anchor}
             align="start"
             aria-label={label}
-            className="w-[320px] p-0"
+            className="w-[360px] p-0"
           >
             {open && (
-              <ProxyChoiceList
-                allowPool={pool}
+              <BatchProxyChoiceList
+                pool={pool}
                 label={label}
                 value={value}
-                options={[
-                  ...(template
-                    ? [{ value: '__template', label: t('raccoon.batchDialog.usePresetProxy') }]
-                    : []),
-                  ...proxies.map((proxy) => ({
-                    value: proxy.id,
-                    label: proxy.name || `${proxy.host}:${proxy.port}`,
-                    hint: `${proxy.host}:${proxy.port}`,
-                    icon: <ProxyFlag cc={proxy.country} height={14} />,
-                    keywords: [proxy.kind, proxy.country],
-                    disabled: !manual,
-                  })),
-                ]}
-                onChange={(next) => {
+                template={template}
+                proxies={proxies}
+                manual={manual}
+                onPick={(next) => {
                   onChange(next)
                   setOpen(false)
                   anchor.current?.focus()
@@ -148,6 +138,42 @@ function BatchProxyField({
         </>
       )}
     </FieldGroup>
+  )
+}
+
+function BatchProxyChoiceList({
+  pool,
+  label,
+  value,
+  template,
+  proxies,
+  manual,
+  onPick,
+}: {
+  pool: boolean
+  label: string
+  value: string
+  template: boolean
+  proxies: BrowserProxyEntry[]
+  manual: boolean
+  onPick: (next: string) => void
+}) {
+  const t = useT()
+  const baseOptions = useProxyOptions(proxies)
+  const options = [
+    ...(template
+      ? [{ value: '__template', label: t('raccoon.batchDialog.usePresetProxy') }]
+      : []),
+    ...baseOptions.map((option) => (manual ? option : { ...option, disabled: true })),
+  ]
+  return (
+    <ProxyChoiceList
+      allowPool={pool}
+      label={label}
+      value={value}
+      options={options}
+      onChange={onPick}
+    />
   )
 }
 

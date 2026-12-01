@@ -1032,7 +1032,7 @@ export const handlers: Record<string, Handler> = {
     const e = { id: `ext-${id}`, name: there?.name ?? `Web Store ${id.slice(0, 4)}`, version: there?.version ?? "3.2.1", description: `Downloaded from ${url}`, icon: "", path: `${DATA_ROOT}/extensions/${id}`, size_bytes: 1_200_000, added_at: `@${Math.floor(Date.now() / 1000)}`, ...(store ? { source: { kind: "webstore" as const, id: store } } : {}) };
     ctx.state.extensions.push(e); changed(ctx, "extensions"); return e;
   },
-  extension_delete: ({ id }, ctx) => { const gone = ctx.state.extensions.find((e) => e.id === id); if (gone && teamInUse(ctx.state)) intoTeamTrash(ctx, "extension", gone.id, gone.name, gone); ctx.state.extensions = ctx.state.extensions.filter((e) => e.id !== id); delete ctx.state.extUpdates?.[id]; for (const p of Object.values(ctx.state.profiles)) p._meta.extensions = p._meta.extensions.filter((x) => x !== id); changed(ctx, "extensions"); return null; },
+  extension_delete: ({ id }, ctx) => { const gone = ctx.state.extensions.find((e) => e.id === id); if (gone?.source?.kind === "builtin") throw new Error("内置扩展不可移除"); if (gone && teamInUse(ctx.state)) intoTeamTrash(ctx, "extension", gone.id, gone.name, gone); ctx.state.extensions = ctx.state.extensions.filter((e) => e.id !== id); delete ctx.state.extUpdates?.[id]; for (const p of Object.values(ctx.state.profiles)) p._meta.extensions = p._meta.extensions.filter((x) => x !== id); changed(ctx, "extensions"); return null; },
   ...extUpdateHandlers,
   bookmark_list: (_a, { state }) => state.bookmarks,
   // As bookmarks.rs cleaned(): trimmed, the address made whole (a bookmarklet as written), an untitled one named by its address.

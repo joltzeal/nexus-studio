@@ -301,10 +301,7 @@ impl AliasModeProvider {
                 serde_json::from_slice(&fs::read(&receipt_path).map_err(|_| uncertain())?)
                     .map_err(|_| uncertain())?;
             let engine = AliasEngine::parse(&receipt.engine).map_err(|_| uncertain())?;
-            if receipt.profile_id != id
-                || receipt.pid == 0
-                || (engine == AliasEngine::Chromium && receipt.port == 0)
-            {
+            if receipt.profile_id != id || receipt.pid == 0 {
                 return Ok(WindowState::Unknown);
             }
             let (identity, confirmed_dead) = match table {
@@ -325,6 +322,12 @@ impl AliasModeProvider {
                 Some(true) => {
                     if engine == AliasEngine::Firefox {
                         return Ok(WindowState::Running);
+                    }
+                    if receipt.port == 0 {
+                        if chromium_singleton_locked(&data, receipt.pid) {
+                            return Ok(WindowState::Running);
+                        }
+                        return Ok(WindowState::Unknown);
                     }
                     let port_file = fs::read_to_string(data.join("DevToolsActivePort"))
                         .map_err(|_| uncertain())?;
@@ -474,8 +477,17 @@ impl AliasModeProvider {
         Ok((ip.into(), zone.into()))
     }
 
-    fn launch(&self, record: &WindowRecord, proxy: &ResolvedProxy) -> BrowserResult<()> {
+    fn launch(
+        &self,
+        record: &WindowRecord,
+        proxy: &ResolvedProxy,
+        enable_cdp: bool,
+        cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+    ) -> BrowserResult<()> {
         if Self::engine(record)? == AliasEngine::Firefox {
+            if cancelled.is_some_and(|cancelled| cancelled()) {
+                return Err(BrowserError::new("launch_cancelled", "launch cancelled"));
+            }
             return self.launch_firefox(record, proxy);
         }
         let profile = self.profile(&record.id)?;
@@ -490,6 +502,9 @@ impl AliasModeProvider {
         } else {
             None
         };
+        let _ = fs::remove_file(user_data.join("DevToolsActivePort"));
+        #[cfg(windows)]
+        let _ = fs::remove_file(user_data.join("lockfile"));
         let mut command = Command::new(executable);
         command.env("GOOGLE_API_KEY", "no");
         command.env("GOOGLE_DEFAULT_CLIENT_ID", "no");
@@ -500,14 +515,17 @@ impl AliasModeProvider {
                 "--fingerprint={}",
                 record.settings.fingerprint_seed.ok_or_else(unavailable)?
             ))
-            .arg("--remote-debugging-address=127.0.0.1")
-            .arg("--remote-debugging-port=0")
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
             .arg("--fingerprint-noise")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if enable_cdp {
+            command
+                .arg("--remote-debugging-address=127.0.0.1")
+                .arg("--remote-debugging-port=0");
+        }
         #[cfg(target_os = "macos")]
         command.arg("--use-mock-keychain");
         let mut relay = None;
@@ -580,18 +598,27 @@ impl AliasModeProvider {
         if !record.settings.start_url.is_empty() {
             command.arg(&record.settings.start_url);
         }
+        if cancelled.is_some_and(|cancelled| cancelled()) {
+            return Err(BrowserError::new("launch_cancelled", "launch cancelled"));
+        }
         let mut child = command
             .spawn()
             .map_err(|_| BrowserError::new("unavailable", "无法启动 AliasMode Chromium 内核"))?;
         let started = Instant::now();
         let port = loop {
-            if let Ok(contents) = fs::read_to_string(user_data.join("DevToolsActivePort"))
-                && let Some((raw_port, debugger)) = contents.split_once('\n')
-                && let Ok(port) = raw_port.parse::<u16>()
-                && CdpEndpoint::from_port(port)
-                    .is_ok_and(|endpoint| endpoint.matches_debugger_path(debugger.trim()))
+            if enable_cdp {
+                if let Ok(contents) = fs::read_to_string(user_data.join("DevToolsActivePort"))
+                    && let Some((raw_port, debugger)) = contents.split_once('\n')
+                    && let Ok(port) = raw_port.parse::<u16>()
+                    && CdpEndpoint::from_port(port)
+                        .is_ok_and(|endpoint| endpoint.matches_debugger_path(debugger.trim()))
+                {
+                    break port;
+                }
+            } else if chromium_singleton_locked(&user_data, child.id())
+                && process_identity(child.id(), &user_data, AliasEngine::Chromium) == Some(true)
             {
-                break port;
+                break 0;
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -1022,7 +1049,30 @@ impl BrowserProvider for AliasModeProvider {
     ) -> BrowserResult<()> {
         self.record(connection, record, true)?;
         self.require_stopped(&record.id)?;
-        self.launch(record, proxy)
+        self.launch(record, proxy, false, None)
+    }
+    fn start_profile_with_mode(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+        proxy: &ResolvedProxy,
+        sync_group: Option<&str>,
+        headless: bool,
+        automation: bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> BrowserResult<()> {
+        if headless {
+            return self.start_profile_headless(connection, record, proxy);
+        }
+        if let Some(group) = sync_group {
+            return self.start_profile_synced(connection, record, proxy, group);
+        }
+        if cancelled() {
+            return Err(BrowserError::new("launch_cancelled", "launch cancelled"));
+        }
+        self.record(connection, record, true)?;
+        self.require_stopped(&record.id)?;
+        self.launch(record, proxy, automation, Some(cancelled))
     }
     fn stop_profile(
         &self,
@@ -1163,7 +1213,26 @@ impl BrowserProvider for AliasModeProvider {
             .map_err(|_| unavailable())?;
             receipt.port
         };
+        if port == 0 {
+            return Err(BrowserError::new(
+                "unavailable",
+                "当前 AliasMode Profile 以纯人工模式运行（未开启调试端口）；如需执行自动化任务，请先停止窗口后按需启动",
+            ));
+        }
         Ok(AutomationSession::Cdp(CdpEndpoint::from_port(port)?))
+    }
+}
+
+fn chromium_singleton_locked(data: &Path, pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        fs::read_link(data.join("SingletonLock"))
+            .is_ok_and(|link| link.to_string_lossy().ends_with(&format!("-{pid}")))
+    }
+    #[cfg(windows)]
+    {
+        let _ = pid;
+        data.join("lockfile").exists() || fs::symlink_metadata(data.join("SingletonLock")).is_ok()
     }
 }
 

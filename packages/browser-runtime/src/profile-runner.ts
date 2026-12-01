@@ -185,14 +185,20 @@ async function main(): Promise<void> {
         throw new Error('PROFILE_RECORD_INVALID')
       }
       const record = parseRuntimeWindow(payload)
-      const { snapshotProfile, openProfile } = await import('./profile-runtime.js')
+      const { snapshotProfile, openProfile, openManualProfile } = await import(
+        './profile-runtime.js'
+      )
       if (action === 'snapshot') {
         const state = await snapshotProfile(userDataDir, record)
         process.stdout.write(`${JSON.stringify(state)}\n`)
       } else {
         if (sessionId && !/^[a-f0-9]{32}$/.test(sessionId))
           throw new Error('PROFILE_SESSION_INVALID')
-        await openProfile(userDataDir, record, commands, sessionId)
+        if (process.env.NEXUS_CLOAK_MANUAL === '1') {
+          await openManualProfile(userDataDir, record, commands, sessionId)
+        } else {
+          await openProfile(userDataDir, record, commands, sessionId)
+        }
       }
     } finally {
       input.close()

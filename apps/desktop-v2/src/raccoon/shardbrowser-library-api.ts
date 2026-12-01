@@ -74,6 +74,7 @@ function bookmark(value: unknown): Bookmark {
 
 function source(value: unknown): ExtensionSource {
   const item = row(value, "扩展来源");
+  if (item.kind === "builtin") return { kind: "builtin" };
   if (item.kind === "webstore") return { kind: "webstore", id: text(item.id, "Web Store ID") };
   if (item.kind === "url") return { kind: "url", url: text(item.url, "扩展来源地址") };
   throw new Error("扩展来源格式无效");

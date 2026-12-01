@@ -400,6 +400,24 @@ pub trait BrowserProvider: Send + Sync {
             (false, None) => self.start_profile(connection, record, proxy),
         }
     }
+    /// Dispatch a launch with explicit manual vs. on-demand automation control.
+    /// Ordinary manual clicks (`!automation && !headless && sync_group.is_none()`)
+    /// omit `--remote-debugging-*` and `--shardx-automation` on managed Chromium
+    /// providers and rely on PID + `SingletonLock` liveness probing instead.
+    #[allow(clippy::too_many_arguments)]
+    fn start_profile_with_mode(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+        proxy: &ResolvedProxy,
+        sync_group: Option<&str>,
+        headless: bool,
+        automation: bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> BrowserResult<()> {
+        let _ = automation;
+        self.start_profile_checked(connection, record, proxy, sync_group, headless, cancelled)
+    }
     fn start_profile_headless(
         &self,
         _connection: &BrowserConnection,

@@ -64,7 +64,14 @@ Proxy selection uses the shared global library and `studio.proxy-pool` plugin ch
 including pasted proxy import. Cookie JSON import/export uses the official Chromium
 storage format through Rust. Extension library, Profile templates, extra launch
 arguments with Workspace allowlist, and ShardBrowser Profile password protection
-(`profile_vault`) are wired through Rust commands.
+(`profile_vault`) are wired through Rust commands. The ShardBrowser extension
+library automatically seeds the built-in `raccoon-companion` MV3 extension
+(`extensions/raccoon-companion`, protected from deletion in the library and
+manually opt-in per Profile without default checking on new or existing Profiles),
+providing `chrome://raccoon` full-page redirect and `chrome.sidePanel` sidebar
+access to read and edit the active Profile's metadata, proxy, and `ui.profileTable`
+plugins over a per-launch Native Messaging (`com.raccoon.companion`) bridge
+without enabling `--remote-debugging-port` or relaxing loopback proxy rules.
 
 The upstream Fingerprints page, filters, cards, Peek and JSON import controls are
 mounted only for ShardBrowser Workspaces. Explicit `shardbrowser_fingerprint_*`
@@ -115,7 +122,15 @@ ShardBrowser fingerprint-config read. The underlying DRM assets and other
 Provider adapters are untouched.
 
 The CloakBrowser Provider saves a per-Profile launch receipt and checks for
-the matching processes after an app restart. A row with an unresolved local
+the matching processes after an app restart. Ordinary manual starts from the
+workbench launch `ShardBrowser`, `AliasMode`, and `CloakBrowser` without
+`--remote-debugging-*` or `--shardx-automation` (and without attaching
+Playwright on `CloakBrowser`), probing liveness via PID + `SingletonLock`;
+debugging and automation channels are enabled on demand only for automation
+runs, headless launches, sync groups, or explicit automation HTTP requests.
+Plugin pages share the unified drag-and-drop `PluginFileUploadField` and
+`PluginImageUploadField` controls (`src/pages/plugins/PluginUploadField.tsx`).
+A row with an unresolved local
 session exposes a cleanup action that verifies ownership before stopping it.
 The license panel and session-limit error also offer a live seat lookup. Real
 kernel, license recovery and macOS/Windows window-close behavior still need

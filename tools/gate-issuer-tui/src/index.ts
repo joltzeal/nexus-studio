@@ -1,4 +1,9 @@
-import { checkGateHealth, listLabSkus, listPluginProducts } from './client.ts'
+import {
+  checkGateHealth,
+  listLabSkus,
+  listPluginProducts,
+  resolveIssuablePlugins,
+} from './client.ts'
 import { loadGateConfig } from './config.ts'
 import { runInteractiveTui } from './tui.ts'
 
@@ -11,6 +16,10 @@ async function runSelfCheck(): Promise<void> {
     checkGateHealth(plugin),
     listPluginProducts(plugin),
   ])
+  const resolvedPlugins = await resolveIssuablePlugins(pluginProducts)
+  const pendingRemoteD1Sync = resolvedPlugins
+    .filter((p) => !p.remoteReady)
+    .map((p) => p.pluginId)
 
   console.log(
     JSON.stringify(
@@ -27,6 +36,8 @@ async function runSelfCheck(): Promise<void> {
           healthy: pluginHealth.ok,
           latencyMs: pluginHealth.durationMs,
           enabledProducts: pluginProducts.length,
+          configuredPlugins: resolvedPlugins.length,
+          pendingRemoteD1Sync,
         },
       },
       null,
@@ -43,8 +54,8 @@ async function main(): Promise<void> {
         'Raccoon 双门禁验证码本地签发工具 (TUI)',
         '',
         '用法:',
-        '  rtk proxy pnpm run gate:tui           启动交互式终端发卡界面',
-        '  rtk proxy pnpm run gate:tui -- --check 执行非交互双门禁连通性与管理鉴权自检',
+        '  pnpm run gate:tui           启动交互式终端发卡界面（亦兼容 rtk proxy 包装运行）',
+        '  pnpm run gate:tui -- --check 执行非交互双门禁连通性与管理鉴权自检',
       ].join('\n'),
     )
     return

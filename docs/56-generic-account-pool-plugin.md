@@ -4,7 +4,7 @@
 
 当前已完成源码与契约落地（`packages/plugin-contracts`、`plugins/account-pool`、`plugins/proxy-pool` 实体适配层及 `apps/desktop-v2` 专用页面与共享实体 UI 组件），并通过无产物 TypeScript 检查、ESLint、ShardX 样式门禁与 Vitest 单测/组件测试；桌面打包、Rust 编译、跨进程原生安装与双平台实机验收仍待独立执行。
 
-本插件为官方免费基础插件（签名目录 `requiresLicense: false`，不纳入宿主付费卡密门禁），与仓库既有垂直单平台插件 `studio.vinted-accounts` 独立并存，不读取、修改或迁移后者私有数据。
+本插件已纳入第一方付费卡密门禁（签名目录 `requiresLicense: true`，对应套餐 SKU 为 `account-pool-{month,quarter,year}`），与仓库既有垂直单平台插件 `studio.vinted-accounts` 独立并存，不读取、修改或迁移后者私有数据。
 
 ## 核心设计原则
 

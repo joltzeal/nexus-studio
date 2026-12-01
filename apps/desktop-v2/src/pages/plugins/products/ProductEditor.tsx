@@ -28,6 +28,7 @@ import {
   uploadProductBytes,
 } from '../../../raccoon/plugins/products/images'
 import { statusLabels } from '../../../raccoon/plugins/products/model'
+import { PluginImageUploadField } from '../PluginUploadField'
 import { ProductImage } from './ProductImage'
 
 const textFields = [
@@ -230,193 +231,182 @@ export function ProductEditor({
             : undefined
       }
     >
-      {busy === 'uploading' && (
-        <div className="flex items-center justify-between gap-2 py-2">
-          <span role="status" className="text-secondary text-text-sub-600">
-            正在上传图片…
-          </span>
-          <Button
-            type="button"
-            size="xsmall"
-            mode="ghost"
-            variant="neutral"
-            onClick={() => active.current?.abort()}
-          >
-            停止上传
-          </Button>
-        </div>
-      )}
-      <fieldset
-        disabled={busy !== null}
-        className="m-0 flex min-w-0 flex-col gap-5 border-0 px-0 py-inset"
-      >
+      <div className="flex min-w-0 flex-col gap-5 py-inset">
         {error && (
           <Alert status="error" variant="lighter">
             {error}
           </Alert>
         )}
-        <section className="flex flex-col gap-3" aria-label="商品资料">
-          <div className="grid gap-3 sm:grid-cols-2">
-            {textFields.map(([field, maxLength]) => (
+        <fieldset
+          disabled={busy !== null}
+          className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0"
+        >
+          <section className="flex flex-col gap-3" aria-label="商品资料">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {textFields.map(([field, maxLength]) => (
+                <Input
+                  key={field}
+                  inputSize="xsmall"
+                  label={productFields[field]}
+                  value={form[field]}
+                  required={field === 'name'}
+                  maxLength={maxLength}
+                  onChange={(event) => change(field, event.target.value)}
+                />
+              ))}
               <Input
-                key={field}
                 inputSize="xsmall"
-                label={productFields[field]}
-                value={form[field]}
-                required={field === 'name'}
-                maxLength={maxLength}
-                onChange={(event) => change(field, event.target.value)}
+                label="价格"
+                type="number"
+                step="any"
+                min="0"
+                value={form.price}
+                onChange={(event) => change('price', event.target.value)}
               />
-            ))}
-            <Input
-              inputSize="xsmall"
-              label="价格"
-              type="number"
-              step="any"
-              min="0"
-              value={form.price}
-              onChange={(event) => change('price', event.target.value)}
-            />
-            <Select
+              <Select
+                size="xsmall"
+                label="币种"
+                value={form.currency}
+                options={['USD', 'GBP', 'EUR'].map((value) => ({ value, label: value }))}
+                onChange={(value) => change('currency', value as ProductForm['currency'])}
+              />
+              <Select
+                size="xsmall"
+                label="成色"
+                value={form.condition || 'none'}
+                options={conditionOptions.map((value) => ({
+                  value: value || 'none',
+                  label: value || '未填写',
+                }))}
+                onChange={(value) => change('condition', value === 'none' ? '' : value)}
+              />
+              <Select
+                size="xsmall"
+                label="准备状态"
+                value={form.status}
+                options={Object.entries(statusLabels).map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+                onChange={(value) => change('status', value as ProductForm['status'])}
+              />
+            </div>
+            <Button
+              type="button"
               size="xsmall"
-              label="币种"
-              value={form.currency}
-              options={['USD', 'GBP', 'EUR'].map((value) => ({ value, label: value }))}
-              onChange={(value) => change('currency', value as ProductForm['currency'])}
+              mode="ghost"
+              variant="neutral"
+              className="self-start"
+              onClick={() => change('brand', 'List without brand')}
+            >
+              标记为无品牌
+            </Button>
+            <Textarea
+              label="英文描述"
+              rows={4}
+              maxLength={6000}
+              value={form.description}
+              onChange={(event) => change('description', event.target.value)}
             />
-            <Select
-              size="xsmall"
-              label="成色"
-              value={form.condition || 'none'}
-              options={conditionOptions.map((value) => ({
-                value: value || 'none',
-                label: value || '未填写',
-              }))}
-              onChange={(value) => change('condition', value === 'none' ? '' : value)}
+            <Textarea
+              label="内部备注"
+              rows={2}
+              maxLength={2000}
+              value={form.note}
+              onChange={(event) => change('note', event.target.value)}
             />
-            <Select
-              size="xsmall"
-              label="准备状态"
-              value={form.status}
-              options={Object.entries(statusLabels).map(([value, label]) => ({
-                value,
-                label,
-              }))}
-              onChange={(value) => change('status', value as ProductForm['status'])}
-            />
-          </div>
-          <Button
-            type="button"
-            size="xsmall"
-            mode="ghost"
-            variant="neutral"
-            className="self-start"
-            onClick={() => change('brand', 'List without brand')}
-          >
-            标记为无品牌
-          </Button>
-          <Textarea
-            label="英文描述"
-            rows={4}
-            maxLength={6000}
-            value={form.description}
-            onChange={(event) => change('description', event.target.value)}
-          />
-          <Textarea
-            label="内部备注"
-            rows={2}
-            maxLength={2000}
-            value={form.note}
-            onChange={(event) => change('note', event.target.value)}
-          />
-        </section>
+          </section>
+        </fieldset>
         <section
           className="flex flex-col gap-3 border-t border-stroke-soft-200 pt-4"
           aria-label="商品图片"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="m-0 text-ui font-medium text-text-strong-950">
-              图片 {images.length} / {MAX_PRODUCT_IMAGES}
-            </h3>
-            <Input
-              inputSize="xsmall"
-              label="添加图片"
-              type="file"
-              multiple
-              accept="image/png,image/jpeg,image/webp"
-              disabled={!canWrite || images.length >= MAX_PRODUCT_IMAGES}
-              onChange={(event) => {
-                const files = Array.from(event.target.files ?? [])
-                event.target.value = ''
-                void upload(files)
-              }}
-            />
-          </div>
-          <ol className="m-0 grid list-none gap-3 p-0 sm:grid-cols-2">
-            {images.map((image, index) => (
-              <li key={image.id} className="flex min-w-0 items-center gap-2">
-                <div className="size-[64px] shrink-0">
-                  <ProductImage image={image} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <Tooltip whenTruncated content={image.name}>
-                    <div className="truncate text-secondary text-text-sub-600">
-                      {index === 0 ? '主图 / ' : ''}
-                      {image.name}
+          <PluginImageUploadField
+            label="商品图片"
+            inputAriaLabel="添加图片"
+            title="拖入商品图片到此处，或从本机选择"
+            hint="支持 PNG、JPEG、WebP / 单张不超过 8 MiB"
+            buttonLabel="添加图片"
+            accept="image/png,image/jpeg,image/webp"
+            count={images.length}
+            limit={MAX_PRODUCT_IMAGES}
+            isLoading={busy === 'uploading'}
+            cancelLabel="停止上传"
+            disabled={!canWrite || (busy !== null && busy !== 'uploading')}
+            onCancel={() => active.current?.abort()}
+            onFiles={(files) => void upload(files)}
+          />
+          {images.length > 0 && (
+            <fieldset disabled={busy !== null} className="m-0 border-0 p-0">
+              <ol className="m-0 grid list-none gap-3 p-0 sm:grid-cols-2">
+                {images.map((image, index) => (
+                  <li key={image.id} className="flex min-w-0 items-center gap-2">
+                    <div className="size-[64px] shrink-0">
+                      <ProductImage image={image} />
                     </div>
-                  </Tooltip>
-                  <div className="flex flex-wrap">
-                    <Button
-                      type="button"
-                      size="3xsmall"
-                      mode="ghost"
-                      variant="neutral"
-                      disabled={index === 0}
-                      onClick={() => move(index, 0)}
-                    >
-                      设为主图
-                    </Button>
-                    <Button
-                      type="button"
-                      size="3xsmall"
-                      mode="ghost"
-                      variant="neutral"
-                      disabled={index === 0}
-                      onClick={() => move(index, index - 1)}
-                    >
-                      前移
-                    </Button>
-                    <Button
-                      type="button"
-                      size="3xsmall"
-                      mode="ghost"
-                      variant="neutral"
-                      disabled={index === images.length - 1}
-                      onClick={() => move(index, index + 1)}
-                    >
-                      后移
-                    </Button>
-                    <Button
-                      type="button"
-                      size="3xsmall"
-                      mode="ghost"
-                      variant="error"
-                      onClick={() =>
-                        setImages((current) =>
-                          current.filter((entry) => entry.id !== image.id),
-                        )
-                      }
-                    >
-                      移除
-                    </Button>
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ol>
+                    <div className="min-w-0 flex-1">
+                      <Tooltip whenTruncated content={image.name}>
+                        <div className="truncate text-secondary text-text-sub-600">
+                          {index === 0 ? '主图 / ' : ''}
+                          {image.name}
+                        </div>
+                      </Tooltip>
+                      <div className="flex flex-wrap">
+                        <Button
+                          type="button"
+                          size="3xsmall"
+                          mode="ghost"
+                          variant="neutral"
+                          disabled={index === 0}
+                          onClick={() => move(index, 0)}
+                        >
+                          设为主图
+                        </Button>
+                        <Button
+                          type="button"
+                          size="3xsmall"
+                          mode="ghost"
+                          variant="neutral"
+                          disabled={index === 0}
+                          onClick={() => move(index, index - 1)}
+                        >
+                          前移
+                        </Button>
+                        <Button
+                          type="button"
+                          size="3xsmall"
+                          mode="ghost"
+                          variant="neutral"
+                          disabled={index === images.length - 1}
+                          onClick={() => move(index, index + 1)}
+                        >
+                          后移
+                        </Button>
+                        <Button
+                          type="button"
+                          size="3xsmall"
+                          mode="ghost"
+                          variant="error"
+                          onClick={() =>
+                            setImages((current) =>
+                              current.filter((entry) => entry.id !== image.id),
+                            )
+                          }
+                        >
+                          移除
+                        </Button>
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </fieldset>
+          )}
         </section>
-        <VintedFacts sites={form.sites} onChange={(value) => change('sites', value)} />
-      </fieldset>
+        <fieldset disabled={busy !== null} className="m-0 border-0 p-0">
+          <VintedFacts sites={form.sites} onChange={(value) => change('sites', value)} />
+        </fieldset>
+      </div>
     </DialogModal>
   )
 }

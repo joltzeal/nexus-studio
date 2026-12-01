@@ -21,12 +21,14 @@ import {
   exportPluginConfiguration,
   importPluginConfiguration,
   openPluginConfigurationFile,
+  parsePluginConfiguration,
   pluginConfigurationTargets,
   savePluginConfigurationFile,
   type ConfigurationArchive,
   type ConfigurationResult,
   type ConfigurationTarget,
 } from '../../raccoon/plugins/configuration'
+import { PluginFileUploadField } from './PluginUploadField'
 import { usePluginTask } from './usePluginTask'
 
 type Tab = 'export' | 'import'
@@ -101,9 +103,10 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
     }
   }
 
-  async function chooseFile(token: number) {
-    const next = await openPluginConfigurationFile()
-    if (!next || !task.current(token)) return
+  async function applySelectedArchive(
+    next: { name: string; archive: ConfigurationArchive },
+    token: number,
+  ) {
     const nextTargets = pluginConfigurationTargets(await pluginApi.list())
     if (!task.current(token)) return
     setTargets(nextTargets)
@@ -117,6 +120,19 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
         )
         .map((plugin) => plugin.id),
     )
+  }
+
+  async function chooseFile(token: number) {
+    const next = await openPluginConfigurationFile()
+    if (!next || !task.current(token)) return
+    await applySelectedArchive(next, token)
+  }
+
+  async function dropArchiveFile(dropped: File, token: number) {
+    const content = await dropped.text()
+    if (!task.current(token)) return
+    const archive = parsePluginConfiguration(content)
+    await applySelectedArchive({ name: dropped.name, archive }, token)
   }
 
   const selected =
@@ -259,19 +275,6 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
             ]}
           />
           <div className="flex items-center gap-2">
-            {tab === 'import' && (
-              <Button
-                size="xsmall"
-                mode="stroke"
-                variant="neutral"
-                leftIcon={<UploadIcon className="size-3.5" />}
-                disabled={!native || busy !== null || loading}
-                isLoading={busy === 'open'}
-                onClick={() => void run('open', chooseFile)}
-              >
-                {t('raccoon.pluginConfig.chooseFile')}
-              </Button>
-            )}
             <Button
               size="xsmall"
               mode="ghost"
@@ -306,33 +309,64 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
             {notice}
           </Alert>
         )}
-        {tab === 'import' && file && (
-          <div className="flex min-w-0 flex-col gap-1 rounded-control bg-bg-weak-50 p-3">
-            <span className="break-all text-body font-medium text-text-strong-950">
-              {file.name}
-            </span>
-            <span className="text-help text-text-sub-600">
-              {t('raccoon.pluginConfig.archiveItemCount', {
-                n: file.archive.plugins.length,
-              })}{' '}
-              / {new Date(file.archive.exportedAt).toLocaleString()}
-            </span>
-            {file.archive.plugins.some(
-              (plugin) =>
-                !targets.some((target) => target.id === plugin.id && target.available),
-            ) && (
-              <span className="text-help text-text-sub-600">
-                {t('raccoon.pluginConfig.unavailableSkippedHint')}
-              </span>
-            )}
-            {(file.archive.preferences !== null ||
-              file.archive.networkProxy !== null) && (
-              <span className="text-help text-text-sub-600">
-                {t('raccoon.pluginConfig.pluginOnlyImportHint')}
-              </span>
-            )}
-          </div>
+        {tab === 'import' && (
+          <PluginFileUploadField
+            ariaLabel={t('raccoon.pluginConfig.chooseFile')}
+            title={t('raccoon.pluginConfig.dropTitle')}
+            hint={t('raccoon.pluginConfig.dropHint')}
+            buttonLabel={t('raccoon.pluginConfig.chooseFile')}
+            replaceButtonLabel={t('raccoon.pluginConfig.chooseFile')}
+            accept=".json,application/json"
+            disabled={!native || busy !== null || loading}
+            isLoading={busy === 'open'}
+            selectedFile={
+              file
+                ? {
+                    name: file.name,
+                    meta: `${t('raccoon.pluginConfig.archiveItemCount', {
+                      n: file.archive.plugins.length,
+                    })} / ${new Date(file.archive.exportedAt).toLocaleString()}`,
+                  }
+                : null
+            }
+            onChooseClick={() => void run('open', chooseFile)}
+            onClear={() => {
+              setFile(null)
+              setResults([])
+              setImportSelected([])
+            }}
+            onFiles={(files) => {
+              const dropped = files[0]
+              if (!dropped) return
+              void run('open', (token) => dropArchiveFile(dropped, token))
+            }}
+          />
         )}
+        {tab === 'import' &&
+          file &&
+          (file.archive.plugins.some(
+            (plugin) =>
+              !targets.some((target) => target.id === plugin.id && target.available),
+          ) ||
+            file.archive.preferences !== null ||
+            file.archive.networkProxy !== null) && (
+            <div className="flex min-w-0 flex-col gap-1 rounded-control bg-bg-weak-50 p-3">
+              {file.archive.plugins.some(
+                (plugin) =>
+                  !targets.some((target) => target.id === plugin.id && target.available),
+              ) && (
+                <span className="text-help text-text-sub-600">
+                  {t('raccoon.pluginConfig.unavailableSkippedHint')}
+                </span>
+              )}
+              {(file.archive.preferences !== null ||
+                file.archive.networkProxy !== null) && (
+                <span className="text-help text-text-sub-600">
+                  {t('raccoon.pluginConfig.pluginOnlyImportHint')}
+                </span>
+              )}
+            </div>
+          )}
         <div
           className="flex min-w-0 flex-col"
           role="group"

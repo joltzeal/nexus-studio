@@ -11,6 +11,8 @@ export type ColumnDef<Id extends string> = {
   id: Id;
   /** The header text: a literal `t("…")` call, so `check:i18n` sees the key used. */
   title: (t: TFn) => string;
+  /** Horizontal alignment of the column header and compact icon cells. */
+  align?: "start" | "center";
   /** Px the column takes before its content is measured, and always when
    *  it has nothing to measure (a status pill); the least the fill column
    *  takes. */

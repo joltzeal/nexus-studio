@@ -4,6 +4,7 @@ pub mod automation;
 pub mod browser;
 pub mod camoufox_kernels;
 pub mod clipboard;
+pub mod companion_bridge;
 pub mod configuration_service;
 pub mod data_root;
 pub mod database;

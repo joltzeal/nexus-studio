@@ -42,6 +42,8 @@ struct RunningReceipt {
     binary: PathBuf,
     runner: PathBuf,
     node: PathBuf,
+    #[serde(default)]
+    manual: bool,
 }
 
 #[derive(Serialize)]
@@ -93,6 +95,7 @@ struct Session {
     child: Child,
     state: WindowState,
     stop_requested: bool,
+    manual: bool,
     automation: Arc<AutomationChannel>,
 }
 
@@ -634,6 +637,7 @@ impl CloakBrowserProvider {
         user_data: &Path,
         token: &str,
         headless: bool,
+        manual: bool,
     ) -> BrowserResult<Command> {
         if !self.runtime.browser_script.is_file() {
             return Err(BrowserError::new(
@@ -669,11 +673,14 @@ impl CloakBrowserProvider {
             .env_remove("CLOAKBROWSER_RELEASE_CHANNEL")
             .env_remove("CLOAKBROWSER_SKIP_CHECKSUM")
             .env_remove("NEXUS_CLOAK_HEADLESS")
+            .env_remove("NEXUS_CLOAK_MANUAL")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if headless {
             command.env("NEXUS_CLOAK_HEADLESS", "1");
+        } else if manual {
+            command.env("NEXUS_CLOAK_MANUAL", "1");
         }
         Ok(command)
     }
@@ -806,6 +813,12 @@ impl CloakBrowserProvider {
         }
         if let Ok(data) = self.user_data_dir(id) {
             let _ = fs::remove_file(data.join("DevToolsActivePort"));
+            #[cfg(unix)]
+            if fs::symlink_metadata(data.join("SingletonLock"))
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+                let _ = fs::remove_file(data.join("SingletonLock"));
+            }
         }
         match fs::remove_file(path) {
             Ok(()) => {
@@ -909,8 +922,10 @@ impl CloakBrowserProvider {
         record: &WindowRecord,
         proxy: &ResolvedProxy,
         headless: bool,
+        automation: bool,
         cancelled: Option<&(dyn Fn() -> bool + Sync)>,
     ) -> BrowserResult<()> {
+        let manual = !automation && !headless;
         let check_cancel = || {
             if cancelled.is_some_and(|is_cancelled| is_cancelled()) {
                 Err(BrowserError::new("launch_cancelled", "已取消启动"))
@@ -932,6 +947,8 @@ impl CloakBrowserProvider {
                 ));
             }
         }
+        #[cfg(windows)]
+        let _ = fs::remove_file(user_data.join("lockfile"));
         let config = encode_runtime_window(&launch_record)
             .map_err(|_| BrowserError::new("invalid_config", "无法编码窗口配置"))?;
         let receipt = RunningReceipt {
@@ -939,9 +956,14 @@ impl CloakBrowserProvider {
             binary: record.binary_path.clone().ok_or_else(state_error)?,
             runner: self.runtime.browser_script.clone(),
             node: self.runtime.node.clone(),
+            manual,
         };
-        let mut command =
-            self.launch_command(&user_data, &receipt.token.simple().to_string(), headless)?;
+        let mut command = self.launch_command(
+            &user_data,
+            &receipt.token.simple().to_string(),
+            headless,
+            manual,
+        )?;
         check_cancel()?;
         let quitting = self.quitting.lock().map_err(|_| state_error())?;
         if *quitting {
@@ -954,6 +976,7 @@ impl CloakBrowserProvider {
                 .map_err(|_| BrowserError::new("unavailable", "无法启动浏览器运行组件"))?,
             state: WindowState::Starting,
             stop_requested: false,
+            manual,
             automation: Arc::new(AutomationChannel::default()),
         };
         let started = Instant::now();
@@ -1073,6 +1096,12 @@ impl BrowserProvider for CloakBrowserProvider {
                 "无法确认 Profile 正在运行",
             ));
         }
+        if process.manual {
+            return Err(BrowserError::new(
+                "unavailable",
+                "当前 CloakBrowser Profile 以纯人工模式运行（未开启调试与自动化通道）；如需连接 CDP，请先停止窗口后按需启动",
+            ));
+        }
         let (port, debugger_path) = self.debugger_receipt(&record.id)?;
         let endpoint = CdpEndpoint::from_port(port)?;
         if !endpoint.matches_debugger_path(&debugger_path) {
@@ -1098,6 +1127,12 @@ impl BrowserProvider for CloakBrowserProvider {
             return Err(BrowserError::new(
                 "unavailable",
                 "Browser profile is not running",
+            ));
+        }
+        if process.manual {
+            return Err(BrowserError::new(
+                "unavailable",
+                "当前 CloakBrowser Profile 以纯人工模式运行（未开启调试与自动化通道）；如需执行自动化任务，请先停止窗口后按需启动",
             ));
         }
         Ok(AutomationSession::Managed(process.automation.clone()))
@@ -1278,7 +1313,7 @@ impl BrowserProvider for CloakBrowserProvider {
         let lock = self.process_lock(&record.id)?;
         let _operation = lock.try_lock().map_err(|_| busy_error())?;
         self.require_stopped(&record.id, record.binary_path.as_deref())?;
-        self.start(record, proxy, false, None)
+        self.start(record, proxy, false, false, None)
     }
 
     fn start_profile_headless(
@@ -1291,7 +1326,7 @@ impl BrowserProvider for CloakBrowserProvider {
         let lock = self.process_lock(&record.id)?;
         let _operation = lock.try_lock().map_err(|_| busy_error())?;
         self.require_stopped(&record.id, record.binary_path.as_deref())?;
-        self.start(record, proxy, true, None)
+        self.start(record, proxy, true, true, None)
     }
 
     fn start_profile_checked(
@@ -1303,6 +1338,21 @@ impl BrowserProvider for CloakBrowserProvider {
         headless: bool,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> BrowserResult<()> {
+        self.start_profile_with_mode(
+            connection, record, proxy, sync_group, headless, headless, cancelled,
+        )
+    }
+
+    fn start_profile_with_mode(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+        proxy: &ResolvedProxy,
+        sync_group: Option<&str>,
+        headless: bool,
+        automation: bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> BrowserResult<()> {
         if !headless && let Some(group) = sync_group {
             return self.start_profile_synced(connection, record, proxy, group);
         }
@@ -1310,7 +1360,13 @@ impl BrowserProvider for CloakBrowserProvider {
         let lock = self.process_lock(&record.id)?;
         let _operation = lock.try_lock().map_err(|_| busy_error())?;
         self.require_stopped(&record.id, record.binary_path.as_deref())?;
-        self.start(record, proxy, headless, Some(cancelled))
+        self.start(
+            record,
+            proxy,
+            headless,
+            automation || headless,
+            Some(cancelled),
+        )
     }
 
     fn stop_profile(

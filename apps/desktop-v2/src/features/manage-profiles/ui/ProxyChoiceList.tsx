@@ -1,8 +1,25 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Button, Combobox, type ComboboxOption } from '@proxyshard/shardx-ui-kit'
+import {
+  Badge,
+  Button,
+  Combobox,
+  Input,
+  type ComboboxOption,
+} from '@proxyshard/shardx-ui-kit'
+import type {
+  ProviderSubscription,
+  ProxySiteDefinition,
+} from '@nexus/plugin-contracts/proxy-pool'
 import { usePluginCatalog } from '../../../raccoon/plugins/catalog'
 import { proxyPoolApi } from '../../../raccoon/plugins/proxy-pool/api'
-import { proxySiteApi } from '../../../raccoon/plugins/proxy-pool/providers'
+import {
+  PROXY_PRODUCT_LABELS,
+  proxySiteApi,
+} from '../../../raccoon/plugins/proxy-pool/providers'
+import {
+  resolveProviderDisplayName,
+  useProxyPoolCache,
+} from '../../../raccoon/plugins/proxy-pool/pool-cache'
 import {
   addressOf,
   EMPTY_QUERY,
@@ -16,9 +33,21 @@ import {
 } from '../../../raccoon/profile-proxy'
 import { isNativeRaccoon } from '../../../raccoon/runtime'
 import { useWorkspace } from '../../../raccoon/store'
-import { BackIcon, ChevronRightIcon, RouteIcon } from '../../../shared/icons'
+import {
+  BackIcon,
+  ChevronRightIcon,
+  FolderIcon,
+  GlobeIcon,
+  RouteIcon,
+  SearchIcon,
+} from '../../../shared/icons'
 import { useT, type T } from '../../../shared/i18n'
 import { ProxyFlag } from '../../../shared/ui/ProxyFlag'
+import {
+  ProxyUsageBadge,
+  useProxyUsageMap,
+  type ProxyUsageSummary,
+} from './useProxyUsage'
 
 const pageSize = 100
 
@@ -40,6 +69,7 @@ function usePoolSession() {
       plugin.version,
       plugin.installation,
       plugin.runtimeGeneration,
+      plugin.methods.includes('proxy.providers.list'),
       plugin.methods.includes('proxy.providerSubscriptions.list'),
     ])
   })
@@ -64,7 +94,9 @@ export function usePoolProxyLabel(value: string | null | undefined) {
   const isDefault = value === poolDefaultChoice
   const endpoint = poolProxyEndpoint(value)
   const session = usePoolSession()
-  const key = session && endpoint !== null ? `${session}:${endpoint}` : null
+  const cacheRevision = useProxyPoolCache((state) => state.revision)
+  const key =
+    session && endpoint !== null ? `${session}:${cacheRevision}:${endpoint}` : null
   const [result, setResult] = useState<
     | { key: string; ok: true; subscriptionName: string; name: string; enabled: boolean }
     | { key: string; ok: false }
@@ -76,7 +108,7 @@ export function usePoolProxyLabel(value: string | null | undefined) {
     void proxyPoolApi.get(endpoint).then(
       async (row) => {
         let subscriptionName = ''
-        if (row.origin) {
+        if (row.origin && typeof proxySiteApi.subscriptions === 'function') {
           try {
             const subscriptions = await proxySiteApi.subscriptions()
             subscriptionName =
@@ -122,51 +154,88 @@ export function usePoolProxyLabel(value: string | null | undefined) {
   return t('raccoon.proxyPool.endpointShort', { id: endpoint })
 }
 
+function cleanPlace(row: ProxyRow): string {
+  if (row.geo?.status !== 'ok') return ''
+  const rawCity = row.geo.city?.replace(/\s*\(.*\)$/, '').trim() ?? ''
+  return rawCity || (row.geo.country?.trim() ?? '')
+}
+
 function poolOption(
   row: ProxyRow,
   group: string | undefined,
   blocked: boolean,
   subscriptionName: string | undefined,
+  usage: ProxyUsageSummary | undefined,
   t: T,
+  hideSubscriptionHint = false,
 ): ComboboxOption {
   const address = addressOf(row)
-  const label = row.name || address
-  const risk = row.reputation?.status === 'ok' ? row.reputation.risk : null
-  const quality =
-    risk === null
-      ? t('raccoon.proxyPool.riskUnchecked')
-      : t('raccoon.proxyPool.riskScore', { score: risk })
-  const tags = [
+  const customName = row.name.trim()
+  const hasCustomName = Boolean(customName && customName !== address)
+  const label = hasCustomName ? customName : address
+  const place = cleanPlace(row)
+  const subHint = hideSubscriptionHint ? undefined : subscriptionName
+  const secondary = hasCustomName
+    ? subHint || group || place
+    : place || subHint || group || ''
+  const keywords = [
+    address,
+    row.username,
+    ...row.schemes,
     subscriptionName,
     group,
+    row.geo?.city,
+    row.geo?.country,
+    row.geo?.countryCode,
     row.reputation?.provider,
     row.reputation?.networkType,
-  ]
-  const facts = [
-    row.geo?.status === 'ok' ? row.geo.city || row.geo.country : null,
-    ...tags,
-    row.checkStatus === 'failed'
-      ? t('raccoon.proxyPool.checkFailed')
-      : row.latencyMs !== null
-        ? `${row.latencyMs} ms`
-        : t('raccoon.proxyPool.unchecked'),
-    !row.enabled ? t('raccoon.proxyPool.disabled') : null,
+    ...(usage?.otherNames ?? []),
   ].filter((value): value is string => !!value)
+
   return {
     value: poolProxyChoice(row.id),
     label,
-    keywords: [address, row.username, ...row.schemes, ...facts, quality],
-    hint: quality,
+    keywords,
     content: (
       <span className="flex min-w-0 items-center gap-2">
         <ProxyFlag cc={row.geo?.countryCode ?? ''} height={14} />
-        <span className="flex min-w-0 flex-col">
-          <span className="truncate leading-none">
-            {label} / {row.schemes.map((scheme) => scheme.toUpperCase()).join(' / ')}
+        {hasCustomName ? (
+          <span className="min-w-0 shrink truncate">{customName}</span>
+        ) : (
+          <span className="flex min-w-0 shrink items-center text-mono">
+            <span className="truncate">{row.host}</span>
+            <span className="shrink-0">:{row.port}</span>
           </span>
-          <span className="truncate text-secondary leading-none text-text-sub-600">
-            {facts.join(' / ')}
+        )}
+        {hasCustomName && (
+          <span className="shrink-0 text-mono text-text-soft-400 group-data-highlighted:text-text-sub-600">
+            :{row.port}
           </span>
+        )}
+        {secondary && (
+          <span className="min-w-0 flex-1 truncate text-secondary text-text-soft-400 group-data-highlighted:text-text-sub-600">
+            {secondary}
+          </span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-1">
+          {!row.enabled ? (
+            <Badge
+              size="small"
+              color="gray"
+              className="shrink-0 group-data-highlighted:text-text-strong-950"
+            >
+              {t('raccoon.proxyPool.disabled')}
+            </Badge>
+          ) : row.checkStatus === 'failed' ? (
+            <Badge
+              size="small"
+              color="error"
+              className="shrink-0 group-data-highlighted:text-error-text-on-highlight"
+            >
+              {t('raccoon.proxyPool.checkFailed')}
+            </Badge>
+          ) : null}
+          <ProxyUsageBadge usage={usage} t={t} />
         </span>
       </span>
     ),
@@ -192,6 +261,8 @@ type Props = Selection & {
   createLabel?: (query: string) => string
   footer?: ReactNode
   unavailableChoices?: ReadonlySet<string>
+  currentProfileId?: string | null
+  excludeProfileIds?: ReadonlySet<string>
 }
 
 export function ProxyChoiceList(props: Props) {
@@ -200,20 +271,12 @@ export function ProxyChoiceList(props: Props) {
   const [inside, setInside] = useState(false)
   const [query, setQuery] = useState('')
   const entry = useRef<HTMLButtonElement>(null)
-  const back = () => {
+  const backToMain = () => {
     setInside(false)
     requestAnimationFrame(() => entry.current?.focus())
   }
   return (
-    <div
-      className="min-w-0"
-      onKeyDown={(event) => {
-        if (!inside || event.key !== 'Escape' || event.nativeEvent.isComposing) return
-        event.preventDefault()
-        event.stopPropagation()
-        back()
-      }}
-    >
+    <div className="min-w-0">
       <div hidden={inside}>
         {props.allowPool && session && (
           <div className="border-b border-stroke-soft-200 p-1">
@@ -224,12 +287,14 @@ export function ProxyChoiceList(props: Props) {
               mode="ghost"
               variant="neutral"
               contentAlign="start"
-              leftIcon={<RouteIcon className="size-3.5" />}
+              leftIcon={<RouteIcon className="size-3.5 text-text-sub-600" />}
               onClick={() => setInside(true)}
             >
               <span className="flex w-full items-center justify-between gap-2">
-                {t('raccoon.proxyPool.name')}
-                <ChevronRightIcon className="size-3.5" />
+                <span className="font-medium text-text-strong-950">
+                  {t('raccoon.proxyPool.name')}
+                </span>
+                <ChevronRightIcon className="size-3.5 text-text-soft-400" />
               </span>
             </Button>
           </div>
@@ -255,7 +320,7 @@ export function ProxyChoiceList(props: Props) {
           key={session ?? 'unavailable'}
           {...props}
           session={session}
-          back={back}
+          backToMain={backToMain}
         />
       )}
     </div>
@@ -268,20 +333,54 @@ function selectionOf(props: Selection): Selection {
     : { value: props.value, onChange: props.onChange }
 }
 
-function PoolChoices(props: Props & { session: string | null; back: () => void }) {
+type PoolStep =
+  | { kind: 'root' }
+  | { kind: 'provider'; providerId: string; providerName: string }
+  | {
+      kind: 'subscription'
+      providerId: string
+      providerName: string
+      subscriptionId: string
+      subscriptionName: string
+    }
+
+type ProviderCascadeGroup = {
+  providerId: string
+  providerName: string
+  count: number
+  containsSelected: boolean
+  subscriptions: {
+    id: string
+    name: string
+    subtitle: string
+    enabled: boolean
+    expired: boolean
+    count: number
+    containsSelected: boolean
+  }[]
+}
+
+function PoolChoices(props: Props & { session: string | null; backToMain: () => void }) {
   const t = useT()
   const { session } = props
+  const cacheRevision = useProxyPoolCache((state) => state.revision)
+  const usageMap = useProxyUsageMap({
+    currentProfileId: props.currentProfileId,
+    excludeProfileIds: props.excludeProfileIds,
+  })
   const hasGroups = usePluginCatalog(({ plugins }) =>
     plugins.some(
       (plugin) =>
         plugin.id === PROXY_PLUGIN_ID && plugin.methods.includes('proxy.groups.list'),
     ),
   )
-  const [query, setQuery] = useState('')
-  const [attempt, setAttempt] = useState(0)
-  const [inventory, setInventory] = useState<{ row: ProxyRow; group?: string }[]>([])
-  const [subscriptions, setSubscriptions] = useState<{ id: string; name: string }[]>([])
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const hasProviders = usePluginCatalog(({ plugins }) =>
+    plugins.some(
+      (plugin) =>
+        plugin.id === PROXY_PLUGIN_ID &&
+        plugin.methods.includes('proxy.providers.list'),
+    ),
+  )
   const hasSubscriptions = usePluginCatalog(({ plugins }) =>
     plugins.some(
       (plugin) =>
@@ -289,30 +388,48 @@ function PoolChoices(props: Props & { session: string | null; back: () => void }
         plugin.methods.includes('proxy.providerSubscriptions.list'),
     ),
   )
+
+  const [step, setStep] = useState<PoolStep>({ kind: 'root' })
+  const [query, setQuery] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const [inventory, setInventory] = useState<{ row: ProxyRow; group?: string }[]>([])
+  const [providers, setProviders] = useState<ProxySiteDefinition[]>([])
+  const [subscriptions, setSubscriptions] = useState<ProviderSubscription[]>([])
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+
   useEffect(() => {
     if (!session || !props.allowPool) return
     let active = true
     setStatus('loading')
     setInventory([])
     const load = async () => {
-      const groupRequest = hasGroups
-        ? proxyPoolApi.groups().catch(() => [])
-        : Promise.resolve([])
-      const subscriptionRequest = hasSubscriptions
-        ? proxySiteApi.subscriptions().catch(() => [])
-        : Promise.resolve([])
+      const groupRequest =
+        hasGroups && typeof proxyPoolApi.groups === 'function'
+          ? proxyPoolApi.groups().catch(() => [])
+          : Promise.resolve([])
+      const providerRequest =
+        hasProviders && typeof proxySiteApi.providers === 'function'
+          ? proxySiteApi.providers().catch(() => [])
+          : Promise.resolve([])
+      const subscriptionRequest =
+        hasSubscriptions && typeof proxySiteApi.subscriptions === 'function'
+          ? proxySiteApi.subscriptions().catch(() => [])
+          : Promise.resolve([])
       const rows = new Map<string, ProxyRow>()
       let groups = new Map<string, string>()
       let end = Number.POSITIVE_INFINITY
       for (let offset = 0; active; offset += pageSize) {
         const page = await proxyPoolApi.list({ ...EMPTY_QUERY, limit: pageSize, offset })
-        if (offset === 0)
+        if (offset === 0) {
           groups = new Map(
             (await groupRequest).map((group) => [String(group.id), group.name]),
           )
-        if (!active) return
-        if (offset === 0) setSubscriptions(await subscriptionRequest)
-        if (!active) return
+          if (!active) return
+          setProviders(await providerRequest)
+          if (!active) return
+          setSubscriptions(await subscriptionRequest)
+          if (!active) return
+        }
         end = Math.min(end, page.total)
         for (const row of page.items) rows.set(row.id, row)
         setInventory(
@@ -331,102 +448,443 @@ function PoolChoices(props: Props & { session: string | null; back: () => void }
     return () => {
       active = false
     }
-  }, [session, attempt, hasGroups, hasSubscriptions, props.allowPool])
+  }, [
+    session,
+    attempt,
+    cacheRevision,
+    hasGroups,
+    hasProviders,
+    hasSubscriptions,
+    props.allowPool,
+  ])
+
   const available = !!session && props.allowPool
   const selected = props.multiple ? null : props.value
-  const endpoint = poolProxyEndpoint(selected)
   const blocked = props.unavailableChoices
   const checked = props.multiple ? props.value : undefined
-  const options = useMemo(() => {
+
+  const activeChoiceSet = useMemo(() => {
+    const set = new Set<string>()
+    if (props.multiple) {
+      for (const item of props.value) set.add(item)
+    } else if (props.value) {
+      set.add(props.value)
+    }
+    return set
+  }, [props.multiple, props.value])
+
+  const providersById = useMemo(
+    () => new Map(providers.map((item) => [item.id, item])),
+    [providers],
+  )
+  const subscriptionsById = useMemo(
+    () => new Map(subscriptions.map((item) => [item.id, item])),
+    [subscriptions],
+  )
+
+  const cascadeProviders = useMemo<ProviderCascadeGroup[]>(() => {
+    const bySubscription = new Map<string, ProxyRow[]>()
+    for (const { row } of inventory) {
+      if (!row.origin) continue
+      const list = bySubscription.get(row.origin.subscriptionId)
+      if (list) list.push(row)
+      else bySubscription.set(row.origin.subscriptionId, [row])
+    }
+
+    const groupedSubs = new Map<string, ProviderCascadeGroup['subscriptions']>()
+    const seenSubIds = new Set<string>()
+
+    for (const sub of subscriptions) {
+      seenSubIds.add(sub.id)
+      const members = bySubscription.get(sub.id) ?? []
+      if (members.length === 0 && !sub.enabled) continue
+      const productLabel = PROXY_PRODUCT_LABELS?.[sub.productType]
+      const subtitleParts: string[] = productLabel ? [productLabel] : []
+      if (sub.scheme) subtitleParts.push(sub.scheme.toUpperCase())
+      const containsSelected = members.some((member) =>
+        activeChoiceSet.has(poolProxyChoice(member.id)),
+      )
+      const entry = {
+        id: sub.id,
+        name: sub.name,
+        subtitle: subtitleParts.join(' / '),
+        enabled: sub.enabled,
+        expired: sub.expired,
+        count: members.length,
+        containsSelected,
+      }
+      const list = groupedSubs.get(sub.providerId)
+      if (list) list.push(entry)
+      else groupedSubs.set(sub.providerId, [entry])
+    }
+
+    // Fallback when endpoints carry origin metadata even if subscriptions list wasn't returned.
+    for (const [subId, members] of bySubscription) {
+      if (seenSubIds.has(subId) || members.length === 0) continue
+      const providerId = 'decodo'
+      const containsSelected = members.some((member) =>
+        activeChoiceSet.has(poolProxyChoice(member.id)),
+      )
+      const entry = {
+        id: subId,
+        name: subId.slice(0, 8),
+        subtitle: '',
+        enabled: true,
+        expired: false,
+        count: members.length,
+        containsSelected,
+      }
+      const list = groupedSubs.get(providerId)
+      if (list) list.push(entry)
+      else groupedSubs.set(providerId, [entry])
+    }
+
+    return [...groupedSubs.entries()]
+      .map(([providerId, subs]) => ({
+        providerId,
+        providerName: resolveProviderDisplayName(providerId, providersById),
+        count: subs.reduce((sum, item) => sum + item.count, 0),
+        containsSelected: subs.some((item) => item.containsSelected),
+        subscriptions: subs,
+      }))
+      .filter((group) => group.subscriptions.length > 0)
+  }, [activeChoiceSet, inventory, providersById, subscriptions])
+
+  // If a subscription or provider disappears after deletion, step back cleanly.
+  useEffect(() => {
+    if (status !== 'ready') return
+    if (step.kind === 'provider') {
+      if (!cascadeProviders.some((item) => item.providerId === step.providerId)) {
+        setStep({ kind: 'root' })
+      }
+    } else if (step.kind === 'subscription') {
+      const providerGroup = cascadeProviders.find(
+        (item) => item.providerId === step.providerId,
+      )
+      if (!providerGroup) {
+        setStep({ kind: 'root' })
+      } else if (
+        !providerGroup.subscriptions.some((sub) => sub.id === step.subscriptionId)
+      ) {
+        setStep({
+          kind: 'provider',
+          providerId: providerGroup.providerId,
+          providerName: providerGroup.providerName,
+        })
+      }
+    }
+  }, [cascadeProviders, status, step])
+
+  const stepBack = () => {
+    setQuery('')
+    if (step.kind === 'subscription') {
+      setStep({
+        kind: 'provider',
+        providerId: step.providerId,
+        providerName: step.providerName,
+      })
+    } else if (step.kind === 'provider') {
+      setStep({ kind: 'root' })
+    } else {
+      props.backToMain()
+    }
+  }
+
+  const trimmedQuery = query.trim()
+
+  const scopedOptions = useMemo(() => {
     const chosen = new Set(checked)
     const rows: ComboboxOption[] = []
+
     if (
-      (!props.multiple && (status === 'ready' || selected === poolDefaultChoice)) ||
-      chosen.has(poolDefaultChoice)
+      step.kind === 'root' &&
+      ((!props.multiple && (status === 'ready' || selected === poolDefaultChoice)) ||
+        chosen.has(poolDefaultChoice))
     ) {
+      const defaultUsage = usageMap.get(poolDefaultChoice)
       rows.push({
         value: poolDefaultChoice,
-        label: t('raccoon.proxyPool.defaultAssign'),
-        keywords: [t('raccoon.proxyPool.defaultAssign'), 'default'],
+        label: t('raccoon.proxyPool.defaultAssignShort'),
+        keywords: [
+          t('raccoon.proxyPool.defaultAssign'),
+          t('raccoon.proxyPool.defaultAssignShort'),
+          'default',
+          ...(defaultUsage?.otherNames ?? []),
+        ],
+        content: (
+          <span className="flex min-w-0 items-center gap-2">
+            <RouteIcon className="size-3.5 shrink-0 text-text-sub-600" />
+            <span className="min-w-0 flex-1 truncate">
+              {t('raccoon.proxyPool.defaultAssignShort')}
+            </span>
+            <ProxyUsageBadge usage={defaultUsage} t={t} />
+          </span>
+        ),
         disabled:
           blocked?.has(poolDefaultChoice) === true &&
           selected !== poolDefaultChoice &&
           !chosen.has(poolDefaultChoice),
       })
     }
-    for (const { row, group } of inventory) {
+
+    const filteredInventory = inventory.filter(({ row }) => {
+      if (step.kind === 'subscription') {
+        return row.origin?.subscriptionId === step.subscriptionId
+      }
+      if (step.kind === 'provider') {
+        if (!row.origin) return false
+        const sub = subscriptionsById.get(row.origin.subscriptionId)
+        return (sub?.providerId ?? 'decodo') === step.providerId
+      }
+      // At root: when not searching and provider folders exist, provider proxies live inside their cascade folders.
+      if (!trimmedQuery && cascadeProviders.length > 0 && row.origin) {
+        return false
+      }
+      return true
+    })
+
+    for (const { row, group } of filteredInventory) {
+      const choiceKey = poolProxyChoice(row.id)
+      const subName = row.origin
+        ? subscriptionsById.get(row.origin.subscriptionId)?.name
+        : undefined
       const option = poolOption(
         row,
         group,
-        blocked?.has(poolProxyChoice(row.id)) === true,
-        row.origin
-          ? subscriptions.find((item) => item.id === row.origin?.subscriptionId)?.name
-          : undefined,
+        blocked?.has(choiceKey) === true,
+        subName,
+        usageMap.get(choiceKey),
         t,
+        step.kind === 'subscription',
       )
       rows.push(chosen.has(option.value) ? { ...option, disabled: false } : option)
     }
-    if (status === 'ready' && chosen.size) {
-      const known = new Set(rows.map((option) => option.value))
+
+    if (step.kind === 'root' && status === 'ready' && chosen.size) {
+      const known = new Set(
+        inventory.map(({ row }) => poolProxyChoice(row.id)).concat(poolDefaultChoice),
+      )
       for (const choice of chosen) {
         const endpoint = poolProxyEndpoint(choice)
-        if (endpoint !== null && !known.has(choice))
+        if (endpoint !== null && !known.has(choice)) {
           rows.unshift({
             value: choice,
             label: t('raccoon.proxyPool.endpointUnavailableShort', { id: endpoint }),
           })
+        }
       }
     }
+
     return rows
-  }, [inventory, blocked, checked, props.multiple, selected, status, subscriptions, t])
-  const missing =
-    endpoint !== null &&
-    status === 'ready' &&
-    !options.some((option) => option.value === selected)
+  }, [
+    blocked,
+    cascadeProviders.length,
+    checked,
+    inventory,
+    props.multiple,
+    selected,
+    status,
+    step,
+    subscriptionsById,
+    t,
+    trimmedQuery,
+    usageMap,
+  ])
+
+  const activeProviderGroup =
+    step.kind === 'provider'
+      ? cascadeProviders.find((item) => item.providerId === step.providerId)
+      : undefined
+
+  const headerTitle =
+    step.kind === 'root'
+      ? t('raccoon.proxyPool.name')
+      : step.kind === 'provider'
+        ? `${t('raccoon.proxyPool.name')} / ${step.providerName}`
+        : `${step.providerName} / ${step.subscriptionName}`
+
+  const headerBackAria =
+    step.kind === 'root'
+      ? t('raccoon.proxyPool.backToProxiesAria')
+      : step.kind === 'provider'
+        ? t('raccoon.proxyPool.backToPoolAria')
+        : t('raccoon.proxyPool.backToProviderAria', { name: step.providerName })
+
+  const headerCount =
+    step.kind === 'root'
+      ? inventory.length
+      : step.kind === 'provider'
+        ? (activeProviderGroup?.count ?? 0)
+        : scopedOptions.length
+
   return (
-    <>
-      <div className="border-b border-stroke-soft-200 p-1">
+    <div
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+        if (trimmedQuery) return
+        event.preventDefault()
+        event.stopPropagation()
+        stepBack()
+      }}
+    >
+      <div className="flex h-[36px] items-center justify-between gap-2 border-b border-stroke-soft-200 px-2">
         <Button
-          size="xsmall"
+          size="3xsmall"
           mode="ghost"
           variant="neutral"
-          aria-label={t('raccoon.proxyPool.backToProxiesAria')}
+          aria-label={headerBackAria}
           leftIcon={<BackIcon className="size-3.5" />}
-          onClick={props.back}
+          onClick={stepBack}
         >
-          {t('raccoon.proxyPool.name')}
+          <span className="max-w-[240px] truncate font-medium text-text-strong-950">
+            {headerTitle}
+          </span>
         </Button>
+        {status === 'ready' && (
+          <span className="px-1 text-secondary text-text-soft-400 tabular-nums">
+            {headerCount}
+          </span>
+        )}
       </div>
+
       {available ? (
         <>
-          <Combobox
-            {...selectionOf(props)}
-            aria-label={t('raccoon.proxyPool.searchPoolAria')}
-            placeholder={t('raccoon.proxyPool.searchPlaceholder')}
-            query={query}
-            onQueryChange={setQuery}
-            options={
-              missing
-                ? [
-                    {
-                      value: selected!,
-                      label: t('raccoon.proxyPool.endpointUnavailableShort', {
-                        id: endpoint,
-                      }),
-                      disabled: true,
-                    },
-                    ...options,
-                  ]
-                : options
-            }
-            emptyText={
-              status === 'loading'
-                ? t('raccoon.proxyPool.loading')
-                : status === 'error'
-                  ? t('raccoon.proxyPool.loadFailed')
-                  : t('proxySelect.noMatches')
-            }
-          />
+          {step.kind === 'root' && !trimmedQuery && cascadeProviders.length > 0 && (
+            <div className="flex flex-col gap-0.5 border-b border-stroke-soft-200 p-1">
+              {cascadeProviders.map((provider) => (
+                <Button
+                  key={provider.providerId}
+                  className="w-full"
+                  size="xsmall"
+                  mode="ghost"
+                  variant="neutral"
+                  contentAlign="start"
+                  leftIcon={<GlobeIcon className="size-3.5 text-text-sub-600" />}
+                  onClick={() => {
+                    setQuery('')
+                    setStep({
+                      kind: 'provider',
+                      providerId: provider.providerId,
+                      providerName: provider.providerName,
+                    })
+                  }}
+                >
+                  <span className="flex w-full items-center justify-between gap-2">
+                    <span className="truncate font-medium text-text-strong-950">
+                      {provider.providerName}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      {provider.containsSelected && (
+                        <Badge size="small" color="primary">
+                          {t('raccoon.proxyPool.currentHint')}
+                        </Badge>
+                      )}
+                      <span className="text-secondary text-text-soft-400 tabular-nums">
+                        {provider.count}
+                      </span>
+                      <ChevronRightIcon className="size-3.5 text-text-soft-400" />
+                    </span>
+                  </span>
+                </Button>
+              ))}
+            </div>
+          )}
+
+          {step.kind === 'provider' && !trimmedQuery ? (
+            <>
+              <div className="border-b border-stroke-soft-200 px-1 py-0.5">
+                <Input
+                  variant="bare"
+                  inputSize="xsmall"
+                  aria-label={t('raccoon.proxyPool.searchPoolAria')}
+                  placeholder={t('raccoon.proxyPool.searchPlaceholder')}
+                  leftIcon={<SearchIcon className="size-3.5" />}
+                  value={query}
+                  autoFocus
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </div>
+              {activeProviderGroup && activeProviderGroup.subscriptions.length > 0 ? (
+                <div className="flex max-h-[264px] flex-col gap-0.5 overflow-auto p-1">
+                  {activeProviderGroup.subscriptions.map((sub) => (
+                    <Button
+                      key={sub.id}
+                      className="w-full"
+                      size="xsmall"
+                      mode="ghost"
+                      variant="neutral"
+                      contentAlign="start"
+                      leftIcon={<FolderIcon className="size-3.5 text-text-sub-600" />}
+                      onClick={() => {
+                        setQuery('')
+                        setStep({
+                          kind: 'subscription',
+                          providerId: step.providerId,
+                          providerName: step.providerName,
+                          subscriptionId: sub.id,
+                          subscriptionName: sub.name,
+                        })
+                      }}
+                    >
+                      <span className="flex w-full min-w-0 items-center justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-medium text-text-strong-950">
+                            {sub.name}
+                          </span>
+                          {sub.subtitle && (
+                            <span className="shrink-0 text-secondary text-text-soft-400">
+                              {sub.subtitle}
+                            </span>
+                          )}
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {sub.expired ? (
+                            <Badge size="small" color="warning">
+                              {t('raccoon.proxyPool.expired')}
+                            </Badge>
+                          ) : !sub.enabled ? (
+                            <Badge size="small" color="gray">
+                              {t('raccoon.proxyPool.disabled')}
+                            </Badge>
+                          ) : null}
+                          {sub.containsSelected && (
+                            <Badge size="small" color="primary">
+                              {t('raccoon.proxyPool.currentHint')}
+                            </Badge>
+                          )}
+                          <span className="text-secondary text-text-soft-400 tabular-nums">
+                            {sub.count}
+                          </span>
+                          <ChevronRightIcon className="size-3.5 text-text-soft-400" />
+                        </span>
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              ) : (
+                <div className="px-3 py-4 text-center text-secondary text-text-sub-600">
+                  {t('raccoon.proxyPool.noSubscriptions')}
+                </div>
+              )}
+            </>
+          ) : (
+            <Combobox
+              {...selectionOf(props)}
+              aria-label={t('raccoon.proxyPool.searchPoolAria')}
+              placeholder={t('raccoon.proxyPool.searchPlaceholder')}
+              query={query}
+              onQueryChange={setQuery}
+              options={scopedOptions}
+              emptyText={
+                status === 'loading'
+                  ? t('raccoon.proxyPool.loading')
+                  : status === 'error'
+                    ? t('raccoon.proxyPool.loadFailed')
+                    : t('proxySelect.noMatches')
+              }
+            />
+          )}
+
           {(status === 'error' || (status === 'loading' && inventory.length > 0)) && (
             <div
               className="flex items-center justify-between gap-2 border-t border-stroke-soft-200 px-2 py-1 text-secondary text-text-sub-600"
@@ -449,10 +907,13 @@ function PoolChoices(props: Props & { session: string | null; back: () => void }
           )}
         </>
       ) : (
-        <p role="status" className="m-0 p-2 text-secondary text-text-sub-600">
+        <div
+          className="px-3 py-4 text-center text-secondary text-text-sub-600"
+          role="status"
+        >
           {t('raccoon.proxyPool.currentlyUnavailable')}
-        </p>
+        </div>
       )}
-    </>
+    </div>
   )
 }

@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import {
+  discoverLocalPluginMetadata,
   issueLabCodes,
   issuePluginCards,
+  resolveIssuablePlugins,
   revokeLabTarget,
   revokePluginTarget,
   type HttpTransport,
@@ -150,5 +152,65 @@ test('issues and revokes RLAB- and RAC- codes independently and writes 0600 ledg
     assert.equal(calls.length, 4)
   } finally {
     await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('discovers studio.account-pool and auto-discovers newly added plugins from manifests/migrations', async () => {
+  const fakeRepo = await mkdtemp(join(tmpdir(), 'raccoon-repo-discover-'))
+  try {
+    await mkdir(join(fakeRepo, 'plugins/brand-new-tool'), { recursive: true })
+    await writeFile(
+      join(fakeRepo, 'plugins/brand-new-tool/nexus.plugin.ts'),
+      `export default { id: 'studio.brand-new-tool', name: '全新工具插件' }\n`,
+    )
+    await mkdir(join(fakeRepo, 'apps/license-worker/migrations'), { recursive: true })
+    await writeFile(
+      join(fakeRepo, 'apps/license-worker/migrations/0099_new_tool.sql'),
+      `INSERT INTO products (sku, plugin_id, duration_months, price_cny) VALUES
+        ('brand-new-tool-month', 'studio.brand-new-tool', 1, 1500),
+        ('brand-new-tool-quarter', 'studio.brand-new-tool', 3, 3000),
+        ('brand-new-tool-year', 'studio.brand-new-tool', 12, 10000);\n`,
+    )
+
+    const meta = await discoverLocalPluginMetadata(fakeRepo)
+    assert.equal(meta.labels['studio.account-pool'], '账号池')
+    assert.equal(meta.labels['studio.brand-new-tool'], '全新工具插件')
+    assert.ok(meta.licensedPluginIds.includes('studio.account-pool'))
+    assert.ok(meta.licensedPluginIds.includes('studio.brand-new-tool'))
+
+    // Simulate remote Worker D1 having account-pool synced, while brand-new-tool is still pending D1 apply
+    const resolved = await resolveIssuablePlugins(
+      [
+        {
+          sku: 'account-pool-month',
+          pluginId: 'studio.account-pool',
+          durationMonths: 1,
+          priceCny: 1500,
+        },
+        {
+          sku: 'account-pool-year',
+          pluginId: 'studio.account-pool',
+          durationMonths: 12,
+          priceCny: 10000,
+        },
+      ],
+      fakeRepo,
+    )
+
+    const accountPool = resolved.find((p) => p.pluginId === 'studio.account-pool')
+    assert.ok(accountPool)
+    assert.equal(accountPool.label, '账号池')
+    assert.equal(accountPool.remoteReady, true)
+    assert.deepEqual(
+      accountPool.skus.map((s) => s.sku),
+      ['account-pool-month', 'account-pool-year'],
+    )
+
+    const brandNew = resolved.find((p) => p.pluginId === 'studio.brand-new-tool')
+    assert.ok(brandNew)
+    assert.equal(brandNew.label, '全新工具插件')
+    assert.equal(brandNew.remoteReady, false)
+  } finally {
+    await rm(fakeRepo, { recursive: true, force: true })
   }
 })

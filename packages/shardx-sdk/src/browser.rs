@@ -561,9 +561,10 @@ impl Browser {
                 argv.push(format!("--shardx-change-ip-key={key}"));
             }
         }
+        let _ = std::fs::remove_file(udd.join("DevToolsActivePort"));
+        #[cfg(windows)]
+        let _ = std::fs::remove_file(udd.join("lockfile"));
         if opts.cdp {
-            let marker = udd.join("DevToolsActivePort");
-            let _ = std::fs::remove_file(&marker);
             argv.push("--remote-debugging-port=0".into());
             argv.push("--remote-debugging-address=127.0.0.1".into());
             argv.push("--remote-allow-origins=*".into());
@@ -841,6 +842,39 @@ pub(crate) fn freeze_identity(profile: &mut Profile, runtime: &Runtime) {
         crate::profile::apply_chrome_brand(&mut profile.config);
     }
     apply_noise_seeds(&mut profile.config, &profile.id);
+}
+
+pub fn singleton_lock_held(udd: &Path, pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        std::fs::read_link(udd.join("SingletonLock"))
+            .is_ok_and(|target| target.to_string_lossy().ends_with(&format!("-{pid}")))
+    }
+    #[cfg(windows)]
+    {
+        let _ = pid;
+        udd.join("lockfile").exists()
+            || std::fs::symlink_metadata(udd.join("SingletonLock")).is_ok()
+    }
+}
+
+pub(crate) async fn wait_for_singleton_lock(
+    session: &mut BrowserSession,
+    timeout_ms: u64,
+) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+    while tokio::time::Instant::now() < deadline {
+        if session.exited()?.unwrap_or(false) {
+            anyhow::bail!("pinned engine exited before acquiring profile lock");
+        }
+        if crate::process_alive(session.pid)
+            && singleton_lock_held(&session.user_data_dir, session.pid)
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    anyhow::bail!("pinned engine did not acquire SingletonLock before timeout")
 }
 
 async fn read_cdp_endpoint(udd: &std::path::Path, timeout_ms: u64) -> Option<String> {

@@ -1,6 +1,7 @@
 import { nativeApi } from '../../api'
 import { isNativeRaccoon } from '../../runtime'
 import { callPlugin } from '../call'
+import { invalidateProxyPoolCache } from './pool-cache'
 import {
   PROXY_PLUGIN_ID,
   EMPTY_QUERY,
@@ -116,26 +117,42 @@ export const proxyPoolApi = {
         }
       }),
     ),
-  createGroup: (name: string) =>
-    call('proxy.groups.create', { name }, (value) => {
+  createGroup: async (name: string) => {
+    const result = await call('proxy.groups.create', { name }, (value) => {
       const row = object(value)
       return {
         id: integer(row.id, 1),
         name: text(row.name),
         createdAt: text(row.createdAt),
       }
-    }),
-  create: (input: ProxyInput) => call('proxy.create', input, parseProxy),
-  update: (id: string, input: ProxyInput) =>
-    call('proxy.update', { id: selection([id])[0], ...input }, parseProxy),
-  remove: (ids: string[]) =>
-    call('proxy.delete', { ids: selection(ids) }, (value) =>
+    })
+    invalidateProxyPoolCache()
+    return result
+  },
+  create: async (input: ProxyInput) => {
+    const result = await call('proxy.create', input, parseProxy)
+    invalidateProxyPoolCache()
+    return result
+  },
+  update: async (id: string, input: ProxyInput) => {
+    const result = await call('proxy.update', { id: selection([id])[0], ...input }, parseProxy)
+    invalidateProxyPoolCache()
+    return result
+  },
+  remove: async (ids: string[]) => {
+    const deleted = await call('proxy.delete', { ids: selection(ids) }, (value) =>
       integer(object(value).deleted),
-    ),
-  import: (proxyUrls: string, groupId: number | null) =>
-    call('proxy.import', { proxyUrls, groupId }, batch),
-  check: (id: string, scheme: Scheme | null) =>
-    call(
+    )
+    invalidateProxyPoolCache()
+    return deleted
+  },
+  import: async (proxyUrls: string, groupId: number | null) => {
+    const result = await call('proxy.import', { proxyUrls, groupId }, batch)
+    invalidateProxyPoolCache()
+    return result
+  },
+  check: async (id: string, scheme: Scheme | null) => {
+    const result = await call(
       'proxy.check',
       { id: selection([id])[0], scheme, singleSchemeFallback: false },
       (value) => {
@@ -148,7 +165,10 @@ export const proxyPoolApi = {
         }
       },
       60_000,
-    ),
+    )
+    if (result.saved) invalidateProxyPoolCache()
+    return result
+  },
   exportUrls: (ids: string[], preferredScheme: Scheme | null) =>
     call('proxy.exportUrls', { ids: selection(ids), preferredScheme }, (value) => {
       const row = object(value)
@@ -158,14 +178,14 @@ export const proxyPoolApi = {
       return { urls, count, requiresSecret: boolean(row.requiresSecret) }
     }),
   config: () => call('proxy.config.get', {}, parseConfig),
-  saveConfig: (input: {
+  saveConfig: async (input: {
     defaultEndpointId: string | null
     riskEnabled: boolean
     riskSource?: ReputationSource
     riskCacheSeconds: number
     riskApiKey?: string
-  }) =>
-    call(
+  }) => {
+    const result = await call(
       'proxy.config.set',
       {
         ...input,
@@ -175,7 +195,10 @@ export const proxyPoolApi = {
             : selection([input.defaultEndpointId])[0],
       },
       parseConfig,
-    ),
+    )
+    invalidateProxyPoolCache()
+    return result
+  },
   subscriptions: () =>
     call('proxy.subscriptions.list', {}, (value) =>
       array(object(value).items, parseSubscription),

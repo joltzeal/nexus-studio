@@ -46,28 +46,28 @@ fn error(message: &str) -> PluginErrorPayload {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct UiInput {
-    operation: String,
-    plugin_id: String,
-    view_id: String,
-    profile_id: String,
-    connection_id: String,
-    session_id: Option<String>,
-    revision: Option<String>,
-    action_id: Option<String>,
+    pub(crate) operation: String,
+    pub(crate) plugin_id: String,
+    pub(crate) view_id: String,
+    pub(crate) profile_id: String,
+    pub(crate) connection_id: String,
+    pub(crate) session_id: Option<String>,
+    pub(crate) revision: Option<String>,
+    pub(crate) action_id: Option<String>,
     #[serde(default)]
-    values: HashMap<String, String>,
+    pub(crate) values: HashMap<String, String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiResult {
-    session_id: String,
-    view: Value,
+    pub(crate) session_id: String,
+    pub(crate) view: Value,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum TaskOperation {
+pub(crate) enum TaskOperation {
     Poll,
     Cancel,
 }
@@ -75,23 +75,23 @@ enum TaskOperation {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct UiTaskInput {
-    plugin_id: String,
-    view_id: String,
-    profile_id: String,
-    connection_id: String,
-    identity: String,
-    task_id: String,
-    operation: TaskOperation,
+    pub(crate) plugin_id: String,
+    pub(crate) view_id: String,
+    pub(crate) profile_id: String,
+    pub(crate) connection_id: String,
+    pub(crate) identity: String,
+    pub(crate) task_id: String,
+    pub(crate) operation: TaskOperation,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct UiProfilesInput {
-    plugin_id: String,
-    view_id: String,
-    connection_id: String,
-    profile_ids: Vec<String>,
-    identity: String,
+    pub(crate) plugin_id: String,
+    pub(crate) view_id: String,
+    pub(crate) connection_id: String,
+    pub(crate) profile_ids: Vec<String>,
+    pub(crate) identity: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -525,11 +525,40 @@ fn mediated_call(
     Err(error("插件服务请求轮数超过限制"))
 }
 
-#[tauri::command]
-pub async fn plugin_ui_command(
-    webview: Webview,
-    host: State<'_, Arc<PluginHost>>,
-    windows: State<'_, Arc<WindowService>>,
+pub(crate) fn close_owner_sessions(host: &PluginHost, owner: &str) {
+    let removed: Vec<(String, UiScope)> = match sessions().lock() {
+        Ok(mut all) => {
+            let ids: Vec<String> = all
+                .iter()
+                .filter(|(_, session)| session.owner == owner)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| all.remove(&id).map(|session| (id, session.scope)))
+                .collect()
+        }
+        Err(_) => return,
+    };
+    for (session_id, scope) in removed {
+        if let Ok(view) = declaration(host, &scope)
+            && let Some(entry) = view.ui.and_then(|ui| ui.profile_table)
+        {
+            let _ = host.call_generation(
+                &scope.plugin_id,
+                &scope.identity,
+                entry.capability,
+                "ui.view.close",
+                json!({"sessionId":session_id}),
+                Duration::from_secs(5),
+            );
+        }
+    }
+}
+
+pub(crate) fn execute_ui_command(
+    owner: &str,
+    host: &Arc<PluginHost>,
+    windows: &Arc<WindowService>,
     input: UiInput,
 ) -> Result<UiResult, PluginErrorPayload> {
     if !matches!(input.operation.as_str(), "open" | "dispatch" | "close")
@@ -555,126 +584,188 @@ pub async fn plugin_ui_command(
     {
         return Err(error("插件面板请求无效"));
     }
+    let session_id = if input.operation == "open" {
+        Uuid::new_v4().to_string()
+    } else {
+        input
+            .session_id
+            .clone()
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .ok_or_else(|| error("插件面板会话标识无效"))?
+    };
+    let session = if input.operation == "open" {
+        Session {
+            scope: scope(
+                host,
+                input.plugin_id.clone(),
+                input.view_id.clone(),
+                input.connection_id.clone(),
+                vec![input.profile_id.clone()],
+                None,
+            )?,
+            owner: owner.to_owned(),
+            touched: Instant::now(),
+            busy: true,
+        }
+    } else {
+        let mut all = sessions().lock().map_err(|_| error("插件面板会话不可用"))?;
+        let current = all
+            .get_mut(&session_id)
+            .ok_or_else(|| error("面板会话已失效，请重新打开"))?;
+        if current.owner != owner
+            || current.scope.plugin_id != input.plugin_id
+            || current.scope.view_id != input.view_id
+            || current.scope.profile_ids != [input.profile_id.clone()]
+            || current.scope.connection_id != input.connection_id
+        {
+            return Err(error("插件面板作用域不匹配"));
+        }
+        let session = current.clone();
+        if input.operation == "close" {
+            all.remove(&session_id);
+            drop(all);
+            // Task lifetime is independent of this panel session.
+            if let Ok(view) = declaration(host, &session.scope)
+                && let Some(entry) = view.ui.and_then(|ui| ui.profile_table)
+            {
+                let _ = host.call_generation(
+                    &session.scope.plugin_id,
+                    &session.scope.identity,
+                    entry.capability,
+                    "ui.view.close",
+                    json!({"sessionId":session_id}),
+                    Duration::from_secs(5),
+                );
+            }
+            return Ok(UiResult {
+                session_id,
+                view: Value::Null,
+            });
+        }
+        if current.busy || current.touched.elapsed() > SESSION_TTL {
+            return Err(error("面板正在处理或已过期，请稍后重试"));
+        }
+        current.busy = true;
+        current.touched = Instant::now();
+        session
+    };
+    let outcome = (|| {
+        profiles(windows, &session.scope)?;
+        declaration(host, &session.scope)?;
+        if input.operation == "open" {
+            let mut all = sessions().lock().map_err(|_| error("插件面板会话不可用"))?;
+            all.retain(|_, item| item.touched.elapsed() < SESSION_TTL);
+            if all.len() >= 64 {
+                return Err(error("插件面板会话过多"));
+            }
+            all.insert(session_id.clone(), session.clone());
+        }
+        let payload = if input.operation == "open" {
+            json!({"sessionId":session_id,"viewId":session.scope.view_id,
+                "context":{"profileId":input.profile_id,"connectionId":session.scope.connection_id}})
+        } else {
+            json!({"sessionId":session_id,"revision":input.revision,
+                "actionId":input.action_id,"values":input.values})
+        };
+        let method = if input.operation == "open" {
+            "ui.view.open"
+        } else {
+            "ui.view.dispatch"
+        };
+        let result = mediated_call(
+            host,
+            windows,
+            &session.scope,
+            method,
+            payload,
+            Some(&session_id),
+        )?;
+        Ok(UiResult {
+            session_id: session_id.clone(),
+            view: result,
+        })
+    })();
+    if let Ok(mut all) = sessions().lock() {
+        if outcome.is_err() && input.operation == "open" {
+            all.remove(&session_id);
+        } else if let Some(item) = all.get_mut(&session_id) {
+            item.busy = false;
+        }
+    }
+    outcome
+}
+
+pub(crate) fn execute_ui_task(
+    host: &Arc<PluginHost>,
+    windows: &Arc<WindowService>,
+    input: UiTaskInput,
+) -> Result<Value, PluginErrorPayload> {
+    if !valid_ui_id(&input.task_id) || input.identity.len() > 512 {
+        return Err(error("插件任务请求无效"));
+    }
+    let scope = scope(
+        host,
+        input.plugin_id,
+        input.view_id,
+        input.connection_id,
+        vec![input.profile_id.clone()],
+        Some(&input.identity),
+    )?;
+    let method = match input.operation {
+        TaskOperation::Poll => "ui.tasks.poll",
+        TaskOperation::Cancel => "ui.tasks.cancel",
+    };
+    mediated_call(
+        host,
+        windows,
+        &scope,
+        method,
+        json!({"taskId":input.task_id,"pollId":Uuid::new_v4().to_string(),
+            "context":{"profileId":input.profile_id,"connectionId":scope.connection_id}}),
+        None,
+    )
+}
+
+pub(crate) fn execute_ui_profiles(
+    host: &Arc<PluginHost>,
+    windows: &Arc<WindowService>,
+    input: UiProfilesInput,
+) -> Result<Value, PluginErrorPayload> {
+    if input.identity.len() > 512 {
+        return Err(error("插件状态请求无效"));
+    }
+    let scope = scope(
+        host,
+        input.plugin_id,
+        input.view_id,
+        input.connection_id,
+        input.profile_ids,
+        Some(&input.identity),
+    )?;
+    mediated_call(
+        host,
+        windows,
+        &scope,
+        "ui.profile.status",
+        json!({"profileIds":scope.profile_ids,
+            "context":{"connectionId":scope.connection_id}}),
+        None,
+    )
+}
+
+#[tauri::command]
+pub async fn plugin_ui_command(
+    webview: Webview,
+    host: State<'_, Arc<PluginHost>>,
+    windows: State<'_, Arc<WindowService>>,
+    input: UiInput,
+) -> Result<UiResult, PluginErrorPayload> {
     let owner = webview.label().to_string();
     let host = Arc::clone(&host);
     let windows = Arc::clone(&windows);
-    tauri::async_runtime::spawn_blocking(move || {
-        let session_id = if input.operation == "open" {
-            Uuid::new_v4().to_string()
-        } else {
-            input
-                .session_id
-                .clone()
-                .filter(|id| Uuid::parse_str(id).is_ok())
-                .ok_or_else(|| error("插件面板会话标识无效"))?
-        };
-        let session = if input.operation == "open" {
-            Session {
-                scope: scope(
-                    &host,
-                    input.plugin_id.clone(),
-                    input.view_id.clone(),
-                    input.connection_id.clone(),
-                    vec![input.profile_id.clone()],
-                    None,
-                )?,
-                owner: owner.clone(),
-                touched: Instant::now(),
-                busy: true,
-            }
-        } else {
-            let mut all = sessions()
-                .lock()
-                .map_err(|_| error("插件面板会话不可用"))?;
-            let current = all
-                .get_mut(&session_id)
-                .ok_or_else(|| error("面板会话已失效，请重新打开"))?;
-            if current.owner != owner
-                || current.scope.plugin_id != input.plugin_id
-                || current.scope.view_id != input.view_id
-                || current.scope.profile_ids != [input.profile_id.clone()]
-                || current.scope.connection_id != input.connection_id
-            {
-                return Err(error("插件面板作用域不匹配"));
-            }
-            let session = current.clone();
-            if input.operation == "close" {
-                all.remove(&session_id);
-                drop(all);
-                // Task lifetime is independent of this panel session.
-                if let Ok(view) = declaration(&host, &session.scope)
-                    && let Some(entry) = view.ui.and_then(|ui| ui.profile_table)
-                {
-                    let _ = host.call_generation(
-                        &session.scope.plugin_id,
-                        &session.scope.identity,
-                        entry.capability,
-                        "ui.view.close",
-                        json!({"sessionId":session_id}),
-                        Duration::from_secs(5),
-                    );
-                }
-                return Ok(UiResult {
-                    session_id,
-                    view: Value::Null,
-                });
-            }
-            if current.busy || current.touched.elapsed() > SESSION_TTL {
-                return Err(error("面板正在处理或已过期，请稍后重试"));
-            }
-            current.busy = true;
-            current.touched = Instant::now();
-            session
-        };
-        let outcome = (|| {
-            profiles(&windows, &session.scope)?;
-            declaration(&host, &session.scope)?;
-            if input.operation == "open" {
-                let mut all = sessions()
-                    .lock()
-                    .map_err(|_| error("插件面板会话不可用"))?;
-                all.retain(|_, item| item.touched.elapsed() < SESSION_TTL);
-                if all.len() >= 64 {
-                    return Err(error("插件面板会话过多"));
-                }
-                all.insert(session_id.clone(), session.clone());
-            }
-            let payload = if input.operation == "open" {
-                json!({"sessionId":session_id,"viewId":session.scope.view_id,
-                    "context":{"profileId":input.profile_id,"connectionId":session.scope.connection_id}})
-            } else {
-                json!({"sessionId":session_id,"revision":input.revision,
-                    "actionId":input.action_id,"values":input.values})
-            };
-            let method = if input.operation == "open" {
-                "ui.view.open"
-            } else {
-                "ui.view.dispatch"
-            };
-            let result = mediated_call(
-                &host,
-                &windows,
-                &session.scope,
-                method,
-                payload,
-                Some(&session_id),
-            )?;
-            Ok(UiResult {
-                session_id: session_id.clone(),
-                view: result,
-            })
-        })();
-        if let Ok(mut all) = sessions().lock() {
-            if outcome.is_err() && input.operation == "open" {
-                all.remove(&session_id);
-            } else if let Some(item) = all.get_mut(&session_id) {
-                item.busy = false;
-            }
-        }
-        outcome
-    })
-    .await
-    .map_err(|_| error("插件面板任务中断"))?
+    tauri::async_runtime::spawn_blocking(move || execute_ui_command(&owner, &host, &windows, input))
+        .await
+        .map_err(|_| error("插件面板任务中断"))?
 }
 
 #[tauri::command]
@@ -683,36 +774,11 @@ pub async fn plugin_ui_task_command(
     windows: State<'_, Arc<WindowService>>,
     input: UiTaskInput,
 ) -> Result<Value, PluginErrorPayload> {
-    if !valid_ui_id(&input.task_id) || input.identity.len() > 512 {
-        return Err(error("插件任务请求无效"));
-    }
     let host = Arc::clone(&host);
     let windows = Arc::clone(&windows);
-    tauri::async_runtime::spawn_blocking(move || {
-        let scope = scope(
-            &host,
-            input.plugin_id,
-            input.view_id,
-            input.connection_id,
-            vec![input.profile_id.clone()],
-            Some(&input.identity),
-        )?;
-        let method = match input.operation {
-            TaskOperation::Poll => "ui.tasks.poll",
-            TaskOperation::Cancel => "ui.tasks.cancel",
-        };
-        mediated_call(
-            &host,
-            &windows,
-            &scope,
-            method,
-            json!({"taskId":input.task_id,"pollId":Uuid::new_v4().to_string(),
-                "context":{"profileId":input.profile_id,"connectionId":scope.connection_id}}),
-            None,
-        )
-    })
-    .await
-    .map_err(|_| error("插件任务调用中断"))?
+    tauri::async_runtime::spawn_blocking(move || execute_ui_task(&host, &windows, input))
+        .await
+        .map_err(|_| error("插件任务调用中断"))?
 }
 
 #[tauri::command]
@@ -721,32 +787,11 @@ pub async fn plugin_ui_profiles(
     windows: State<'_, Arc<WindowService>>,
     input: UiProfilesInput,
 ) -> Result<Value, PluginErrorPayload> {
-    if input.identity.len() > 512 {
-        return Err(error("插件状态请求无效"));
-    }
     let host = Arc::clone(&host);
     let windows = Arc::clone(&windows);
-    tauri::async_runtime::spawn_blocking(move || {
-        let scope = scope(
-            &host,
-            input.plugin_id,
-            input.view_id,
-            input.connection_id,
-            input.profile_ids,
-            Some(&input.identity),
-        )?;
-        mediated_call(
-            &host,
-            &windows,
-            &scope,
-            "ui.profile.status",
-            json!({"profileIds":scope.profile_ids,
-                "context":{"connectionId":scope.connection_id}}),
-            None,
-        )
-    })
-    .await
-    .map_err(|_| error("插件状态调用中断"))?
+    tauri::async_runtime::spawn_blocking(move || execute_ui_profiles(&host, &windows, input))
+        .await
+        .map_err(|_| error("插件状态调用中断"))?
 }
 
 #[cfg(test)]

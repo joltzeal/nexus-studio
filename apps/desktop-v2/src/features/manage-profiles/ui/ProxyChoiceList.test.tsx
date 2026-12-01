@@ -14,6 +14,10 @@ import {
   profileProxyChoice,
 } from '../../../raccoon/profile-proxy'
 import { ProxyChoiceList, usePoolProxyLabel } from './ProxyChoiceList'
+import { PoolProxyCell } from './PoolProxyCell'
+import { invalidateProxyPoolCache } from '../../../raccoon/plugins/proxy-pool/pool-cache'
+import { useProfile, pluginsColumnWidth, type ProfileMeta } from '../../../entities/profile'
+import { PluginNavigationIcon } from '../../../raccoon/plugins/PluginNavigationIcon'
 import { loadLang, useLang } from '../../../shared/i18n'
 
 vi.mock('../../../raccoon/store', () => ({ useWorkspace: () => ({}) }))
@@ -21,8 +25,15 @@ vi.mock('../../../raccoon/runtime', () => ({ isNativeRaccoon: () => true }))
 vi.mock('../../../raccoon/plugins/proxy-pool/api', () => ({
   proxyPoolApi: { list: vi.fn(), groups: vi.fn(), get: vi.fn() },
 }))
-vi.mock('../../../raccoon/plugins/proxy-pool/providers', () => ({
-  proxySiteApi: { subscriptions: vi.fn() },
+vi.mock('../../../raccoon/plugins/proxy-pool/providers', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../../../raccoon/plugins/proxy-pool/providers')
+  >()),
+  proxySiteApi: {
+    providers: vi.fn(async () => []),
+    accounts: vi.fn(async () => []),
+    subscriptions: vi.fn(async () => []),
+  },
 }))
 
 const plugin: PluginView = {
@@ -103,7 +114,9 @@ beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   await loadLang('zh')
   useLang.getState().setLang('zh')
+  useProfile.setState({ profiles: [] })
   usePluginCatalog.setState({ plugins: [plugin] })
+  invalidateProxyPoolCache()
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -162,9 +175,9 @@ it('keeps native entries at the top level and loads the pool only after drilling
   })
   await click('button', '代理池')
   expect(proxyPoolApi.list).toHaveBeenCalledTimes(2)
-  expect(container.textContent).toContain('欧洲组 / Decodo')
-  expect(container.textContent).toContain('128 ms')
-  expect(container.textContent).toContain('风险 12/100')
+  expect(container.textContent).toContain('欧洲组')
+  expect(container.textContent).toContain(':1080')
+  expect(container.textContent).not.toContain('风险 12/100')
   await click('[role="option"]', '伦敦节点')
   expect(onChange).toHaveBeenCalledTimes(1)
   await click('[role="option"]', '巴黎住宅')
@@ -292,14 +305,28 @@ it('keeps native and plugin selections together in multiple mode', async () => {
   ).toBe('香港办公')
 })
 
-it('identifies Decodo manual-subscription endpoints in the Profile proxy picker', async () => {
+it('drills down through 代理池 -> Decodo -> Subscribe -> proxylist and steps back cleanly', async () => {
   const subscriptionId = '9784c74b-fcbc-46d9-b65d-f74dbdbb0dfc'
+  const onChange = vi.fn()
   vi.mocked(proxyPoolApi.list).mockResolvedValue({
     items: [
       {
         ...endpoint,
         id: '110',
-        name: 'ISP 01',
+        name: 'isp.decodo.com:10099',
+        host: 'isp.decodo.com',
+        port: 10099,
+        geo: {
+          status: 'ok',
+          countryCode: 'US',
+          country: 'United States',
+          region: 'California',
+          city: 'Palo Alto',
+          postalCode: '94301',
+          timezone: 'America/Los_Angeles',
+          isp: 'Comcast Cable',
+          error: null,
+        },
         origin: {
           accountId: '23d4283e-3867-445e-b54e-ba78240ab051',
           subscriptionId,
@@ -318,6 +345,7 @@ it('identifies Decodo manual-subscription endpoints in the Profile proxy picker'
       name: 'Decodo ISP / Office',
       productType: 'isp',
       source: 'manual',
+      scheme: 'socks5',
       expiresAt: '2026-12-22T00:00:00.000Z',
       createdAt: '',
       updatedAt: '',
@@ -343,10 +371,133 @@ it('identifies Decodo manual-subscription endpoints in the Profile proxy picker'
         options={[]}
         allowPool
         value={null}
+        onChange={onChange}
+      />,
+    ),
+  )
+  await click('button', '代理池')
+  await vi.waitFor(() => expect(container.textContent).toContain('Decodo'))
+  expect(container.textContent).not.toContain('isp.decodo.com')
+
+  await click('button', 'Decodo')
+  await vi.waitFor(() => expect(container.textContent).toContain('Decodo ISP / Office'))
+  expect(container.textContent).not.toContain('isp.decodo.com')
+
+  await click('button', 'Decodo ISP / Office')
+  await vi.waitFor(() => expect(container.textContent).toContain('isp.decodo.com'))
+  await click('[role="option"]', 'isp.decodo.com')
+  expect(onChange).toHaveBeenCalledWith(poolProxyChoice(110))
+
+  await click('button[aria-label="返回 Decodo"]', 'Decodo / Decodo ISP / Office')
+  expect(container.textContent).toContain('Decodo ISP / Office')
+  await click('button[aria-label="返回代理池"]', '代理池 / Decodo')
+  expect(container.textContent).toContain('Decodo')
+})
+
+it('renders PoolProxyCell in unified Row 2 host:port format and refreshes when deleted', async () => {
+  vi.mocked(proxyPoolApi.list).mockResolvedValue({
+    items: [
+      {
+        ...endpoint,
+        id: '1000',
+        name: '127.0.0.1:7904',
+        host: '127.0.0.1',
+        port: 7904,
+        geo: {
+          status: 'ok',
+          countryCode: 'GB',
+          country: 'United Kingdom',
+          region: 'England',
+          city: 'London',
+          postalCode: null,
+          timezone: 'Europe/London',
+          isp: 'BT',
+          error: null,
+        },
+      },
+    ],
+    total: 1,
+    limit: 200,
+    offset: 0,
+  })
+
+  await act(async () => root.render(<PoolProxyCell choice={poolProxyChoice(1000)} />))
+  await vi.waitFor(() => {
+    expect(container.querySelector('[data-proxy-address]')?.textContent).toBe(
+      '127.0.0.1:7904',
+    )
+  })
+  expect(container.textContent).not.toContain('#1000')
+
+  vi.mocked(proxyPoolApi.list).mockResolvedValue({
+    items: [],
+    total: 0,
+    limit: 200,
+    offset: 0,
+  })
+  await act(async () => invalidateProxyPoolCache())
+  await vi.waitFor(() => {
+    expect(container.textContent).toContain('代理缺失')
+  })
+})
+
+it('explicitly labels proxies used by other profiles or the current profile', async () => {
+  const mkProfile = (id: string, name: string, proxyId: string): ProfileMeta => ({
+    id,
+    name,
+    notes: '',
+    proxy_id: proxyId,
+    folder: '',
+    created_at: '',
+    last_launched_at: null,
+    pinned: false,
+    color: null,
+    total_runtime_ms: 0,
+    extensions: [],
+    mobile: false,
+  })
+  useProfile.setState({
+    profiles: [
+      mkProfile('p-current', '当前店', poolDefaultChoice),
+      mkProfile('p-uk', '英国一号店', poolProxyChoice(109)),
+      mkProfile('p-fr-1', '法国一店', poolProxyChoice(110)),
+      mkProfile('p-fr-2', '法国二店', poolProxyChoice(110)),
+    ],
+  })
+  await act(async () =>
+    root.render(
+      <ProxyChoiceList
+        label="代理"
+        options={[]}
+        allowPool
+        currentProfileId="p-current"
+        value={poolDefaultChoice}
         onChange={vi.fn()}
       />,
     ),
   )
   await click('button', '代理池')
-  await vi.waitFor(() => expect(container.textContent).toContain('Decodo ISP / Office'))
+  await vi.waitFor(() => {
+    expect(container.textContent).toContain('已占用 / 英国一号店')
+    expect(container.textContent).toContain('2 个配置在用')
+    expect(container.textContent).toContain('当前')
+  })
+})
+
+it('computes non-scrolling plugin column widths and renders standard icons for account-pool and virtual-cards', async () => {
+  expect(pluginsColumnWidth(0)).toBe(44)
+  expect(pluginsColumnWidth(1)).toBe(44)
+  expect(pluginsColumnWidth(3)).toBe(90)
+  expect(pluginsColumnWidth(4)).toBe(117)
+
+  await act(async () =>
+    root.render(
+      <div>
+        <PluginNavigationIcon plugin={{ id: 'studio.account-pool' }} className="size-3.5" />
+        <PluginNavigationIcon plugin={{ id: 'studio.virtual-cards' }} className="size-3.5" />
+      </div>,
+    ),
+  )
+  expect(container.querySelector('[data-icon="plugin-account-pool"]')).not.toBeNull()
+  expect(container.querySelector('[data-icon="plugin-virtual-cards"]')).not.toBeNull()
 })

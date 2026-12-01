@@ -1,4 +1,4 @@
-import { cn, IconButton } from '@proxyshard/shardx-ui-kit'
+import { Button, cn, IconButton, Tooltip } from '@proxyshard/shardx-ui-kit'
 import { useRef } from 'react'
 import { usePluginCatalog } from '../../raccoon/plugins/catalog'
 import { pluginUi, usePluginUi } from '../../raccoon/plugins/ui-store'
@@ -7,6 +7,7 @@ import { useWorkspace, workspace } from '../../raccoon/store'
 import { isNativeRaccoon } from '../../raccoon/runtime'
 import { useProfile, useProfileUi } from '../../entities/profile'
 import { confirmLeave } from '../../shared/model/unsaved'
+import { AccountPoolPluginIcon, VirtualCardPluginIcon } from '../../shared/icons'
 import { useT } from '../../shared/i18n'
 import type { PluginView } from '../../raccoon/plugins/types'
 import { usePluginProfileStatus } from '../../raccoon/plugins/ui-profile-store'
@@ -22,10 +23,12 @@ const TONE = {
 export function ProfilePluginButtons({
   profileId,
   tabbable = true,
+  variant = 'icon',
   className,
 }: {
   profileId: string
   tabbable?: boolean
+  variant?: 'icon' | 'labeled'
   className?: string
 }) {
   const t = useT()
@@ -43,7 +46,12 @@ export function ProfilePluginButtons({
     <div
       role="group"
       aria-label={t('profileTable.colPlugins')}
-      className={cn('flex min-w-0 items-center gap-1 overflow-x-auto', className)}
+      className={cn(
+        variant === 'labeled'
+          ? 'flex flex-wrap items-center gap-1.5'
+          : 'flex shrink-0 items-center justify-center gap-1',
+        className,
+      )}
       data-plugin-icons
     >
       {entries.map(({ plugin, entry }) => (
@@ -54,9 +62,31 @@ export function ProfilePluginButtons({
           profileId={profileId}
           connectionId={connectionId}
           tabbable={tabbable}
+          variant={variant}
         />
       ))}
     </div>
+  )
+}
+
+function renderPluginGlyph(
+  pluginId: string,
+  icon: NonNullable<NonNullable<PluginView['ui']>['profileTable']>['icon'],
+  toneClass?: string,
+) {
+  const cls = cn('size-3.5 shrink-0', toneClass)
+  if (pluginId === 'studio.account-pool') {
+    return <AccountPoolPluginIcon className={cls} />
+  }
+  if (pluginId === 'studio.virtual-cards') {
+    return <VirtualCardPluginIcon className={cls} />
+  }
+  return (
+    <svg viewBox={icon.viewBox} className={cls} fill="currentColor" aria-hidden="true">
+      {icon.paths.map((path, index) => (
+        <path key={index} d={path} />
+      ))}
+    </svg>
   )
 }
 
@@ -66,12 +96,14 @@ function ProfilePluginButton({
   profileId,
   connectionId,
   tabbable,
+  variant,
 }: {
   plugin: PluginView
   entry: NonNullable<NonNullable<PluginView['ui']>['profileTable']>
   profileId: string
   connectionId: string | null
   tabbable: boolean
+  variant: 'icon' | 'labeled'
 }) {
   const t = useT()
   const panel = usePluginUi()
@@ -93,61 +125,76 @@ function ProfilePluginButton({
     ready && !!connectionId && plugin.methods.includes('ui.profile.status'),
     ref,
   )
+  const label = ready
+    ? status
+      ? `${entry.title} / ${status.label}`
+      : entry.title
+    : t('raccoon.pluginPanel.buttonUnavailable', { title: entry.title })
+  const pressed =
+    panel.target?.pluginId === plugin.id && panel.target.profileId === profileId
+  const glyph = renderPluginGlyph(
+    plugin.id,
+    entry.icon,
+    status ? TONE[status.tone] : undefined,
+  )
+  const handleOpen = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
+    const scope = connectionId
+    void confirmLeave().then((ok) => {
+      if (!ok || !scope || workspace.state.connectionId !== scope) return
+      const latest = usePluginCatalog
+        .getState()
+        .plugins.find((item) => item.id === plugin.id)
+      if (
+        !latest?.enabled ||
+        latest.state !== 'running' ||
+        pluginUiIdentity(latest) !== pluginUiIdentity(plugin) ||
+        !useProfile.getState().profiles.some((profile) => profile.id === profileId)
+      )
+        return
+      useProfileUi.getState().openPeek(profileId)
+      void pluginUi.open({
+        pluginId: plugin.id,
+        viewId: entry.viewId,
+        profileId,
+        connectionId: scope,
+        identity: pluginUiIdentity(plugin),
+      })
+    })
+  }
+  if (variant === 'labeled') {
+    return (
+      <Tooltip content={label} warm={false}>
+        <Button
+          ref={ref}
+          size="3xsmall"
+          variant="neutral"
+          mode="stroke"
+          aria-label={label}
+          aria-pressed={pressed}
+          tabIndex={tabbable ? 0 : -1}
+          disabled={!ready || !connectionId}
+          data-plugin-id={plugin.id}
+          leftIcon={glyph}
+          onClick={handleOpen}
+        >
+          {entry.title}
+        </Button>
+      </Tooltip>
+    )
+  }
   return (
     <IconButton
       ref={ref}
       size="3xsmall"
-      label={
-        ready
-          ? status
-            ? `${entry.title} / ${status.label}`
-            : entry.title
-          : t('raccoon.pluginPanel.buttonUnavailable', { title: entry.title })
-      }
-      aria-pressed={
-        panel.target?.pluginId === plugin.id && panel.target.profileId === profileId
-      }
+      label={label}
+      aria-pressed={pressed}
       tabIndex={tabbable ? 0 : -1}
       disabled={!ready || !connectionId}
       data-plugin-id={plugin.id}
       tooltipWarm={false}
-      icon={
-        <svg
-          viewBox={entry.icon.viewBox}
-          className={cn('size-3.5', status && TONE[status.tone])}
-          fill="currentColor"
-          aria-hidden="true"
-        >
-          {entry.icon.paths.map((path, index) => (
-            <path key={index} d={path} />
-          ))}
-        </svg>
-      }
-      onClick={(event) => {
-        event.stopPropagation()
-        const scope = connectionId
-        void confirmLeave().then((ok) => {
-          if (!ok || !scope || workspace.state.connectionId !== scope) return
-          const latest = usePluginCatalog
-            .getState()
-            .plugins.find((item) => item.id === plugin.id)
-          if (
-            !latest?.enabled ||
-            latest.state !== 'running' ||
-            pluginUiIdentity(latest) !== pluginUiIdentity(plugin) ||
-            !useProfile.getState().profiles.some((profile) => profile.id === profileId)
-          )
-            return
-          useProfileUi.getState().openPeek(profileId)
-          void pluginUi.open({
-            pluginId: plugin.id,
-            viewId: entry.viewId,
-            profileId,
-            connectionId: scope,
-            identity: pluginUiIdentity(plugin),
-          })
-        })
-      }}
+      icon={glyph}
+      onClick={handleOpen}
     />
   )
 }

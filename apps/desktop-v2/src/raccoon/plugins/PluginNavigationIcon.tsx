@@ -1,13 +1,23 @@
-import { NavExtensionsIcon } from '../../shared/icons'
+import {
+  AccountPoolPluginIcon,
+  NavExtensionsIcon,
+  VirtualCardPluginIcon,
+} from '../../shared/icons'
 import type { PluginView } from './types'
 
 export function PluginNavigationIcon({
   plugin,
   className,
 }: {
-  plugin?: Pick<PluginView, 'ui'> | null
+  plugin?: { id?: string; ui?: PluginView['ui'] } | null
   className: string
 }) {
+  if (plugin?.id === 'studio.account-pool') {
+    return <AccountPoolPluginIcon className={className} />
+  }
+  if (plugin?.id === 'studio.virtual-cards') {
+    return <VirtualCardPluginIcon className={className} />
+  }
   const icon = plugin?.ui?.navigation?.icon
   if (!icon) return <NavExtensionsIcon className={className} aria-hidden="true" />
   return (

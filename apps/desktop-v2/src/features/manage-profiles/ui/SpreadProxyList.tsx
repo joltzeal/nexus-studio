@@ -33,7 +33,7 @@ export function SpreadProxyList({ value, onChange, targets = NONE }: {
   const [unusedOnly, setUnusedOnly] = useState(!isNativeRaccoon());
   // The last tests live in the Proxies store; read them if that page was never opened.
   useEffect(() => { void useProxy.getState().loadLastTests(proxies.map((p) => p.id)); }, [proxies]);
-  const all = useProxyOptions(proxies);
+  const all = useProxyOptions(proxies, undefined, { showUsageBadge: false });
   const shared = useMemo(() => duplicateLabels(proxies), [proxies]);
   // How many profiles outside this assignment use each proxy.
   const usedOutside = useMemo(() => {
@@ -73,6 +73,7 @@ export function SpreadProxyList({ value, onChange, targets = NONE }: {
           options={options}
           value={[...value]}
           allowPool={allowPool}
+          excludeProfileIds={targets}
           unavailableChoices={unavailableChoices}
           onChange={(id, checked) => {
             const next = new Set(value);

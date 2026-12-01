@@ -5,9 +5,9 @@ import {
   licenseDenial,
   validateLicense,
 } from 'cloakbrowser'
-import { execFile } from 'node:child_process'
-import { writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { mkdir, readlink, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { BrowserContext, Page } from 'playwright-core'
 import {
@@ -572,6 +572,283 @@ export async function snapshotProfile(
     throw normalizeLicenseFailure(error) ?? error
   } finally {
     await context.close()
+  }
+}
+
+async function isChromiumSingletonLocked(
+  userDataDir: string,
+  pid: number | undefined,
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  if (!pid || pid <= 0) return false
+  if (platform === 'win32') {
+    return stat(join(userDataDir, 'lockfile'))
+      .then(() => true)
+      .catch(() =>
+        stat(join(userDataDir, 'SingletonLock'))
+          .then(() => true)
+          .catch(() => false),
+      )
+  }
+  return readlink(join(userDataDir, 'SingletonLock'))
+    .then((target) => target.endsWith(`-${pid}`))
+    .catch(() => false)
+}
+
+async function seedManualWidevineHint(
+  userDataDir: string,
+  binaryPath: string,
+): Promise<void> {
+  if (process.platform !== 'linux') return
+  try {
+    const widevineModule = new URL('./widevine.js', import.meta.resolve('cloakbrowser'))
+    const { seedWidevineHint } = (await import(widevineModule.href)) as {
+      seedWidevineHint?: (udd: string, bin: string) => void
+    }
+    seedWidevineHint?.(userDataDir, binaryPath)
+  } catch {
+    // Best-effort Linux Widevine hint seeding must never block manual launch.
+  }
+}
+
+export async function openManualProfile(
+  userDataDir: string,
+  record: RuntimeWindow,
+  commands: AsyncIterable<string>,
+  sessionId?: string,
+): Promise<void> {
+  parseRuntimeWindow(record)
+  const licenseKey = requireActivation(process.env.CLOAKBROWSER_LICENSE_KEY)
+  const kernel = await installedKernel(record.binary_path)
+  if (kernel.version !== record.kernel_version) {
+    throw new Error('PROFILE_ENGINE_MISMATCH')
+  }
+  assertBinaryVersion(record.kernel_version, await binaryVersion(record.binary_path))
+  process.env.CLOAKBROWSER_BINARY_PATH = record.binary_path
+
+  // One-time post-import portable state sidecar is restored offline before opening manually.
+  const hasPendingPortableState = await stat(
+    join(dirname(userDataDir), 'portable-state.json'),
+  )
+    .then(() => true)
+    .catch(() => false)
+  if (hasPendingPortableState) {
+    const restoreCtx = await launchProfileContext(userDataDir, record, true)
+    try {
+      await restoreCtx.route('**/*', (route) => route.abort())
+      await restoreCtx.setOffline(true)
+      await restorePortableState(restoreCtx, userDataDir)
+    } finally {
+      await restoreCtx.close()
+    }
+  }
+
+  const windowOptions = browserOptionsForWindow(
+    userDataDir,
+    record,
+    false,
+    process.platform,
+    false,
+  )
+  await mkdir(userDataDir, { recursive: true })
+  if (!record.settings.cloakbrowser?.nativeFingerprint) {
+    await writeFile(
+      join(userDataDir, '.cloakbrowser-seed'),
+      `${record.settings.fingerprintSeed}\n`,
+      { flag: 'wx', mode: 0o600 },
+    ).catch(() => {})
+  }
+  await rm(join(userDataDir, 'DevToolsActivePort'), { force: true }).catch(() => {})
+  if (process.platform === 'win32') {
+    await rm(join(userDataDir, 'lockfile'), { force: true }).catch(() => {})
+  }
+
+  const controller = new AbortController()
+  const originalFetch = globalThis.fetch
+  const launchFetch: typeof fetch = (input, init) => {
+    const inherited = init?.signal ?? (input instanceof Request ? input.signal : null)
+    return originalFetch(input, {
+      ...init,
+      signal: inherited
+        ? AbortSignal.any([inherited, controller.signal])
+        : controller.signal,
+    })
+  }
+  globalThis.fetch = launchFetch
+
+  let expired = false
+  let denialPath: string | undefined
+  let child: ChildProcess | undefined
+  let childExited = false
+  let childClosedPromise: Promise<void> | undefined
+
+  const killAndWait = async (proc: ChildProcess, closedPromise: Promise<void>) => {
+    if (childExited) return
+    try {
+      proc.kill('SIGTERM')
+    } catch {
+      return
+    }
+    const graceful = await Promise.race([
+      closedPromise.then(() => true),
+      new Promise<boolean>((r) => setTimeout(() => r(false), 8_000)),
+    ])
+    if (!graceful && !childExited) {
+      try {
+        proc.kill('SIGKILL')
+      } catch {
+        // Ignore ESRCH if child exited concurrently.
+      }
+      await Promise.race([
+        closedPromise,
+        new Promise<void>((r) => setTimeout(r, 2_000)),
+      ])
+    }
+  }
+
+  try {
+    await withinProfileDeadline(
+      (async () => {
+        const { buildLaunchOptions, licenseErrorFrom } = await import('cloakbrowser')
+        const prepared = await prepareBrowserProxy(
+          {
+            ...windowOptions,
+            licenseKey,
+            browserVersion: record.kernel_version,
+            releaseChannel: 'stable' as const,
+            launchOptions: { timeout: 60_000, executablePath: record.binary_path },
+          },
+          controller.signal,
+        )
+        const built = await buildLaunchOptions(prepared)
+        const executablePath = built.executablePath ?? record.binary_path
+        const builtEnv = built.env as Record<string, string | undefined> | undefined
+        denialPath = builtEnv?.CLOAKBROWSER_LICENSE_STATUS_FILE
+        await seedManualWidevineHint(userDataDir, executablePath)
+
+        const builtArgs = (built.args ?? []).filter(
+          (arg) =>
+            !arg.startsWith('--remote-debugging-') && arg !== '--enable-automation',
+        )
+        const inlineProxyArgs =
+          built.proxy && !builtArgs.some((arg) => arg.startsWith('--proxy-server='))
+            ? [
+                `--proxy-server=${built.proxy.server}`,
+                ...(built.proxy.bypass ? [`--proxy-bypass-list=${built.proxy.bypass}`] : []),
+              ]
+            : []
+
+        // Keep `--user-data-dir` and `--raccoon-session-id` immediately followed by
+        // `--no-first-run` so native process inspection boundary checks always match.
+        const argv = [
+          `--user-data-dir=${userDataDir}`,
+          ...(sessionId ? [`--raccoon-session-id=${sessionId}`] : []),
+          '--no-first-run',
+          '--no-default-browser-check',
+          ...(process.platform === 'darwin'
+            ? ['--use-mock-keychain']
+            : process.platform === 'linux'
+              ? ['--password-store=basic']
+              : []),
+          ...(record.settings.cloakbrowser?.colorScheme === 'dark'
+            ? ['--force-dark-mode']
+            : []),
+          ...inlineProxyArgs,
+          ...builtArgs,
+          ...(record.settings.startUrl ? [record.settings.startUrl] : []),
+        ]
+
+        const spawned = spawn(executablePath, argv, {
+          env: { ...process.env, ...(builtEnv ?? {}) },
+          stdio: 'ignore',
+          windowsHide: false,
+        })
+        child = spawned
+        let spawnFailed: Error | undefined
+        childClosedPromise = new Promise<void>((resolveClose) => {
+          spawned.once('error', (err: Error) => {
+            spawnFailed = err instanceof Error ? err : new Error(String(err))
+            childExited = true
+            controller.abort()
+            resolveClose()
+          })
+          spawned.once('exit', () => {
+            childExited = true
+            controller.abort()
+            resolveClose()
+          })
+        })
+
+        while (!expired) {
+          if (spawnFailed) throw spawnFailed
+          if (childExited) {
+            const denial = licenseErrorFrom(new Error('Target closed'), denialPath)
+            if (denial) throw normalizeLicenseFailure(denial) ?? denial
+            throw new Error('PROFILE_LAUNCH_FAILED')
+          }
+          if (await isChromiumSingletonLocked(userDataDir, spawned.pid)) {
+            await new Promise((r) => setTimeout(r, 200))
+            if (childExited) {
+              const denial = licenseErrorFrom(new Error('Target closed'), denialPath)
+              if (denial) throw normalizeLicenseFailure(denial) ?? denial
+              throw new Error('PROFILE_LAUNCH_FAILED')
+            }
+            const denial = licenseErrorFrom(new Error('Target closed'), denialPath)
+            if (denial) {
+              await killAndWait(spawned, childClosedPromise)
+              throw normalizeLicenseFailure(denial) ?? denial
+            }
+            return
+          }
+          await new Promise((r) => setTimeout(r, 100))
+        }
+        throw new Error('PROFILE_LAUNCH_TIMEOUT')
+      })(),
+      60_000,
+      'PROFILE_LAUNCH_TIMEOUT',
+      () => {
+        expired = true
+        controller.abort()
+      },
+    )
+  } catch (error) {
+    if (child && childClosedPromise && !childExited) {
+      await killAndWait(child, childClosedPromise)
+    }
+    throw normalizeLicenseFailure(error) ?? error
+  } finally {
+    if (globalThis.fetch === launchFetch) globalThis.fetch = originalFetch
+  }
+
+  if (!child || !childClosedPromise) {
+    throw new Error('PROFILE_LAUNCH_FAILED')
+  }
+
+  try {
+    process.stdout.write('NEXUS_READY\n')
+    const stopRequested = (async () => {
+      for await (const cmd of commands) {
+        if (cmd === 'stop') return 'stop' as const
+      }
+      return 'eof' as const
+    })()
+    const outcome = await Promise.race([
+      childClosedPromise.then(() => 'exited' as const),
+      stopRequested,
+    ])
+    if (outcome === 'stop' && !childExited) {
+      await killAndWait(child, childClosedPromise)
+    } else if (outcome === 'eof' && !childExited) {
+      await childClosedPromise
+    }
+  } finally {
+    controller.abort()
+    if (!childExited) {
+      await killAndWait(child, childClosedPromise)
+    }
+    if (denialPath) {
+      await rm(denialPath, { force: true }).catch(() => {})
+    }
   }
 }
 

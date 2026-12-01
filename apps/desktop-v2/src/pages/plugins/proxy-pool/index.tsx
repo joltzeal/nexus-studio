@@ -47,6 +47,12 @@ import { ProvidersDialog } from './ProvidersDialog'
 import { ProxyAdvancedFilterMenu, ProxyPoolFilterMenu, proxyPoolFilters } from './Filters'
 import { useProxyPoolList } from './List'
 import { runBoundedQueue } from './queue'
+import {
+  filterBoundPoolProfiles,
+  findBoundPoolProfiles,
+  formatBoundProfilesPreview,
+  releaseBoundPoolProfiles,
+} from './releaseBoundProfiles'
 import { ProxyUrlsDialog, type ProxyUrlsRequest } from './UrlsDialog'
 
 const CHECK_CONCURRENCY = 10
@@ -319,6 +325,10 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
     return byEndpoint
   }, [defaultId, profiles])
   const profileCounts = useMemo(() => profileLinks && new Map([...profileLinks].map(([id, list]) => [id, list.length])), [profileLinks])
+  const deletingBoundProfiles = useMemo(
+    () => (profiles && deleting.length > 0 ? filterBoundPoolProfiles(profiles, deleting, defaultId) : []),
+    [defaultId, deleting, profiles],
+  )
   const groupName = useCallback((row: ProxyRow) => row.origin
     ? '服务商订阅'
     : row.groupId === null ? '未分组' : groups.find((group) => String(group.id) === row.groupId)?.name ?? '分组未知', [groups])
@@ -538,15 +548,23 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
       {batchOpen && <ProxyBatchDialog groups={groups} onClose={() => setBatchOpen(false)} onSaved={saved} />}
       {configOpen && config && <ProxyConfigDialog config={config} onClose={() => setConfigOpen(false)} onSaved={saved} />}
       {subscriptionsOpen && <ProxySubscriptionDialog groups={groups} selectedIds={selectedIds} onClose={() => setSubscriptionsOpen(false)} />}
-      {providerPanel && providersAvailable && <ProvidersDialog initialAccountId={providerPanel.accountId} onClose={() => setProviderPanel(null)} onInventoryChanged={() => { void latestRefresh.current() }} />}
+      {providerPanel && providersAvailable && <ProvidersDialog initialAccountId={providerPanel.accountId} onClose={() => setProviderPanel(null)} onInventoryChanged={() => { void latestRefresh.current(); void refreshProfiles() }} />}
       {assigning && <ProxyAssignDialog row={assigning} onClose={() => { setAssigning(null); void refreshProfiles() }} />}
       {urls && <ProxyUrlsDialog request={urls} onClose={() => setUrls(null)} />}
       <AlertModal
         open={deleting.length > 0}
         status="error"
-        title={`删除 ${deleting.length} 条代理`}
-        description="仅从本地代理池移除记录及密码，不会修改服务商账户或远端订阅。正在被 Profile 使用的代理将拒绝删除"
-        confirmLabel="删除代理"
+        title={
+          deletingBoundProfiles.length > 0
+            ? `删除 ${deleting.length} 条代理并释放绑定`
+            : `删除 ${deleting.length} 条代理`
+        }
+        description={
+          deletingBoundProfiles.length > 0
+            ? `当前有 ${deletingBoundProfiles.length} 个配置正在使用所选代理（${formatBoundProfilesPreview(deletingBoundProfiles)}）。确认删除后将自动释放这些配置的代理绑定（恢复为直连），且不会修改服务商账户或远端订阅。`
+            : '仅从本地代理池移除记录及密码，不会修改服务商账户或远端订阅。若存在关联配置，确认后将自动释放其代理绑定。'
+        }
+        confirmLabel={deletingBoundProfiles.length > 0 ? '释放绑定并删除' : '删除代理'}
         isLoading={busy}
         onOpenChange={(open) => { if (!open && !busy) setDeleting([]) }}
         onConfirm={() => {
@@ -557,12 +575,23 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
           setError(null)
           void (async () => {
             try {
+              const liveBound = native
+                ? await findBoundPoolProfiles(targets, { defaultEndpointId: defaultId })
+                : []
+              const releasedCount =
+                liveBound.length > 0 ? await releaseBoundPoolProfiles(liveBound) : 0
               await proxyPoolApi.remove(targets)
               if (opened && targets.includes(opened.id)) setOpened(null)
               setDeleting([])
               setSelected(new Set())
-              toast.ok('代理已删除')
-              if (mounted.current) await latestRefresh.current()
+              toast.ok(
+                releasedCount > 0
+                  ? `代理已删除，已自动释放 ${releasedCount} 个配置的代理绑定`
+                  : '代理已删除',
+              )
+              if (mounted.current) {
+                await Promise.all([latestRefresh.current(), refreshProfiles()])
+              }
             } catch (cause) {
               if (mounted.current) setDeleting([])
               const inUse =

@@ -27,6 +27,7 @@ fn configure_main_window(config: &mut tauri::Config) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    core::companion_bridge::maybe_run_native_messaging_host();
     use std::sync::{
         Arc,
         atomic::{AtomicU8, Ordering},
@@ -59,6 +60,7 @@ pub fn run() {
             core::workbench_settings::initialize(app.handle()).map_err(std::io::Error::other)?;
             core::automation::host::initialize(app).map_err(std::io::Error::other)?;
             core::automation::http::initialize(app).map_err(std::io::Error::other)?;
+            core::companion_bridge::initialize(app).map_err(std::io::Error::other)?;
             if let Some(windows) = app.try_state::<Arc<core::window_service::WindowService>>() {
                 windows.set_app_handle(app.handle().clone());
             }

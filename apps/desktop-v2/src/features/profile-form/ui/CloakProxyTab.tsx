@@ -30,6 +30,7 @@ export function CloakProxyTab({ draft }: { draft: ProfileFormDraft }) {
         <div className="flex flex-col gap-[2px]">
           <ProxyRow
             value={draft.form.proxy_id}
+            currentProfileId={draft.form.id || null}
             onChange={(proxy_id) => {
               patchDraft({ newProxyLine: '' })
               patchForm({ proxy_id })

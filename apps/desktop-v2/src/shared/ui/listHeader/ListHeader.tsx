@@ -291,6 +291,7 @@ export function ListHeader<Id extends string>({ api, layout, listRef, wrapRef, l
               onPointerDown={byId.get(id)!.movable ? (e) => drag.start(e, id, titleOf(id)) : undefined}
               className={cn(
                 "relative flex h-full min-w-0 items-center gap-1",
+                byId.get(id)!.align === "center" && "justify-center",
                 // Name can't move: it stays pinned while the list scrolls sideways.
                 byId.get(id)!.movable ? "cursor-grab" : "list-pin-name",
                 drag.dragging === id && "opacity-50",

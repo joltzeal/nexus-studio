@@ -380,6 +380,7 @@ function snapshot(p: ProxyEntry, minutesAgo: number, ok = true): ProxyTestSnapsh
 // ---- Library ----------------------------------------------------------------
 
 const EXTENSIONS: ExtensionEntry[] = [
+  { id: "raccoon-companion", name: "Raccoon 窗口助手", version: "0.2.0", description: "在 chrome://raccoon 或浏览器侧边栏查看并编辑当前 Profile 关联的代理、账号池、虚拟卡与业务插件资料。", icon: "", path: "/Users/you/Library/Application Support/Raccoon/v2/shardbrowser-extensions/builtin-shardbrowser/raccoon-companion", size_bytes: 386_400, added_at: `@${unix(30)}`, source: { kind: "builtin" } },
   { id: "ublock", name: "uBlock Origin Lite", version: "2025.1.14.1103", description: "An efficient content blocker. Easy on CPU and memory.", icon: "", path: "/Users/you/Library/Application Support/ShardX/extensions/ublock", size_bytes: 3_412_990, added_at: `@${unix(30)}`, source: { kind: "webstore", id: "ddkjiahejlhfcafbddmgiahcphecmpfh" } },
   { id: "cookie-editor", name: "Cookie-Editor", version: "1.13.0", description: "Simple yet powerful Cookie Editor. Create, edit and delete cookies without leaving your tab.", icon: "", path: "/Users/you/Library/Application Support/ShardX/extensions/cookie-editor", size_bytes: 612_400, added_at: `@${unix(14)}`, source: { kind: "webstore", id: "hlkenndednhfkekhgcdicdfddnkalmdm" } },
   { id: "metamask", name: "MetaMask", version: "12.9.3", description: "An Ethereum Wallet in your Browser.", icon: "", path: "/Users/you/Library/Application Support/ShardX/extensions/metamask", size_bytes: 41_320_112, added_at: `@${unix(6)}` },

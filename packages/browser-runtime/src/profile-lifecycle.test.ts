@@ -683,12 +683,61 @@ describe('portable snapshot lifecycle', () => {
     expect(output).toBe('')
   })
 
-  it('closes the snapshot browser even when IndexedDB serialization fails', async () => {
+    it('closes the snapshot browser even when IndexedDB serialization fails', async () => {
     context.storageFailure = new Error('Unable to serialize IndexedDB')
     await expect(
       runtime.snapshotProfile(join(directory, 'user-data'), profile),
     ).rejects.toThrow('Unable to serialize IndexedDB')
     expect(context.closed).toBe(true)
     expect(output).toBe('')
+  })
+})
+
+describe('pure manual launch lifecycle (openManualProfile)', () => {
+  it('spawns the bound binary without Playwright or remote-debugging switches and probes PID + SingletonLock', async () => {
+    if (process.platform === 'win32') return
+    const argsCapture = join(directory, 'spawned-args.json')
+    await writeFile(
+      profile.binary_path,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+if (process.argv.includes('--version')) {
+  process.stdout.write('CloakBrowser 155.0.8059.39.2\\n');
+  process.exit(0);
+}
+fs.writeFileSync(${JSON.stringify(argsCapture)}, JSON.stringify(process.argv.slice(2)));
+const uddArg = process.argv.find((a) => a.startsWith('--user-data-dir='));
+const udd = uddArg.slice('--user-data-dir='.length);
+fs.mkdirSync(udd, { recursive: true });
+const lockPath = path.join(udd, 'SingletonLock');
+try { fs.unlinkSync(lockPath); } catch {}
+fs.symlinkSync('host-' + process.pid, lockPath);
+process.on('SIGTERM', () => {
+  try { fs.unlinkSync(lockPath); } catch {}
+  process.exit(0);
+});
+setInterval(() => {}, 1000);
+`,
+      { mode: 0o700 },
+    )
+
+    const sessionId = '0123456789abcdef0123456789abcdef'
+    const userDataDir = join(directory, 'manual-user-data')
+    running = runtime.openManualProfile(userDataDir, profile, commands(), sessionId)
+    await vi.waitFor(() => expect(output).toBe('NEXUS_READY\n'), { timeout: 5_000 })
+
+    expect(launchPersistentContext).not.toHaveBeenCalled()
+    const argv = JSON.parse(await readFile(argsCapture, 'utf8')) as string[]
+    expect(argv[0]).toBe(`--user-data-dir=${userDataDir}`)
+    expect(argv[1]).toBe(`--raccoon-session-id=${sessionId}`)
+    expect(argv[2]).toBe('--no-first-run')
+    expect(argv.some((arg) => arg.startsWith('--remote-debugging-'))).toBe(false)
+    expect(argv).not.toContain('--enable-automation')
+    expect(argv).toContain('--fingerprint=123456789')
+    expect(argv.at(-1)).toBe('https://start.example')
+
+    stop.resolve()
+    await running
   })
 })

@@ -20,6 +20,10 @@ import {
   type MailboxImportInput,
 } from '../../../raccoon/plugins/vinted-accounts/model'
 import { accountsApi } from '../../../raccoon/plugins/vinted-accounts/api'
+import {
+  PluginFileUploadField,
+  type SelectedUploadFileInfo,
+} from '../PluginUploadField'
 
 export function ImportDialog({
   busy,
@@ -61,6 +65,7 @@ export function ImportDialog({
   const [filename, setFilename] = useState('accounts.csv')
   const [content, setContent] = useState('')
   const [fileContent, setFileContent] = useState<{ base64: string } | null>(null)
+  const [selectedFile, setSelectedFile] = useState<SelectedUploadFileInfo | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
   const [confirmation, setConfirmation] = useState<{
@@ -70,6 +75,7 @@ export function ImportDialog({
   async function chooseFile(file: File | undefined) {
     if (!file) return
     setFileContent(null)
+    setSelectedFile(null)
     setContent('')
     setFilename(file.name)
     setLocalError(null)
@@ -87,6 +93,7 @@ export function ImportDialog({
       if (csv) {
         setContent(await file.text())
         setFilename(file.name)
+        setSelectedFile({ name: file.name, size: file.size })
         return
       }
       const bytes = new Uint8Array(await file.arrayBuffer())
@@ -95,6 +102,7 @@ export function ImportDialog({
       setFilename(file.name)
       setContent('')
       setFileContent({ base64: btoa(binary) })
+      setSelectedFile({ name: file.name, size: file.size })
     } catch {
       setLocalError('文件读取失败，请重新选择')
     } finally {
@@ -274,13 +282,21 @@ export function ImportDialog({
             </>
           ) : (
             <>
-              <Input
-                inputSize="xsmall"
+              <PluginFileUploadField
                 label="选择文件"
-                type="file"
+                title="拖入 CSV、TXT 或 XLSX 文件到此处，或从本机选择"
+                hint="CSV/TXT 上限 512 KiB / XLSX 上限 384 KiB"
                 accept=".csv,.txt,.xlsx"
                 disabled={busy || reading}
-                onChange={(event) => void chooseFile(event.target.files?.[0])}
+                isLoading={reading}
+                selectedFile={selectedFile}
+                onClear={() => {
+                  setSelectedFile(null)
+                  setFileContent(null)
+                  setContent('')
+                  setFilename('accounts.csv')
+                }}
+                onFiles={(files) => void chooseFile(files[0])}
               />
               <div className="flex gap-2">
                 <Button
@@ -317,6 +333,7 @@ export function ImportDialog({
                 onChange={(event) => {
                   setContent(event.target.value)
                   setFileContent(null)
+                  setSelectedFile(null)
                   setFilename('accounts.csv')
                 }}
                 hint="最大 512 KiB。密码等资料会写入账号池插件私有存储。"

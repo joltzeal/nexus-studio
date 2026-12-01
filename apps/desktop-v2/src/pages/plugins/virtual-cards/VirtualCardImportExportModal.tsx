@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Alert,
   Button,
@@ -15,6 +15,7 @@ import {
 } from '@nexus/plugin-contracts/virtual-cards'
 import { toast } from '../../../shared/model/toast'
 import type { VirtualCardsClient } from '../../../raccoon/plugins/virtual-cards/api'
+import { PluginFileUploadField } from '../PluginUploadField'
 
 function triggerDownload(payload: VirtualCardFilePayload) {
   const bytes = Uint8Array.from(atob(payload.base64), (c) => c.charCodeAt(0))
@@ -66,7 +67,6 @@ export function VirtualCardImportExportModal({
   const [report, setReport] = useState<VirtualCardImportReport | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const fileRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -268,44 +268,37 @@ export function VirtualCardImportExportModal({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-tile bg-bg-weak-50 p-3">
-            <span className="min-w-0 truncate text-secondary text-text-sub-600">
-              {chosenFile ? `已选文件：${chosenFile.name}` : '请选择 .xlsx 或 .csv 文件'}
-            </span>
-            <div className="flex items-center gap-2">
-              <div className="w-[172px]">
-                <Select
-                  size="xsmall"
-                  aria-label="同卡号处理策略"
-                  value={onDuplicate}
-                  options={[
-                    { value: 'update', label: '同卡号：更新资料' },
-                    { value: 'skip', label: '同卡号：跳过不改' },
-                  ]}
-                  onChange={(v) => setOnDuplicate(v as 'update' | 'skip')}
-                />
-              </div>
-              <Button
-                size="xsmall"
-                mode="stroke"
-                variant="neutral"
-                disabled={busy}
-                onClick={() => fileRef.current?.click()}
-              >
-                选择文件
-              </Button>
-            </div>
-          </div>
+          <PluginFileUploadField
+            label="上传卡片表格"
+            title="拖入 .xlsx 或 .csv 表格文件，或从本机选择"
+            hint="支持 .xlsx 与 .csv 格式 / 自动匹配标准表头与备注列"
+            buttonLabel="选择文件"
+            accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            disabled={busy}
+            selectedFile={
+              chosenFile ? { name: chosenFile.name, size: chosenFile.size } : null
+            }
+            onClear={() => {
+              setChosenFile(null)
+              setReport(null)
+            }}
+            onFiles={(files) => {
+              setChosenFile(files[0] ?? null)
+              setReport(null)
+            }}
+          />
 
-          <span className="sr-only">
-            <HiddenFileElement
-              inputRef={fileRef}
-              onPick={(file) => {
-                setChosenFile(file)
-                setReport(null)
-              }}
-            />
-          </span>
+          <Select
+            size="xsmall"
+            label="同卡号处理策略"
+            value={onDuplicate}
+            disabled={busy}
+            options={[
+              { value: 'update', label: '同卡号：更新资料' },
+              { value: 'skip', label: '同卡号：跳过不改' },
+            ]}
+            onChange={(v) => setOnDuplicate(v as 'update' | 'skip')}
+          />
         </div>
       )}
 
@@ -348,28 +341,5 @@ export function VirtualCardImportExportModal({
         </Alert>
       )}
     </DialogModal>
-  )
-}
-
-function HiddenFileElement({
-  inputRef,
-  onPick,
-}: {
-  inputRef: React.RefObject<HTMLInputElement | null>
-  onPick: (file: File | null) => void
-}) {
-  return (
-    <div
-      ref={(node) => {
-        if (!node || node.firstChild) return
-        const el = document.createElement('input')
-        el.type = 'file'
-        el.accept =
-          '.csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        el.onchange = () => onPick(el.files?.[0] ?? null)
-        ;(inputRef as { current: HTMLInputElement | null }).current = el
-        node.appendChild(el)
-      }}
-    />
   )
 }

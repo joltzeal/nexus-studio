@@ -191,6 +191,10 @@ export const useExtensions = create<ExtensionStore>((set, get) => ({
   remove: async (e) => {
     // The name as a card shows it, never a path.
     const name = extensionName(e);
+    if (e.source?.kind === "builtin") {
+      toast.fail({ title: t("useExtensions.removeFailed", { name }), detail: t("extensions.builtinProtected") });
+      return;
+    }
     // Refused by a team's rules: it never leaves the list, so it never comes back.
     const refused = teamRefusal("delete");
     if (refused) { toast.fail({ title: t("useExtensions.removeFailed", { name }), detail: refused }); return; }

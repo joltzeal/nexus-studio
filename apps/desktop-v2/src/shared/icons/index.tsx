@@ -108,6 +108,12 @@ import {
   CloudSyncIcon,
   CloudOffIcon,
   CloudAlertIcon,
+  CreditCardIcon,
+  UserAccountIcon,
+  File01Icon,
+  FileUploadIcon,
+  Image01Icon,
+  ImageAdd01Icon,
 } from '@hugeicons/core-free-icons'
 import type { ComponentProps } from 'react'
 
@@ -169,6 +175,10 @@ export const SearchIcon = make(Search01Icon)
 export const CopyIcon = make(Copy01Icon)
 export const DownloadIcon = make(Download04Icon)
 export const UploadIcon = make(Upload04Icon)
+export const FileGlyphIcon = make(File01Icon, 'file')
+export const FileUploadGlyphIcon = make(FileUploadIcon, 'file-upload')
+export const ImageFileIcon = make(Image01Icon, 'image-file')
+export const ImageUploadIcon = make(ImageAdd01Icon, 'image-upload')
 export const SunIcon = make(Sun01Icon)
 export const MoonIcon = make(Moon02Icon)
 export const EyeIcon = make(ViewIcon)
@@ -251,6 +261,8 @@ export const RenameIcon = make(PencilEdit01Icon)
 export const PeekIcon = make(SidebarRight01Icon)
 /** Copy ID: not Clone's copy glyph (CRAFT-10). */
 export const IdCardIcon = make(IdIcon)
+export const AccountPoolPluginIcon = make(UserAccountIcon, 'plugin-account-pool')
+export const VirtualCardPluginIcon = make(CreditCardIcon, 'plugin-virtual-cards')
 export const RegenerateIcon = make(MagicWand01Icon)
 export const FolderMinusIconApp = make(FolderMinusIcon)
 export const FolderAddIconApp = make(FolderAddIcon, 'folder-add')
