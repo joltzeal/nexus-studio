@@ -820,7 +820,7 @@ impl WindowStore {
         if let Some(gid) = assigned {
             let raw = object
                 .entry("raw")
-                .or_insert_with(|| json!({}))
+                .or_insert_with(|| Value::Object(serde_json::Map::new()))
                 .as_object_mut()
                 .ok_or(StoreError::CorruptWindow)?;
             raw.insert("groupId".into(), Value::String(gid.into()));
