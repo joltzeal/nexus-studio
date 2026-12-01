@@ -8,6 +8,7 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tauri::Manager;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -696,8 +697,7 @@ pub async fn browser_folder_create(
 
 #[tauri::command]
 pub async fn browser_folder_update(
-    state: tauri::State<'_, GroupStore>,
-    windows: tauri::State<'_, Arc<super::window_service::WindowService>>,
+    app: tauri::AppHandle,
     connection_id: String,
     id: String,
     name: String,
@@ -705,8 +705,11 @@ pub async fn browser_folder_update(
     color: Option<String>,
     icon: Option<String>,
 ) -> BrowserResult<()> {
-    let store = state.inner().clone();
-    let windows = Arc::clone(&windows);
+    let store = app.state::<GroupStore>().inner().clone();
+    let windows = Arc::clone(
+        app.state::<Arc<super::window_service::WindowService>>()
+            .inner(),
+    );
     tauri::async_runtime::spawn_blocking(move || {
         let appearance = if color.is_some() || icon.is_some() {
             Some(FolderAppearance {

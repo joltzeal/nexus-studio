@@ -700,8 +700,8 @@ pub fn build_camou_config(
         _ => 32,
     };
     let avail_height = height.saturating_sub(reserved_vertical).max(480);
-    let outer_width = width.min(1440).max(800);
-    let outer_height = avail_height.min(900).max(560);
+    let outer_width = width.clamp(800, 1440);
+    let outer_height = avail_height.clamp(560, 900);
     let inner_width = outer_width;
     let inner_height = outer_height.saturating_sub(82).max(480);
     let dpr = match camoufox.and_then(|cfg| cfg.device_pixel_ratio.as_deref()) {
