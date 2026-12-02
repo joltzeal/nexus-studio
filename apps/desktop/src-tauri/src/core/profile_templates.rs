@@ -1,6 +1,6 @@
 use super::browser::provider::{BrowserError, BrowserResult};
 use super::database::open_database;
-use super::workspace_paths::{database_path, workspace_root};
+use super::workspace_paths::{active_space_root, database_path};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -307,7 +307,7 @@ fn normalize_settings(
 
 fn app_database_path(app: &AppHandle) -> BrowserResult<PathBuf> {
     let base = app.path().app_data_dir().map_err(|_| storage())?;
-    let root = workspace_root(&base).map_err(|_| storage())?;
+    let root = active_space_root(&base).map_err(|_| storage())?;
     Ok(database_path(&root))
 }
 

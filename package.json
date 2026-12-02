@@ -1,6 +1,6 @@
 {
   "name": "raccoon",
-  "version": "0.2.23",
+  "version": "0.2.24",
   "description": "Raccoon consumer desktop workspace foundation",
   "scripts": {
     "dev": "pnpm --filter @raccoon/desktop-v2 run dev",

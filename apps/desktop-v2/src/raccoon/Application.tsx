@@ -9,6 +9,7 @@ import {
 } from '../raccoon-preview/sidebar'
 import { leaveList, useProfileUi } from '../entities/profile/lib/useProfileUi'
 import { useViews } from '../entities/profile/lib/views'
+import { useTags } from '../entities/tag/lib/useTags'
 import { ToastHost } from '../widgets/ToastHost/ToastHost'
 import { ConfirmHost } from '../widgets/ConfirmHost/ConfirmHost'
 import { PasswordHost } from '../widgets/PasswordHost/PasswordHost'
@@ -53,6 +54,18 @@ import {
   loadLaboratoryLicense,
   useLaboratoryLicense,
 } from './laboratory-license'
+import {
+  NativeJoinTeamModal,
+  NativePublishToTeamModal,
+  NativeSelfHostGuideModal,
+} from './team-sync/NativeTeamModals'
+import { activeJoinedTeam, useRaccoonSpace, watchRaccoonSpace } from './team-sync/store'
+
+const NativeTeamPage = lazy(() =>
+  import('./team-sync/NativeTeamPage').then((m) => ({
+    default: m.NativeTeamPage,
+  })),
+)
 
 const FingerprintsPage = lazy(() =>
   import('../pages/fingerprints').then((m) => ({ default: m.FingerprintsPage })),
@@ -136,6 +149,8 @@ function sectionLabel(t: T, section: Section): string {
       return t('sidebar.navProjects')
     case 'plugins':
       return t('sidebar.navPlugins')
+    case 'team':
+      return t('raccoon.teamSync.teamPageTitle')
     case 'trash':
       return t('sidebar.navTrash')
     case 'settings':
@@ -156,14 +171,17 @@ export function NativeApplication() {
   const labLicensed = isLaboratoryLicensed(labStatus)
   const navigatingDetail = useRef<number | null>(null)
   useEffect(() => watchPluginCatalog(), [])
+  useEffect(() => watchRaccoonSpace(), [])
   useEffect(() => startAgentDeepLinks(), [])
   useEffect(() => {
     void loadLaboratoryLicense().catch(() => {})
   }, [])
+  const spaceState = useRaccoonSpace((current) => current.state)
+  const activeTeam = activeJoinedTeam(spaceState)
   const state = useWorkspace()
   const [section, setSection] = useState<Section>(() => {
     const initial = useNav.getState().section
-    return initial === 'proxyshard' || initial === 'team' ? 'settings' : initial
+    return initial === 'proxyshard' ? 'settings' : initial
   })
   const folder = useProfileUi((s) => s.folder)
   const viewId = useProfileUi((s) => s.viewId)
@@ -326,11 +344,7 @@ export function NativeApplication() {
             cancelDetailNavigation()
             usePluginCatalog.setState({ activeId: null })
           }
-          setSection(
-            next.section === 'proxyshard' || next.section === 'team'
-              ? 'settings'
-              : next.section,
-          )
+          setSection(next.section === 'proxyshard' ? 'settings' : next.section)
         }
       }),
     [],
@@ -431,7 +445,9 @@ export function NativeApplication() {
               return
             clearTimeout(timer)
             timer = setTimeout(() => {
-              if (active) void workspace.poll().catch(() => {})
+              if (!active) return
+              void workspace.poll().catch(() => {})
+              void useTags.getState().reload()
             }, 120)
           },
         ),
@@ -563,8 +579,55 @@ export function NativeApplication() {
       />
       <main
         data-section={section}
-        className="page-ground relative isolate flex min-w-0 flex-col overflow-hidden rounded-panel bg-bg-page"
+        className="page-ground flex min-w-0 flex-col overflow-hidden rounded-panel bg-bg-page"
       >
+        {spaceState?.activeSpace.kind === 'team' &&
+          (spaceState.status.state === 'revoked' ||
+            spaceState.status.state === 'needs_invite') && (
+            <div
+              role="alert"
+              className="mx-gutter mt-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-control bg-error-tint px-3 py-2 text-secondary text-error-text forced-edge"
+            >
+              <span>
+                {spaceState.status.error ??
+                  (spaceState.status.state === 'revoked'
+                    ? t('raccoon.teamSync.revokedBannerText')
+                    : t('raccoon.teamSync.needsInviteBannerText'))}
+              </span>
+              <div className="flex items-center gap-2">
+                {spaceState.status.state === 'needs_invite' && activeTeam && (
+                  <Button
+                    size="3xsmall"
+                    onClick={() =>
+                      useRaccoonSpace
+                        .getState()
+                        .setJoinModal(true, `${activeTeam.server}#`)
+                    }
+                  >
+                    {t('raccoon.teamSync.updateInviteButton')}
+                  </Button>
+                )}
+                <Button
+                  size="3xsmall"
+                  mode="stroke"
+                  variant="neutral"
+                  onClick={() => {
+                    void useRaccoonSpace
+                      .getState()
+                      .switchSpace({ kind: 'personal' })
+                      .catch((err) =>
+                        toast.fail({
+                          title: t('raccoon.teamSync.switchSpaceFailed'),
+                          detail: err,
+                        }),
+                      )
+                  }}
+                >
+                  {t('raccoon.teamSync.switchToPersonalButton')}
+                </Button>
+              </div>
+            </div>
+          )}
         {(salesAgentMounted || isSalesAgentActive) && (
           <Suspense fallback={null}>
             <RetainedAgentPage
@@ -615,6 +678,10 @@ export function NativeApplication() {
         ) : section === 'settings' ? (
           <Suspense fallback={null}>
             <NativeSettingsPage />
+          </Suspense>
+        ) : section === 'team' ? (
+          <Suspense fallback={null}>
+            <NativeTeamPage />
           </Suspense>
         ) : section === 'trash' ? (
           <Suspense fallback={null}>
@@ -789,6 +856,9 @@ export function NativeApplication() {
       <Suspense fallback={null}>
         <ShortcutSheet />
       </Suspense>
+      <NativeJoinTeamModal />
+      <NativeSelfHostGuideModal />
+      <NativePublishToTeamModal />
       <ShellWindowControls />
     </div>
   )

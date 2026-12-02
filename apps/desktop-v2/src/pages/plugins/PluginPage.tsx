@@ -2,10 +2,15 @@ import { Activity, lazy, Suspense, useEffect, useLayoutEffect, useState } from '
 import { Button, EmptyState } from '@proxyshard/shardx-ui-kit'
 import { NavExtensionsIcon } from '../../shared/icons'
 import { useT } from '../../shared/i18n'
+import { toast } from '../../shared/model/toast'
 import { LoadingRows } from '../../shared/ui/ListStates'
-import { PageHeader } from '../../widgets/PageHeader'
+import { PageBody, PageHeader } from '../../widgets/PageHeader'
 import { PluginPageLayout } from './PluginLayout'
 import { usePluginCatalog } from '../../raccoon/plugins/catalog'
+import { pluginGateLabel } from '../../raccoon/team-sync/labels'
+import { usePluginGate, useRaccoonSpace } from '../../raccoon/team-sync/store'
+import type { PluginGateView } from '../../raccoon/team-sync/types'
+import { upgradeRequiredPlugin } from '../../raccoon/team-sync/upgrade-plugin'
 import {
   PluginPageLifetime,
   PluginPageLifetimeContext,
@@ -59,14 +64,108 @@ const SalesAgentPage = lazy(() =>
   import('./sales-agent').then((module) => ({ default: module.SalesAgentPage })),
 )
 
+function TeamPluginBlockedState({
+  pluginId,
+  title,
+  gate,
+  onManage,
+}: {
+  pluginId: string
+  title: string
+  gate: PluginGateView
+  onManage: () => void
+}) {
+  const t = useT()
+  const [upgrading, setUpgrading] = useState(false)
+  const canQuickUpgrade =
+    gate.reason === 'outdated' || gate.reason === 'not_installed'
+
+  const handleUpgrade = async () => {
+    setUpgrading(true)
+    try {
+      const res = await upgradeRequiredPlugin(pluginId)
+      if (res.kind === 'upgraded') {
+        toast.ok(
+          t('raccoon.teamSync.pluginUpgradedToast', { version: res.version }),
+        )
+      } else {
+        onManage()
+      }
+    } catch (err) {
+      toast.fail({
+        title: t('raccoon.teamSync.pluginUpgradeFailed'),
+        detail: err,
+      })
+    } finally {
+      setUpgrading(false)
+    }
+  }
+
+  return (
+    <>
+      <PageHeader title={title} />
+      <PageBody>
+        <EmptyState
+          icon={<NavExtensionsIcon />}
+          title={pluginGateLabel(t, gate.reason)}
+          hint={
+            gate.reason === 'outdated' && gate.minPluginVersion
+              ? t('raccoon.teamSync.pluginGateOutdatedHint', {
+                  version: gate.minPluginVersion,
+                })
+              : t('raccoon.teamSync.pluginGateLockedHint')
+          }
+          actions={
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {canQuickUpgrade && (
+                <Button
+                  size="xsmall"
+                  isLoading={upgrading}
+                  onClick={() => void handleUpgrade()}
+                >
+                  {gate.reason === 'outdated'
+                    ? t('raccoon.teamSync.upgradePluginNowButton')
+                    : t('raccoon.teamSync.installPluginNowButton')}
+                </Button>
+              )}
+              <Button
+                size="xsmall"
+                variant={canQuickUpgrade ? 'neutral' : 'primary'}
+                mode={canQuickUpgrade ? 'stroke' : 'filled'}
+                onClick={onManage}
+              >
+                {t('raccoon.teamSync.openPluginStoreButton')}
+              </Button>
+            </div>
+          }
+        />
+      </PageBody>
+    </>
+  )
+}
+
 export function RetainedAgentPage(props: {
   active: boolean
   connectionId: string | null
   onManage: () => void
 }) {
+  const t = useT()
   const plugin = usePluginCatalog((state) =>
     state.plugins.find((item) => item.id === 'studio.sales-agent'),
   )
+  const inTeam = useRaccoonSpace((s) => s.state?.activeSpace.kind === 'team')
+  const gate = usePluginGate('studio.sales-agent')
+  if (inTeam && !gate.usable) {
+    if (!props.active) return null
+    return (
+      <TeamPluginBlockedState
+        pluginId="studio.sales-agent"
+        title={plugin?.name ?? t('raccoon.plugins.fallbackTitle')}
+        gate={gate}
+        onManage={props.onManage}
+      />
+    )
+  }
   if (!plugin?.enabled || plugin.state === 'available') return null
   return (
     <RetainedAgentWorkspace
@@ -123,10 +222,6 @@ export function PluginPage({
   const activeConnectionId = useWorkspace().connectionId
   const effectiveConnectionId = connectionId ?? activeConnectionId
   const plugin = usePluginCatalog((state) => state.plugins.find((item) => item.id === id))
-  const isGenericAccountPool =
-    id === DEFAULT_GENERIC_ACCOUNT_POOL_ID || supportsGenericAccountPool(plugin)
-  const isVirtualCards =
-    id === VIRTUAL_CARDS_PLUGIN_ID || supportsVirtualCardsPlugin(plugin)
   const relationGate = usePluginCatalog((state) =>
     state.plugins
       .filter(
@@ -138,6 +233,22 @@ export function PluginPage({
       )
       .join('|'),
   )
+  const inTeam = useRaccoonSpace((s) => s.state?.activeSpace.kind === 'team')
+  const gate = usePluginGate(id)
+  if (inTeam && !gate.usable) {
+    return (
+      <TeamPluginBlockedState
+        pluginId={id}
+        title={plugin?.name ?? t('raccoon.plugins.fallbackTitle')}
+        gate={gate}
+        onManage={onManage}
+      />
+    )
+  }
+  const isGenericAccountPool =
+    id === DEFAULT_GENERIC_ACCOUNT_POOL_ID || supportsGenericAccountPool(plugin)
+  const isVirtualCards =
+    id === VIRTUAL_CARDS_PLUGIN_ID || supportsVirtualCardsPlugin(plugin)
   const pending = (
     <>
       <PageHeader title={plugin?.name ?? t('raccoon.plugins.fallbackTitle')} />

@@ -144,7 +144,7 @@ export function PageHeader({ title, lead, count, help, after, filter, actions, w
       data-region="header"
       data-scrolled={scrolled || undefined}
       className={cn(
-        "@container relative z-(--layer-raised) flex h-[52px] shrink-0 items-center gap-3 scroll-edge px-gutter data-[scrolled]:bg-bg-page [@media(prefers-reduced-transparency:reduce)_and_(forced-colors:none)]:not-data-[scrolled]:after:bg-transparent",
+        "@container relative z-(--layer-raised) flex h-[52px] shrink-0 items-center gap-3 scroll-edge px-gutter [@media(prefers-reduced-transparency:reduce)_and_(forced-colors:none)]:not-data-[scrolled]:after:bg-transparent",
         HAS_CAPTIONS && "pe-[150px]",
       )}
       // The column's right edge: what the window has past the body's gutter

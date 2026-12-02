@@ -2,7 +2,7 @@
 
 面向自托管多端同步与团队协作的独立 Rust 服务端，参考 `shardbrowser-team-server` 的零证书加密链路与部署体验设计，并在数据模型上扩展为覆盖 Raccoon 多浏览器工作区（`connectionId`）与任意插件数据（`plugin:<plugin_id>`）的通用基础架构。
 
-> **当前交付状态**：已完成独立服务端 `apps/sync-server`、共享加密通道 `packages/sync-wire`、通用权限与信封模型 `packages/sync-model` 及插件同步 SDK 契约 `@nexus/plugin-sdk/sync` 的源码落地；桌面端 `apps/desktop/src-tauri` / `apps/desktop-v2` 的客户端同步循环与各插件实例适配器接线属于后续分步阶段，尚未接通界面。
+> **当前交付状态**：已完成独立服务端 `apps/sync-server`（含管理员可控插件最低版本与 Schema 锁定、单机 `ProfileVault` 密码锁入团拦截、跨集合原子事务包 `/bundle` 与空间闭包迁移 `/me/bundle-to-team` / `/bundle-to-me`）、共享加密通道 `packages/sync-wire`、通用权限与信封模型 `packages/sync-model`、插件同步 SDK 契约 `@nexus/plugin-sdk/sync` 以及前端自建部署命令模板对齐；桌面端 `apps/desktop/src-tauri` 多团队物理分舱同步引擎与 `apps/desktop-v2` 界面接线属于下一阶段，尚未接通真实界面。
 
 ## Docker 部署与运行
 

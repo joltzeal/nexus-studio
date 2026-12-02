@@ -237,7 +237,7 @@ export function RaccoonPreview() {
       />
       <main
         data-section={section}
-        className="page-ground relative isolate flex min-w-0 flex-col overflow-hidden rounded-panel bg-bg-page"
+        className="page-ground flex min-w-0 flex-col overflow-hidden rounded-panel bg-bg-page"
       >
         {section === 'profiles' ? (
           <ProfilesPage />

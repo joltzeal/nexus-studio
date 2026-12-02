@@ -74,6 +74,150 @@ pub fn plugin_namespace(plugin_id: &str) -> Option<String> {
     is_valid_namespace(&ns).then_some(ns)
 }
 
+/// Extract `<plugin_id>` when `ns` is a valid `plugin:<plugin_id>` namespace.
+pub fn plugin_id_from_namespace(ns: &str) -> Option<&str> {
+    let plugin_id = ns.strip_prefix(PLUGIN_NAMESPACE_PREFIX)?;
+    (is_slug_body(plugin_id, 120) && !plugin_id.contains("..")).then_some(plugin_id)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedSemver<'a> {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Option<&'a str>,
+}
+
+fn parse_num_part(s: &str) -> Option<u64> {
+    if s.is_empty() || (s.len() > 1 && s.starts_with('0')) || !s.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    s.parse::<u64>().ok()
+}
+
+fn valid_dot_idents(s: &str, forbid_leading_zero_numeric: bool) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    for part in s.split('.') {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return false;
+        }
+        if forbid_leading_zero_numeric
+            && part.len() > 1
+            && part.starts_with('0')
+            && part.bytes().all(|b| b.is_ascii_digit())
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn parse_semver(raw: &str) -> Option<ParsedSemver<'_>> {
+    if raw.is_empty() || raw.len() > 64 {
+        return None;
+    }
+    let (without_build, build) = match raw.split_once('+') {
+        Some((head, b)) => (head, Some(b)),
+        None => (raw, None),
+    };
+    if build.is_some_and(|b| !valid_dot_idents(b, false)) {
+        return None;
+    }
+    let (core, pre) = match without_build.split_once('-') {
+        Some((head, p)) => (head, Some(p)),
+        None => (without_build, None),
+    };
+    if pre.is_some_and(|p| !valid_dot_idents(p, true)) {
+        return None;
+    }
+    let mut nums = core.split('.');
+    let major = parse_num_part(nums.next()?)?;
+    let minor = parse_num_part(nums.next()?)?;
+    let patch = parse_num_part(nums.next()?)?;
+    if nums.next().is_some() {
+        return None;
+    }
+    Some(ParsedSemver {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+/// Validate a Semantic Version 2.0 string (`MAJOR.MINOR.PATCH[-pre][+build]`, max 64 chars).
+pub fn is_valid_plugin_version(version: &str) -> bool {
+    parse_semver(version).is_some()
+}
+
+/// Compare two valid SemVer 2.0 plugin versions according to SemVer precedence rules.
+pub fn compare_plugin_versions(a: &str, b: &str) -> Option<Ordering> {
+    let va = parse_semver(a)?;
+    let vb = parse_semver(b)?;
+    match (va.major, va.minor, va.patch).cmp(&(vb.major, vb.minor, vb.patch)) {
+        Ordering::Equal => {}
+        ord => return Some(ord),
+    }
+    match (va.pre, vb.pre) {
+        (None, None) => Some(Ordering::Equal),
+        // Normal release has higher precedence than a pre-release.
+        (None, Some(_)) => Some(Ordering::Greater),
+        (Some(_), None) => Some(Ordering::Less),
+        (Some(pa), Some(pb)) => {
+            let mut ia = pa.split('.');
+            let mut ib = pb.split('.');
+            loop {
+                match (ia.next(), ib.next()) {
+                    (None, None) => return Some(Ordering::Equal),
+                    (None, Some(_)) => return Some(Ordering::Less),
+                    (Some(_), None) => return Some(Ordering::Greater),
+                    (Some(sa), Some(sb)) => {
+                        let na = sa.bytes().all(|x| x.is_ascii_digit());
+                        let nb = sb.bytes().all(|x| x.is_ascii_digit());
+                        let ord = match (na, nb) {
+                            (true, true) => sa.len().cmp(&sb.len()).then_with(|| sa.cmp(sb)),
+                            // Numeric identifiers always have lower precedence than non-numeric.
+                            (true, false) => Ordering::Less,
+                            (false, true) => Ordering::Greater,
+                            (false, false) => sa.cmp(sb),
+                        };
+                        if ord != Ordering::Equal {
+                            return Some(ord);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Space-level minimum version & schema lock for a `plugin:<plugin_id>` namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginRequirement {
+    pub plugin_id: String,
+    pub min_plugin_version: String,
+    pub min_schema_version: u32,
+    pub updated_at: u64,
+    pub updated_by: String,
+}
+
+impl PluginRequirement {
+    pub fn problem(&self) -> Option<&'static str> {
+        if plugin_namespace(&self.plugin_id).is_none() {
+            Some("invalid plugin_id in plugin requirement")
+        } else if !is_valid_plugin_version(&self.min_plugin_version) {
+            Some("min_plugin_version must be a valid SemVer string")
+        } else if self.min_schema_version == 0 {
+            Some("min_schema_version must be >= 1")
+        } else {
+            None
+        }
+    }
+}
+
 /// Validate a collection or blob-kind slug (`[a-z0-9][a-z0-9._-]{0,63}`, no `..`).
 pub fn is_valid_collection(col: &str) -> bool {
     is_slug_body(col, 64) && !col.contains("..")
@@ -409,30 +553,31 @@ pub fn sort_grants(rules: &mut [Grant]) {
     rules.sort_by(grant_order);
 }
 
-fn grant_order(a: &Grant, b: &Grant) -> Ordering {
-    let key = |g: &Grant| {
-        let (s0, s1, s2, s3) = match &g.scope {
-            Scope::Team => (0u8, "", "", ""),
-            Scope::Namespace { namespace } => (1, namespace.as_str(), "", ""),
-            Scope::Collection {
-                namespace,
-                collection,
-            } => (2, namespace.as_str(), collection.as_str(), ""),
-            Scope::Workspace { id } => (3, id.as_str(), "", ""),
-            Scope::Folder {
-                workspace_id,
-                folder_id,
-            } => (4, workspace_id.as_str(), folder_id.as_str(), ""),
-            Scope::Record {
-                namespace,
-                collection,
-                id,
-            } => (5, namespace.as_str(), collection.as_str(), id.as_str()),
-        };
-        let act = Action::ALL.iter().position(|x| *x == g.action);
-        (s0, s1, s2, s3, act, g.allow)
+fn grant_sort_key(g: &Grant) -> (u8, &str, &str, &str, Option<usize>, bool) {
+    let (s0, s1, s2, s3) = match &g.scope {
+        Scope::Team => (0u8, "", "", ""),
+        Scope::Namespace { namespace } => (1, namespace.as_str(), "", ""),
+        Scope::Collection {
+            namespace,
+            collection,
+        } => (2, namespace.as_str(), collection.as_str(), ""),
+        Scope::Workspace { id } => (3, id.as_str(), "", ""),
+        Scope::Folder {
+            workspace_id,
+            folder_id,
+        } => (4, workspace_id.as_str(), folder_id.as_str(), ""),
+        Scope::Record {
+            namespace,
+            collection,
+            id,
+        } => (5, namespace.as_str(), collection.as_str(), id.as_str()),
     };
-    key(a).cmp(&key(b))
+    let act = Action::ALL.iter().position(|x| *x == g.action);
+    (s0, s1, s2, s3, act, g.allow)
+}
+
+fn grant_order(a: &Grant, b: &Grant) -> Ordering {
+    grant_sort_key(a).cmp(&grant_sort_key(b))
 }
 
 // ---- Universal Record Envelope / Summary ----
@@ -451,6 +596,23 @@ pub enum EncryptionMode {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         key_hint: String,
     },
+}
+
+impl EncryptionMode {
+    /// Returns `true` for per-item personal password locks (such as `ProfileVault`) that belong
+    /// exclusively to a single machine/owner and must be unlocked before sharing into a team space.
+    pub fn is_personal_only(&self) -> bool {
+        match self {
+            EncryptionMode::ServerVault => false,
+            EncryptionMode::ClientSealed { scheme, .. } => {
+                let normalized = scheme.trim().to_ascii_lowercase();
+                normalized.starts_with("profile-vault")
+                    || normalized.starts_with("profile_vault")
+                    || normalized.starts_with("raccoon-profile-vault")
+                    || normalized.starts_with("personal-vault")
+            }
+        }
+    }
 }
 
 /// Typed reference from one synchronized record to another record in the same space
@@ -500,6 +662,8 @@ pub struct RecordSummary {
     pub tags: Vec<String>,
     pub schema_version: u32,
     #[serde(skip_serializing_if = "String::is_empty")]
+    pub plugin_version: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub content_hash: String,
     pub encryption: EncryptionMode,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -519,6 +683,7 @@ impl Default for RecordSummary {
             notes: String::new(),
             tags: Vec::new(),
             schema_version: 1,
+            plugin_version: String::new(),
             content_hash: String::new(),
             encryption: EncryptionMode::ServerVault,
             refs: Vec::new(),
@@ -583,6 +748,12 @@ impl RecordSummary {
             .any(|t| t.is_empty() || too_long(t, Self::MAX_TAG_LEN))
         {
             return Some("tag must be 1 to 64 characters");
+        }
+        if self.schema_version == 0 {
+            return Some("schema_version must be >= 1");
+        }
+        if !self.plugin_version.is_empty() && !is_valid_plugin_version(&self.plugin_version) {
+            return Some("plugin_version must be a valid SemVer string");
         }
         if too_long(&self.content_hash, Self::MAX_HASH_LEN) {
             return Some("content_hash exceeds 128 characters");
@@ -853,5 +1024,54 @@ mod tests {
             ..RecordSummary::default()
         };
         assert!(bad_cas.problem().is_some());
+    }
+
+    #[test]
+    fn semver_validation_comparison_and_personal_vault_classification_work() {
+        assert_eq!(
+            plugin_id_from_namespace("plugin:studio.account-pool"),
+            Some("studio.account-pool")
+        );
+        assert_eq!(plugin_id_from_namespace("core"), None);
+        assert_eq!(plugin_id_from_namespace("plugin:../bad"), None);
+
+        assert!(is_valid_plugin_version("0.2.23"));
+        assert!(is_valid_plugin_version("1.4.0-beta.2+20261202"));
+        assert!(!is_valid_plugin_version("1.2"));
+        assert!(!is_valid_plugin_version("01.2.0"));
+        assert!(!is_valid_plugin_version("v1.2.0"));
+
+        assert_eq!(
+            compare_plugin_versions("1.2.0-alpha.1", "1.2.0-alpha.2"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_plugin_versions("1.2.0-rc.1", "1.2.0"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_plugin_versions("1.2.0+build1", "1.2.0+build2"),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            compare_plugin_versions("1.10.0", "1.2.9"),
+            Some(Ordering::Greater)
+        );
+
+        assert!(
+            EncryptionMode::ClientSealed {
+                scheme: "profile-vault-v1".into(),
+                key_hint: String::new(),
+            }
+            .is_personal_only()
+        );
+        assert!(
+            !EncryptionMode::ClientSealed {
+                scheme: "team-vault-v1".into(),
+                key_hint: String::new(),
+            }
+            .is_personal_only()
+        );
+        assert!(!EncryptionMode::ServerVault.is_personal_only());
     }
 }

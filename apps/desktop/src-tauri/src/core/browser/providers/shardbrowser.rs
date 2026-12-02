@@ -726,6 +726,9 @@ impl ShardBrowserProvider {
             return Err(unavailable());
         }
         let folder = self.folder(&record.id)?;
+        if !record.protected && !folder.exists() {
+            let _ = self.materialize_absent_profile(version, &expected_binary, record);
+        }
         let receipt = self.receipt(&record.id)?.ok_or_else(uncertain)?;
         if receipt.version != version
             || (receipt.config_sha256.is_some()
@@ -744,6 +747,58 @@ impl ShardBrowserProvider {
             return Err(uncertain());
         }
         Ok((folder, version.to_string()))
+    }
+
+    fn materialize_absent_profile(
+        &self,
+        version: &str,
+        expected_binary: &Option<PathBuf>,
+        record: &WindowRecord,
+    ) -> BrowserResult<()> {
+        let Some(binary_path) = expected_binary.clone() else {
+            return Err(unavailable());
+        };
+        let sdk = self
+            .kernels
+            .pinned_with_profiles(version, Some(self.root.clone()))
+            .map_err(|_| unavailable())?;
+        fs::create_dir_all(&self.root).map_err(|_| unavailable())?;
+        let folder = self.folder(&record.id)?;
+        let operation_id = format!("sync-{}", record.id);
+        let seed = record.settings.fingerprint_seed.ok_or_else(unavailable)?;
+        let intent = CreateIntent {
+            window_id: record.id.clone(),
+            operation_id: operation_id.clone(),
+            version: version.to_owned(),
+            binary_path: binary_path.clone(),
+            fingerprint_seed: seed,
+            cpu_cores: record.settings.cpu_cores,
+            created_at: record.created_at,
+            name: record.name.clone(),
+            shardbrowser: record.settings.shardbrowser.clone(),
+        };
+        write_receipt(&self.intent_path(&operation_id)?, &intent)?;
+        let profile_json = folder.join("profile.json");
+        invalidate_profile_digest(&profile_json);
+        match &record.settings.shardbrowser {
+            Some(config) => sdk.create_pinned_profile_config(config.clone(), &record.id, seed),
+            None => sdk.create_pinned_profile(None, &record.id, seed),
+        }
+        .map_err(|_| uncertain())?;
+        invalidate_profile_digest(&profile_json);
+        let receipt = Receipt {
+            window_id: record.id.clone(),
+            operation_id,
+            version: version.to_owned(),
+            binary_path,
+            profile_sha256: self.profile_digest(&record.id)?,
+            created_at: record.created_at,
+            name: record.name.clone(),
+            fingerprint_seed: record.settings.fingerprint_seed,
+            cpu_cores: record.settings.cpu_cores,
+            config_sha256: config_digest(record.settings.shardbrowser.as_ref())?,
+        };
+        write_receipt(&folder.join("create.json"), &receipt)
     }
 
     pub(crate) fn profile_config(

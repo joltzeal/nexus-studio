@@ -107,101 +107,71 @@
 
 /* ===== Pseudo-elements ===== */
 
-/* Fine architectural micro-grid for the shell frame, sidebar and page ground.
-   Each container establishes an `isolate` stacking context so `::before` with
-   `z-index: -1` paints strictly above the container's own solid fill and
-   behind every child (zero z-index coupling with popovers, sticky headers or
-   opaque `bg-tile` data rows, and `pointer-events: none` preserves title-bar
-   window dragging on `[data-shell]`). */
+/* Single unified canvas grid on `[data-shell]`.
+   Sidebar (`bg-bg-white-0`) and content tiles (`tile` / `list-tile`) stay clean
+   solid surfaces on top; `.page-ground` and `PageHeader` stay transparent so one
+   unbroken coordinate grid runs across the whole window, including while scrolling. */
 :root {
-  --shell-grid-minor: color-mix(in oklch, var(--text-strong-950) 3%, transparent);
-  --shell-grid-major: color-mix(in oklch, var(--text-strong-950) 5.2%, transparent);
-  --sidebar-grid-line: color-mix(in oklch, var(--text-strong-950) 3%, transparent);
-  --shell-panel-rim: inset 0 0 0 1px color-mix(in oklch, var(--text-strong-950) 4.5%, transparent);
+  --shell-grid-line: color-mix(in oklch, var(--text-strong-950) 3%, transparent);
 }
 
 [data-theme="dark"] {
-  --shell-grid-minor: color-mix(in oklch, var(--text-strong-950) 2.6%, transparent);
-  --shell-grid-major: color-mix(in oklch, var(--text-strong-950) 4.6%, transparent);
-  --sidebar-grid-line: color-mix(in oklch, var(--text-strong-950) 2.4%, transparent);
-  --shell-panel-rim:
-    inset 0 1px 0 color-mix(in oklch, var(--text-strong-950) 4.2%, transparent),
-    inset 0 0 0 1px color-mix(in oklch, var(--text-strong-950) 3%, transparent);
+  --shell-grid-line: color-mix(in oklch, var(--text-strong-950) 1.8%, transparent);
 }
 
-[data-shell],
-[data-region="sidebar"],
-.page-ground {
+[data-shell] {
   position: relative;
   isolation: isolate;
 }
 
-[data-region="sidebar"] {
-  overflow: hidden;
-}
-
-[data-region="sidebar"],
-.page-ground {
-  box-shadow: var(--shell-panel-rim);
-}
-
-[data-shell]::before,
-[data-region="sidebar"]::before,
-.page-ground::before {
+[data-shell]::before {
   content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
-  border-radius: inherit;
   pointer-events: none;
-}
-
-[data-shell]::before {
   background-image:
-    linear-gradient(to right, var(--shell-grid-minor) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--shell-grid-minor) 1px, transparent 1px);
+    linear-gradient(to right, var(--shell-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--shell-grid-line) 1px, transparent 1px);
   background-size: 12px 12px;
 }
 
-.page-ground::before {
-  background-image:
-    linear-gradient(to right, var(--shell-grid-major) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--shell-grid-major) 1px, transparent 1px),
-    linear-gradient(to right, var(--shell-grid-minor) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--shell-grid-minor) 1px, transparent 1px);
-  background-size: 60px 60px, 60px 60px, 12px 12px, 12px 12px;
-  -webkit-mask-image: radial-gradient(
-    130% 95% at 50% 0%,
-    var(--color-static-black) 0%,
-    color-mix(in oklch, var(--color-static-black) 56%, transparent) 62%,
-    color-mix(in oklch, var(--color-static-black) 16%, transparent) 100%
-  );
-  mask-image: radial-gradient(
-    130% 95% at 50% 0%,
-    var(--color-static-black) 0%,
-    color-mix(in oklch, var(--color-static-black) 56%, transparent) 62%,
-    color-mix(in oklch, var(--color-static-black) 16%, transparent) 100%
-  );
+@media (forced-colors: none) {
+  .page-ground {
+    background-color: transparent;
+  }
+
+  /* With `.page-ground` transparent over the shell grid, dark-mode tiles and
+     page-level secondary controls must paint their opaque equivalents (as light
+     mode already does with `#fff` / `#fafafa`) instead of 4%–9% white alpha,
+     preventing canvas grid lines from bleeding through cards and buttons. */
+  [data-theme="dark"] .page-ground {
+    --bg-tile-fill: var(--bg-tile);
+    --bg-tile-hover: var(--bg-row-hover-tile);
+    --bg-on-page: var(--bg-tile);
+    --bg-on-page-selected: var(--bg-row-hover-tile);
+  }
+
+  [data-theme="dark"] [data-region="header"] {
+    --bg-active: var(--bg-row-hover-tile);
+  }
 }
 
-[data-region="sidebar"]::before {
-  background-image:
-    linear-gradient(to right, var(--sidebar-grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--sidebar-grid-line) 1px, transparent 1px);
-  background-size: 10px 10px;
+/* `PageBody` reaches 5 px under `PageHeader` (`-mt-1.5 pt-1.5`) so a first block's
+   focus ring is unclipped at rest; while scrolled, clip those 5 px cleanly at the
+   header's bottom edge so `PageHeader` never needs an opaque background slab. */
+[data-region="header"][data-scrolled] ~ [data-page-body] {
   -webkit-mask-image: linear-gradient(
     to bottom,
-    color-mix(in oklch, var(--color-static-black) 90%, transparent) 0%,
-    color-mix(in oklch, var(--color-static-black) 28%, transparent) 32%,
-    color-mix(in oklch, var(--color-static-black) 28%, transparent) 72%,
-    color-mix(in oklch, var(--color-static-black) 86%, transparent) 100%
+    transparent 0,
+    transparent 5px,
+    var(--color-static-black) 5px
   );
   mask-image: linear-gradient(
     to bottom,
-    color-mix(in oklch, var(--color-static-black) 90%, transparent) 0%,
-    color-mix(in oklch, var(--color-static-black) 28%, transparent) 32%,
-    color-mix(in oklch, var(--color-static-black) 28%, transparent) 72%,
-    color-mix(in oklch, var(--color-static-black) 86%, transparent) 100%
+    transparent 0,
+    transparent 5px,
+    var(--color-static-black) 5px
   );
 }
 

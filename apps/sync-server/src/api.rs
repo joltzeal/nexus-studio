@@ -5,6 +5,7 @@
 //! - `/*` & `/admin/*`: Shared team collaboration space governed by hierarchical [`Grant`]s,
 //!   signed Ed25519 [`Permission`] capabilities, exclusive device leases, and Team Trash.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,18 +22,21 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use hyper::body::{Frame, SizeHint};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
-use tower_http::trace::TraceLayer;
+use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
+use tracing::Level;
 
 use crate::auth::{self, PERMISSION_TTL_SECS, PermissionKey};
 use crate::live::{Event, Hub, MAX_SOCKETS, Seat};
 use crate::model::{
     ADMIN_ID, Action, BlobMeta, ChangeEntry, Grant, Lease, ListedRecord, Member, NamespaceStat,
-    RecordMeta, RecordSummary, Target, TrashEntry, admin_grants, core_collections, decide,
-    is_valid_collection, is_valid_namespace, is_valid_record_id, is_valid_sha256_hex, sort_grants,
+    PluginRequirement, RecordMeta, RecordSummary, Target, TrashEntry, admin_grants,
+    core_collections, decide, is_valid_collection, is_valid_namespace, is_valid_plugin_version,
+    is_valid_record_id, is_valid_sha256_hex, plugin_namespace, sort_grants,
 };
 use crate::store::{
-    BodyRef, CHUNK, ListFilter, ReapedLease, RecordWriteFields, Refusal, Standing, Store,
-    TEAM_SPACE, Upload, Writer, personal_space,
+    BodyRef, BundleAppliedItem, BundleOp, CHUNK, ListFilter, ReapedLease, RecordWriteFields,
+    Refusal, Standing, Store, TEAM_SPACE, TransferMode, TransferSpec, Upload, Writer,
+    personal_space,
 };
 
 /// JSON request body cap for structured record/batch endpoints (`16 MiB`).
@@ -48,6 +52,7 @@ pub(crate) const LEASE_TTL_SECS: u64 = 90;
 
 const MAX_IDS: usize = 500;
 const MAX_BATCH_PUT: usize = 200;
+const MAX_BUNDLE_OPS: usize = 500;
 const MAX_CAS_PROBE: usize = 1000;
 const MAX_SERVER_NAME: usize = 64;
 const MAX_LABEL: usize = 200;
@@ -89,6 +94,8 @@ pub fn router(state: AppState) -> Router {
             get(member_grants).put(member_set_grants),
         )
         .route("/admin/members/:id/token", post(member_reissue))
+        .route("/admin/plugins", get(admin_plugins_list))
+        .route("/admin/plugins/:plugin_id", put(admin_plugin_lock))
         .route("/admin/server", patch(server_rename))
         .route_layer(middleware::from_fn_with_state(state.clone(), admin_gate));
 
@@ -99,7 +106,11 @@ pub fn router(state: AppState) -> Router {
         .route("/live", get(live_ws))
         // Personal Sync Space (`/me/...`)
         .route("/me/namespaces", get(my_namespaces))
+        .route("/me/plugins", get(my_plugins_list))
+        .route("/me/plugins/:plugin_id", put(my_plugin_lock))
         .route("/me/changes", get(my_changes))
+        .route("/me/bundle", post(my_bundle_apply))
+        .route("/me/bundle-to-team", post(my_bundle_to_team))
         .route("/me/reset", delete(my_reset))
         .route("/me/records/:namespace/:collection", get(my_records_list))
         .route(
@@ -138,11 +149,18 @@ pub fn router(state: AppState) -> Router {
         )
         // Team Shared Space (`/...`)
         .route("/namespaces", get(team_namespaces))
+        .route("/plugins", get(team_plugins_list))
         .route("/changes", get(team_changes))
+        .route("/bundle", post(team_bundle_apply))
+        .route("/bundle-to-me", post(team_bundle_to_me))
         .route("/records/:namespace/:collection", get(team_records_list))
         .route(
             "/records/:namespace/:collection/batch-get",
             post(team_records_batch_get),
+        )
+        .route(
+            "/records/:namespace/:collection/batch-put",
+            post(team_records_batch_put),
         )
         .route(
             "/records/:namespace/:collection/:id",
@@ -186,7 +204,13 @@ pub fn router(state: AppState) -> Router {
         .merge(member)
         .layer(DefaultBodyLimit::max(MAX_JSON_BODY))
         .layer(middleware::from_fn(json_errors))
-        .layer(TraceLayer::new_for_http())
+        // One INFO line per request (method, path, status, latency); headers and bodies,
+        // where tokens and sealed data live, are never logged.
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+        )
         .with_state(state)
 }
 
@@ -203,6 +227,10 @@ pub mod code {
     pub const HASH_MISMATCH: &str = "hash_mismatch";
     pub const CONFLICT: &str = "conflict";
     pub const IN_TRASH: &str = "in_trash";
+    pub const PERSONAL_ONLY_ENCRYPTION: &str = "personal_only_encryption";
+    pub const PLUGIN_OUTDATED: &str = "plugin_outdated";
+    pub const PLUGIN_SCHEMA_LOCKED: &str = "plugin_schema_locked";
+    pub const BUNDLE_FAILED: &str = "bundle_failed";
     pub const TOO_LARGE: &str = "too_large";
     pub const METHOD: &str = "method_not_allowed";
     pub const UNKNOWN_TOKEN: &str = raccoon_sync_wire::UNKNOWN_TOKEN;
@@ -252,6 +280,19 @@ pub enum ConflictDetail {
     Lease(Lease),
     Revision(u64),
     BlobRevision(u64),
+    PluginRequirement(PluginRequirement),
+    PluginSchemaLocked {
+        plugin_id: String,
+        current_schema_version: u32,
+    },
+    BundleFailure {
+        index: usize,
+        namespace: String,
+        collection: String,
+        id: String,
+        item_code: &'static str,
+        item_message: &'static str,
+    },
 }
 
 impl ApiError {
@@ -331,6 +372,31 @@ impl IntoResponse for ApiError {
             }
             Some(ConflictDetail::Revision(n)) => body["current_revision"] = n.into(),
             Some(ConflictDetail::BlobRevision(n)) => body["current_blob_rev"] = n.into(),
+            Some(ConflictDetail::PluginRequirement(req)) => {
+                body["plugin_requirement"] = serde_json::to_value(req).unwrap_or_default();
+            }
+            Some(ConflictDetail::PluginSchemaLocked {
+                plugin_id,
+                current_schema_version,
+            }) => {
+                body["plugin_id"] = plugin_id.into();
+                body["current_schema_version"] = current_schema_version.into();
+            }
+            Some(ConflictDetail::BundleFailure {
+                index,
+                namespace,
+                collection,
+                id,
+                item_code,
+                item_message,
+            }) => {
+                body["failed_index"] = index.into();
+                body["namespace"] = namespace.into();
+                body["collection"] = collection.into();
+                body["id"] = id.into();
+                body["item_code"] = item_code.into();
+                body["item_error"] = item_message.into();
+            }
             None => {}
         }
         (self.status, Json(body)).into_response()
@@ -382,6 +448,51 @@ impl From<Refusal> for ApiError {
             Refusal::AlreadyExists => {
                 ApiError::conflict("record ID already exists in target space")
             }
+            Refusal::PersonalOnlyEncryption => ApiError::new(
+                StatusCode::BAD_REQUEST,
+                code::PERSONAL_ONLY_ENCRYPTION,
+                "per-profile personal password locks must be unlocked before sharing into a team space",
+            ),
+            Refusal::PluginOutdated(req) => ApiError {
+                status: StatusCode::CONFLICT,
+                message: "client plugin version or schema is older than the space minimum requirement",
+                code: code::PLUGIN_OUTDATED,
+                conflict: Some(Box::new(ConflictDetail::PluginRequirement(req))),
+            },
+            Refusal::PluginSchemaLocked {
+                plugin_id,
+                current_schema_version,
+            } => ApiError {
+                status: StatusCode::CONFLICT,
+                message: "plugin schema upgrade in a team space must be performed by the team admin",
+                code: code::PLUGIN_SCHEMA_LOCKED,
+                conflict: Some(Box::new(ConflictDetail::PluginSchemaLocked {
+                    plugin_id,
+                    current_schema_version,
+                })),
+            },
+            Refusal::BundleItemFailed {
+                index,
+                namespace,
+                collection,
+                id,
+                refusal,
+            } => {
+                let inner: ApiError = (*refusal).into();
+                ApiError {
+                    status: inner.status,
+                    message: "atomic bundle aborted and rolled back due to item failure",
+                    code: code::BUNDLE_FAILED,
+                    conflict: Some(Box::new(ConflictDetail::BundleFailure {
+                        index,
+                        namespace,
+                        collection,
+                        id,
+                        item_code: inner.code,
+                        item_message: inner.message,
+                    })),
+                }
+            }
             Refusal::Forbidden => ApiError::forbidden(),
             Refusal::SwitchedOff => ApiError::switched_off(),
             Refusal::Removed => ApiError::unauthorized(),
@@ -423,6 +534,31 @@ fn extract_device(headers: &HeaderMap) -> Device {
             .map(|s| s.chars().take(64).collect())
             .unwrap_or_default(),
     }
+}
+
+/// Audit line for every applied bundle: who wrote what where (no record content).
+fn audit_bundle(c: &Caller, space: &str, applied: &[BundleAppliedItem]) {
+    let mut puts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut deletes = 0usize;
+    for item in applied {
+        match item {
+            BundleAppliedItem::Put { meta, .. } => {
+                *puts
+                    .entry(format!("{}/{}", meta.namespace, meta.collection))
+                    .or_default() += 1;
+            }
+            BundleAppliedItem::Delete { .. } => deletes += 1,
+        }
+    }
+    tracing::info!(
+        space,
+        member = %c.member.id,
+        device = c.device.id.as_deref().unwrap_or(""),
+        device_name = %c.device.name,
+        puts = ?puts,
+        deletes,
+        "bundle applied"
+    );
 }
 
 struct Caller {
@@ -1051,6 +1187,61 @@ async fn server_rename(
     Ok(Json(serde_json::json!({ "name": name })))
 }
 
+#[derive(Deserialize)]
+struct SetPluginRequirementReq {
+    min_plugin_version: String,
+    min_schema_version: u32,
+}
+
+fn validate_plugin_lock_req<'a>(
+    plugin_id: &'a str,
+    body: &'a SetPluginRequirementReq,
+) -> Result<(String, &'a str, u32), ApiError> {
+    let ns = plugin_namespace(plugin_id).ok_or_else(|| ApiError::bad("invalid plugin_id"))?;
+    let ver = body.min_plugin_version.trim();
+    if !is_valid_plugin_version(ver) {
+        return Err(ApiError::bad(
+            "min_plugin_version must be a valid SemVer string",
+        ));
+    }
+    if body.min_schema_version == 0 {
+        return Err(ApiError::bad("min_schema_version must be >= 1"));
+    }
+    Ok((ns, ver, body.min_schema_version))
+}
+
+async fn admin_plugins_list(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<PluginRequirement>>, ApiError> {
+    require_admin(&st, &headers)?;
+    Ok(Json(st.store.list_plugin_requirements(TEAM_SPACE)?))
+}
+
+async fn admin_plugin_lock(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(plugin_id): Path<String>,
+    Json(body): Json<SetPluginRequirementReq>,
+) -> Result<Json<PluginRequirement>, ApiError> {
+    require_admin(&st, &headers)?;
+    let (ns, ver, min_schema) = validate_plugin_lock_req(&plugin_id, &body)?;
+    let req = st
+        .store
+        .set_plugin_requirement(TEAM_SPACE, &plugin_id, ver, min_schema, ADMIN_ID)??;
+    notify_team(
+        &st,
+        0,
+        &ns,
+        "requirement",
+        &plugin_id,
+        "plugin-locked",
+        |g| allows(g, Action::See, &Target::namespace(&ns)),
+    )
+    .await;
+    Ok(Json(req))
+}
+
 // ---- Identity, Permission & Live WebSocket ----
 
 async fn me_get(
@@ -1250,6 +1441,239 @@ struct MoveReq {
     folder_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum BundleOpReq {
+    Put {
+        namespace: String,
+        collection: String,
+        id: String,
+        #[serde(default)]
+        name: String,
+        data: String,
+        summary: Option<RecordSummary>,
+        base_revision: Option<u64>,
+        created_at: Option<i64>,
+    },
+    Delete {
+        namespace: String,
+        collection: String,
+        id: String,
+        base_revision: Option<u64>,
+    },
+}
+
+#[derive(Deserialize)]
+struct BundleApplyReq {
+    ops: Vec<BundleOpReq>,
+}
+
+#[derive(Serialize)]
+struct BundleApplyRes {
+    applied: Vec<BundleAppliedItem>,
+}
+
+#[derive(Deserialize, Clone, Copy, Default)]
+#[serde(rename_all = "snake_case")]
+enum TransferModeReq {
+    #[default]
+    Move,
+    Copy,
+}
+
+impl From<TransferModeReq> for TransferMode {
+    fn from(m: TransferModeReq) -> Self {
+        match m {
+            TransferModeReq::Move => TransferMode::Move,
+            TransferModeReq::Copy => TransferMode::Copy,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct TransferBundleItemReq {
+    namespace: String,
+    collection: String,
+    id: String,
+    target_id: Option<String>,
+    workspace_id: Option<String>,
+    folder_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TransferBundleReq {
+    #[serde(default)]
+    mode: TransferModeReq,
+    items: Vec<TransferBundleItemReq>,
+}
+
+#[derive(Serialize)]
+struct TransferredItemRes {
+    source_id: String,
+    meta: RecordMeta,
+}
+
+#[derive(Serialize)]
+struct TransferBundleRes {
+    items: Vec<TransferredItemRes>,
+}
+
+enum DecodedBundleOp<'a> {
+    Put {
+        namespace: &'a str,
+        collection: &'a str,
+        id: &'a str,
+        name: &'a str,
+        data: Vec<u8>,
+        summary: Option<&'a RecordSummary>,
+        base_revision: Option<u64>,
+        created_at: Option<i64>,
+    },
+    Delete {
+        namespace: &'a str,
+        collection: &'a str,
+        id: &'a str,
+        base_revision: Option<u64>,
+    },
+}
+
+fn validate_bundle_ops<'a>(raw: &'a [BundleOpReq]) -> Result<Vec<DecodedBundleOp<'a>>, ApiError> {
+    if raw.len() > MAX_BUNDLE_OPS {
+        return Err(ApiError::bad("bundle accepts at most 500 operations"));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for op in raw {
+        match op {
+            BundleOpReq::Put {
+                namespace,
+                collection,
+                id,
+                name,
+                data,
+                summary,
+                base_revision,
+                created_at,
+            } => {
+                let ns = ns_arg(namespace)?;
+                let col = col_arg(collection)?;
+                let rec_id = id_arg(id)?;
+                let trimmed = label_arg(name.trim())?;
+                if let Some(sum) = summary
+                    && let Some(problem) = sum.problem()
+                {
+                    return Err(ApiError::bad(problem));
+                }
+                let bytes = decode_b64(data)?;
+                out.push(DecodedBundleOp::Put {
+                    namespace: ns,
+                    collection: col,
+                    id: rec_id,
+                    name: trimmed,
+                    data: bytes,
+                    summary: summary.as_ref(),
+                    base_revision: *base_revision,
+                    created_at: *created_at,
+                });
+            }
+            BundleOpReq::Delete {
+                namespace,
+                collection,
+                id,
+                base_revision,
+            } => {
+                out.push(DecodedBundleOp::Delete {
+                    namespace: ns_arg(namespace)?,
+                    collection: col_arg(collection)?,
+                    id: id_arg(id)?,
+                    base_revision: *base_revision,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn as_store_bundle_ops<'a>(decoded: &'a [DecodedBundleOp<'a>]) -> Vec<BundleOp<'a>> {
+    decoded
+        .iter()
+        .map(|op| match op {
+            DecodedBundleOp::Put {
+                namespace,
+                collection,
+                id,
+                name,
+                data,
+                summary,
+                base_revision,
+                created_at,
+            } => BundleOp::Put {
+                namespace,
+                collection,
+                id,
+                fields: RecordWriteFields {
+                    name,
+                    data,
+                    summary: *summary,
+                    created_at: *created_at,
+                },
+                base_revision: *base_revision,
+            },
+            DecodedBundleOp::Delete {
+                namespace,
+                collection,
+                id,
+                base_revision,
+            } => BundleOp::Delete {
+                namespace,
+                collection,
+                id,
+                base_revision: *base_revision,
+            },
+        })
+        .collect()
+}
+
+fn validate_transfer_specs<'a>(
+    items: &'a [TransferBundleItemReq],
+) -> Result<Vec<TransferSpec<'a>>, ApiError> {
+    if items.len() > MAX_BUNDLE_OPS {
+        return Err(ApiError::bad("transfer bundle accepts at most 500 items"));
+    }
+    let mut specs = Vec::with_capacity(items.len());
+    for item in items {
+        let ns = ns_arg(&item.namespace)?;
+        let col = col_arg(&item.collection)?;
+        let id = id_arg(&item.id)?;
+        let target_id = item
+            .target_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(id_arg)
+            .transpose()?;
+        let ws = item
+            .workspace_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(id_arg)
+            .transpose()?;
+        let fl = item
+            .folder_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(id_arg)
+            .transpose()?;
+        specs.push(TransferSpec {
+            namespace: ns,
+            collection: col,
+            id,
+            target_id,
+            workspace_override: ws,
+            folder_override: fl,
+        });
+    }
+    Ok(specs)
+}
+
 fn parse_ids_csv(raw: Option<&str>) -> Result<Option<Vec<String>>, ApiError> {
     let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
@@ -1296,6 +1720,179 @@ async fn my_namespaces(
 ) -> Result<Json<Vec<NamespaceStat>>, ApiError> {
     let c = require_member(&st, &headers)?;
     Ok(Json(st.store.namespace_stats(&c.mine())?))
+}
+
+async fn my_plugins_list(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<PluginRequirement>>, ApiError> {
+    let c = require_member(&st, &headers)?;
+    Ok(Json(st.store.list_plugin_requirements(&c.mine())?))
+}
+
+async fn my_plugin_lock(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(plugin_id): Path<String>,
+    Json(body): Json<SetPluginRequirementReq>,
+) -> Result<Json<PluginRequirement>, ApiError> {
+    let c = require_member(&st, &headers)?;
+    let (ns, ver, min_schema) = validate_plugin_lock_req(&plugin_id, &body)?;
+    let req =
+        st.store
+            .set_plugin_requirement(&c.mine(), &plugin_id, ver, min_schema, &c.member.id)??;
+    notify_personal(
+        &st,
+        &c.member.id,
+        0,
+        &ns,
+        "requirement",
+        &plugin_id,
+        "plugin-locked",
+    )
+    .await;
+    Ok(Json(req))
+}
+
+async fn my_bundle_apply(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BundleApplyReq>,
+) -> Result<Json<BundleApplyRes>, ApiError> {
+    let c = require_member(&st, &headers)?;
+    let decoded = validate_bundle_ops(&body.ops)?;
+    let ops = as_store_bundle_ops(&decoded);
+    let has_delete = ops.iter().any(|o| matches!(o, BundleOp::Delete { .. }));
+    let applied = st.store.apply_bundle(
+        &c.mine(),
+        &ops,
+        c.writer(),
+        |s, _, _, _, _, _| still_active(s),
+        |s, _, _, _, _, _| still_active(s),
+    )??;
+    if has_delete {
+        spawn_gc(&st.store);
+    }
+    if let Some(last) = applied.last() {
+        let (seq, ns, col, id) = match last {
+            BundleAppliedItem::Put { meta, .. } => {
+                (meta.seq, &meta.namespace, &meta.collection, &meta.id)
+            }
+            BundleAppliedItem::Delete {
+                seq,
+                namespace,
+                collection,
+                id,
+                ..
+            } => (*seq, namespace, collection, id),
+        };
+        notify_personal(&st, &c.member.id, seq, ns, col, id, "bundle").await;
+    }
+    audit_bundle(&c, &c.mine(), &applied);
+    Ok(Json(BundleApplyRes { applied }))
+}
+
+async fn my_bundle_to_team(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<TransferBundleReq>,
+) -> Result<Json<TransferBundleRes>, ApiError> {
+    let c = require_member(&st, &headers)?;
+    let specs = validate_transfer_specs(&body.items)?;
+    let mode: TransferMode = body.mode.into();
+    let r = st.store.transfer_bundle(
+        &specs,
+        &c.mine(),
+        TEAM_SPACE,
+        mode,
+        c.writer(),
+        |s, spec, _, dest_sum| {
+            let g = live_grants(s)?;
+            if allows(
+                g,
+                Action::Create,
+                &container_for(spec.namespace, spec.collection, dest_sum),
+            ) {
+                Ok(())
+            } else {
+                Err(Refusal::Forbidden)
+            }
+        },
+    )?;
+    let transferred = match r {
+        Ok(rows) => rows,
+        Err(Refusal::BundleItemFailed {
+            index,
+            namespace,
+            collection,
+            id,
+            refusal,
+        }) => {
+            let may_create = c.may(Action::Create, &Target::collection(&namespace, &collection));
+            let inner = map_team_refusal(&c, *refusal, may_create);
+            return Err(ApiError {
+                status: inner.status,
+                message: "atomic bundle aborted and rolled back due to item failure",
+                code: code::BUNDLE_FAILED,
+                conflict: Some(Box::new(ConflictDetail::BundleFailure {
+                    index,
+                    namespace,
+                    collection,
+                    id,
+                    item_code: inner.code,
+                    item_message: inner.message,
+                })),
+            });
+        }
+        Err(other) => return Err(other.into()),
+    };
+
+    if mode == TransferMode::Move
+        && let Some(last) = transferred.last()
+        && let Some(from_seq) = last.from_seq
+    {
+        notify_personal(
+            &st,
+            &c.member.id,
+            from_seq,
+            &last.meta.namespace,
+            &last.meta.collection,
+            &last.source_id,
+            "bundle-delete",
+        )
+        .await;
+    }
+    for item in &transferred {
+        notify_team(
+            &st,
+            item.meta.seq,
+            &item.meta.namespace,
+            &item.meta.collection,
+            &item.meta.id,
+            "upsert",
+            |g| {
+                allows(
+                    g,
+                    Action::See,
+                    &target_for(
+                        &item.meta.namespace,
+                        &item.meta.collection,
+                        &item.meta.id,
+                        &item.dest_summary,
+                    ),
+                )
+            },
+        )
+        .await;
+    }
+    let items = transferred
+        .into_iter()
+        .map(|t| TransferredItemRes {
+            source_id: t.source_id,
+            meta: t.meta,
+        })
+        .collect();
+    Ok(Json(TransferBundleRes { items }))
 }
 
 async fn my_changes(
@@ -1635,6 +2232,210 @@ async fn team_namespaces(
     Ok(Json(stats))
 }
 
+async fn team_plugins_list(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<PluginRequirement>>, ApiError> {
+    let c = require_member(&st, &headers)?;
+    let reqs = st
+        .store
+        .list_plugin_requirements(TEAM_SPACE)?
+        .into_iter()
+        .filter(|req| {
+            if c.admin {
+                return true;
+            }
+            let Some(ns) = plugin_namespace(&req.plugin_id) else {
+                return false;
+            };
+            c.may(Action::See, &Target::namespace(&ns))
+                || c.grants.iter().any(|g| {
+                    g.allow
+                        && g.action == Action::See
+                        && match &g.scope {
+                            crate::model::Scope::Collection { namespace, .. }
+                            | crate::model::Scope::Record { namespace, .. } => namespace == &ns,
+                            _ => false,
+                        }
+                })
+        })
+        .collect();
+    Ok(Json(reqs))
+}
+
+async fn team_bundle_apply(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BundleApplyReq>,
+) -> Result<Json<BundleApplyRes>, ApiError> {
+    let c = require_member(&st, &headers)?;
+    let decoded = validate_bundle_ops(&body.ops)?;
+    let ops = as_store_bundle_ops(&decoded);
+    let r = st.store.apply_bundle(
+        TEAM_SPACE,
+        &ops,
+        c.writer(),
+        authorize_team_put,
+        |s, ns, col, id, _, sum| {
+            see_then(
+                live_grants(s)?,
+                Action::Delete,
+                &target_for(ns, col, id, sum),
+            )
+        },
+    )?;
+
+    let applied = match r {
+        Ok(rows) => rows,
+        Err(Refusal::BundleItemFailed {
+            index,
+            namespace,
+            collection,
+            id,
+            refusal,
+        }) => {
+            let inner = match ops.get(index) {
+                Some(BundleOp::Put { fields, .. }) => {
+                    let cand = fields.summary.cloned().unwrap_or_default();
+                    let may_create = c.may(
+                        Action::Create,
+                        &container_for(&namespace, &collection, &cand),
+                    );
+                    map_team_refusal(&c, *refusal, may_create)
+                }
+                _ => (*refusal).into(),
+            };
+            return Err(ApiError {
+                status: inner.status,
+                message: "atomic bundle aborted and rolled back due to item failure",
+                code: code::BUNDLE_FAILED,
+                conflict: Some(Box::new(ConflictDetail::BundleFailure {
+                    index,
+                    namespace,
+                    collection,
+                    id,
+                    item_code: inner.code,
+                    item_message: inner.message,
+                })),
+            });
+        }
+        Err(other) => return Err(other.into()),
+    };
+
+    for item in &applied {
+        match item {
+            BundleAppliedItem::Put { meta, summary } => {
+                notify_team(
+                    &st,
+                    meta.seq,
+                    &meta.namespace,
+                    &meta.collection,
+                    &meta.id,
+                    "upsert",
+                    |g| {
+                        allows(
+                            g,
+                            Action::See,
+                            &target_for(&meta.namespace, &meta.collection, &meta.id, summary),
+                        )
+                    },
+                )
+                .await;
+            }
+            BundleAppliedItem::Delete {
+                namespace,
+                collection,
+                id,
+                seq,
+                summary,
+            } => {
+                notify_team(&st, *seq, namespace, collection, id, "delete", |g| {
+                    allows(
+                        g,
+                        Action::See,
+                        &target_for(namespace, collection, id, summary),
+                    )
+                })
+                .await;
+            }
+        }
+    }
+    audit_bundle(&c, TEAM_SPACE, &applied);
+    Ok(Json(BundleApplyRes { applied }))
+}
+
+async fn team_bundle_to_me(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<TransferBundleReq>,
+) -> Result<Json<TransferBundleRes>, ApiError> {
+    let c = require_member(&st, &headers)?;
+    let specs = validate_transfer_specs(&body.items)?;
+    let mode: TransferMode = body.mode.into();
+    let transferred = st.store.transfer_bundle(
+        &specs,
+        TEAM_SPACE,
+        &c.mine(),
+        mode,
+        c.writer(),
+        |s, spec, _, sum| {
+            see_then(
+                live_grants(s)?,
+                Action::TakeOut,
+                &target_for(spec.namespace, spec.collection, spec.id, sum),
+            )
+        },
+    )??;
+
+    if mode == TransferMode::Move {
+        for item in &transferred {
+            if let Some(team_seq) = item.from_seq {
+                notify_team(
+                    &st,
+                    team_seq,
+                    &item.meta.namespace,
+                    &item.meta.collection,
+                    &item.source_id,
+                    "delete",
+                    |g| {
+                        allows(
+                            g,
+                            Action::See,
+                            &target_for(
+                                &item.meta.namespace,
+                                &item.meta.collection,
+                                &item.source_id,
+                                &item.prev_summary,
+                            ),
+                        )
+                    },
+                )
+                .await;
+            }
+        }
+    }
+    if let Some(last) = transferred.last() {
+        notify_personal(
+            &st,
+            &c.member.id,
+            last.meta.seq,
+            &last.meta.namespace,
+            &last.meta.collection,
+            &last.meta.id,
+            "bundle-upsert",
+        )
+        .await;
+    }
+    let items = transferred
+        .into_iter()
+        .map(|t| TransferredItemRes {
+            source_id: t.source_id,
+            meta: t.meta,
+        })
+        .collect();
+    Ok(Json(TransferBundleRes { items }))
+}
+
 async fn team_changes(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -1725,6 +2526,110 @@ async fn team_records_batch_get(
         })
         .collect();
     Ok(Json(rows))
+}
+
+async fn team_records_batch_put(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((namespace, collection)): Path<(String, String)>,
+    Json(body): Json<BatchPutReq>,
+) -> Result<Json<Vec<BatchPutItemOutcome>>, ApiError> {
+    let c = require_member(&st, &headers)?;
+    ns_arg(&namespace)?;
+    col_arg(&collection)?;
+    if body.items.len() > MAX_BATCH_PUT {
+        return Err(ApiError::bad("batch-put accepts at most 200 items"));
+    }
+    let ns_ref = namespace.as_str();
+    let col_ref = collection.as_str();
+    let mut outcomes = Vec::with_capacity(body.items.len());
+
+    for item in &body.items {
+        id_arg(&item.id)?;
+        let name = label_arg(item.name.trim())?;
+        if let Some(sum) = &item.summary
+            && let Some(problem) = sum.problem()
+        {
+            return Err(ApiError::bad(problem));
+        }
+        let data = decode_b64(&item.data)?;
+        let fields = RecordWriteFields {
+            name,
+            data: &data,
+            summary: item.summary.as_ref(),
+            created_at: item.created_at,
+        };
+        let cand_sum = item.summary.clone().unwrap_or_default();
+        let may_create = c.may(Action::Create, &container_for(ns_ref, col_ref, &cand_sum));
+        let id_ref = item.id.as_str();
+        match st.store.put_record(
+            TEAM_SPACE,
+            ns_ref,
+            col_ref,
+            id_ref,
+            &fields,
+            c.writer(),
+            item.base_revision,
+            |s, existing, next_sum| {
+                authorize_team_put(s, ns_ref, col_ref, id_ref, existing, next_sum)
+            },
+        )? {
+            Ok((meta, summary)) => {
+                notify_team(
+                    &st,
+                    meta.seq,
+                    &namespace,
+                    &collection,
+                    &item.id,
+                    "upsert",
+                    |g| {
+                        allows(
+                            g,
+                            Action::See,
+                            &target_for(&namespace, &collection, &item.id, &summary),
+                        )
+                    },
+                )
+                .await;
+                outcomes.push(BatchPutItemOutcome {
+                    id: item.id.clone(),
+                    ok: true,
+                    meta: Some(meta),
+                    code: None,
+                    current_revision: None,
+                });
+            }
+            Err(Refusal::Stale { current }) => {
+                outcomes.push(BatchPutItemOutcome {
+                    id: item.id.clone(),
+                    ok: false,
+                    meta: None,
+                    code: Some(code::STALE),
+                    current_revision: Some(current),
+                });
+            }
+            Err(Refusal::Leased(_)) => {
+                outcomes.push(BatchPutItemOutcome {
+                    id: item.id.clone(),
+                    ok: false,
+                    meta: None,
+                    code: Some(code::LEASED),
+                    current_revision: None,
+                });
+            }
+            Err(other) => {
+                let err = map_team_refusal(&c, other, may_create);
+                outcomes.push(BatchPutItemOutcome {
+                    id: item.id.clone(),
+                    ok: false,
+                    meta: None,
+                    code: Some(err.code),
+                    current_revision: None,
+                });
+            }
+        }
+    }
+    Ok(Json(outcomes))
 }
 
 async fn team_record_get(
@@ -2157,17 +3062,11 @@ impl HttpBody for Streamed {
     }
 
     fn is_end_stream(&self) -> bool {
-        this.is_done(self.left)
+        self.left == 0
     }
 
     fn size_hint(&self) -> SizeHint {
         SizeHint::with_exact(self.left)
-    }
-}
-
-mod this {
-    pub fn is_done(left: u64) -> bool {
-        left == 0
     }
 }
 

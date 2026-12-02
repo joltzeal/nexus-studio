@@ -22,7 +22,8 @@ use sha2::{Digest, Sha256};
 
 use crate::model::{
     ADMIN_ID, BlobMeta, ChangeEntry, ChangeOp, Grant, Lease, ListedRecord, Member, NamespaceStat,
-    RecordMeta, RecordSummary, Scope, TrashEntry, admin_grants, core_collections, sort_grants,
+    PluginRequirement, RecordMeta, RecordSummary, Scope, TrashEntry, admin_grants,
+    compare_plugin_versions, core_collections, plugin_id_from_namespace, sort_grants,
 };
 use crate::vault::Vault;
 
@@ -137,11 +138,75 @@ pub struct ReapedLease {
     pub folder_id: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub enum BundleOp<'a> {
+    Put {
+        namespace: &'a str,
+        collection: &'a str,
+        id: &'a str,
+        fields: RecordWriteFields<'a>,
+        base_revision: Option<u64>,
+    },
+    Delete {
+        namespace: &'a str,
+        collection: &'a str,
+        id: &'a str,
+        base_revision: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum BundleAppliedItem {
+    Put {
+        meta: RecordMeta,
+        #[serde(skip)]
+        summary: RecordSummary,
+    },
+    Delete {
+        namespace: String,
+        collection: String,
+        id: String,
+        seq: u64,
+        #[serde(skip)]
+        summary: RecordSummary,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferMode {
+    Move,
+    Copy,
+}
+
+#[derive(Debug, Clone)]
+pub struct TransferSpec<'a> {
+    pub namespace: &'a str,
+    pub collection: &'a str,
+    pub id: &'a str,
+    pub target_id: Option<&'a str>,
+    pub workspace_override: Option<&'a str>,
+    pub folder_override: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferredItem {
+    pub source_id: String,
+    pub meta: RecordMeta,
+    pub prev_summary: RecordSummary,
+    pub dest_summary: RecordSummary,
+    pub from_seq: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     Leased(Lease),
-    Stale { current: u64 },
-    BlobStale { current: u64 },
+    Stale {
+        current: u64,
+    },
+    BlobStale {
+        current: u64,
+    },
     NoLease,
     HashMismatch,
     Forbidden,
@@ -150,6 +215,19 @@ pub enum Refusal {
     Missing,
     InTrash(Box<TrashEntry>),
     AlreadyExists,
+    PersonalOnlyEncryption,
+    PluginOutdated(PluginRequirement),
+    PluginSchemaLocked {
+        plugin_id: String,
+        current_schema_version: u32,
+    },
+    BundleItemFailed {
+        index: usize,
+        namespace: String,
+        collection: String,
+        id: String,
+        refusal: Box<Refusal>,
+    },
 }
 
 /// Active streaming upload state writing 512 KiB sealed chunks into `chunks`.
@@ -276,6 +354,140 @@ fn primary_blob_kind(namespace: &str, collection: &str) -> Option<&'static str> 
         ("core", core_collections::EXTENSIONS) => Some("package"),
         _ => None,
     }
+}
+
+fn load_plugin_requirement_in(
+    db: &Connection,
+    space: &str,
+    plugin_id: &str,
+) -> Result<Option<PluginRequirement>> {
+    Ok(db
+        .query_row(
+            "SELECT plugin_id, min_plugin_version, min_schema_version, updated_at, updated_by
+             FROM plugin_requirements
+             WHERE space = ?1 AND plugin_id = ?2",
+            params![space, plugin_id],
+            |r| {
+                Ok(PluginRequirement {
+                    plugin_id: r.get(0)?,
+                    min_plugin_version: r.get(1)?,
+                    min_schema_version: r.get::<_, i64>(2)? as u32,
+                    updated_at: r.get::<_, i64>(3)? as u64,
+                    updated_by: r.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn upsert_plugin_requirement_in(
+    db: &Connection,
+    space: &str,
+    req: &PluginRequirement,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO plugin_requirements(
+            space, plugin_id, min_plugin_version, min_schema_version, updated_at, updated_by
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(space, plugin_id) DO UPDATE SET
+            min_plugin_version = excluded.min_plugin_version,
+            min_schema_version = excluded.min_schema_version,
+            updated_at = excluded.updated_at,
+            updated_by = excluded.updated_by",
+        params![
+            space,
+            &req.plugin_id,
+            &req.min_plugin_version,
+            req.min_schema_version as i64,
+            req.updated_at as i64,
+            &req.updated_by
+        ],
+    )?;
+    Ok(())
+}
+
+/// Enforce team personal-vault bans and `plugin:<id>` minimum version/schema invariants.
+///
+/// - Rejects `EncryptionMode::is_personal_only()` records in `TEAM_SPACE`.
+/// - Rejects writes below a locked `PluginRequirement` (`Refusal::PluginOutdated`).
+/// - In `TEAM_SPACE`, prevents non-admin members from escalating `schema_version` above the
+///   team's current floor (`Refusal::PluginSchemaLocked`), protecting multi-team environments.
+/// - Automatically ratchets `min_schema_version` when the team admin (or `/me` owner) writes a
+///   newer `schema_version`.
+fn enforce_space_write_rules_in(
+    db: &Connection,
+    space: &str,
+    namespace: &str,
+    summary: &RecordSummary,
+    writer: Writer<'_>,
+    ts: u64,
+) -> Result<std::result::Result<(), Refusal>> {
+    if space == TEAM_SPACE && summary.encryption.is_personal_only() {
+        return Ok(Err(Refusal::PersonalOnlyEncryption));
+    }
+    let Some(plugin_id) = plugin_id_from_namespace(namespace) else {
+        return Ok(Ok(()));
+    };
+
+    let existing = load_plugin_requirement_in(db, space, plugin_id)?;
+    if let Some(req) = &existing {
+        if summary.schema_version < req.min_schema_version {
+            return Ok(Err(Refusal::PluginOutdated(req.clone())));
+        }
+        if !summary.plugin_version.is_empty()
+            && req.min_plugin_version != "0.0.0"
+            && compare_plugin_versions(&summary.plugin_version, &req.min_plugin_version)
+                == Some(std::cmp::Ordering::Less)
+        {
+            return Ok(Err(Refusal::PluginOutdated(req.clone())));
+        }
+    }
+
+    let current_schema = existing.as_ref().map_or(1, |r| r.min_schema_version);
+    if space == TEAM_SPACE
+        && summary.schema_version > current_schema
+        && writer.member_id != ADMIN_ID
+    {
+        return Ok(Err(Refusal::PluginSchemaLocked {
+            plugin_id: plugin_id.to_owned(),
+            current_schema_version: current_schema,
+        }));
+    }
+
+    let is_owner = space != TEAM_SPACE || writer.member_id == ADMIN_ID;
+    if is_owner {
+        let prev_ver = existing
+            .as_ref()
+            .map(|r| r.min_plugin_version.as_str())
+            .unwrap_or("0.0.0");
+        let ver_bumped = !summary.plugin_version.is_empty()
+            && (prev_ver == "0.0.0"
+                || compare_plugin_versions(&summary.plugin_version, prev_ver)
+                    == Some(std::cmp::Ordering::Greater));
+        let schema_bumped = summary.schema_version > current_schema;
+
+        if ver_bumped || schema_bumped {
+            let next_ver = if ver_bumped {
+                summary.plugin_version.clone()
+            } else {
+                prev_ver.to_owned()
+            };
+            let next_schema = summary.schema_version.max(current_schema).max(1);
+            upsert_plugin_requirement_in(
+                db,
+                space,
+                &PluginRequirement {
+                    plugin_id: plugin_id.to_owned(),
+                    min_plugin_version: next_ver,
+                    min_schema_version: next_schema,
+                    updated_at: ts,
+                    updated_by: writer.member_id.to_owned(),
+                },
+            )?;
+        }
+    }
+    Ok(Ok(()))
 }
 
 #[cfg(unix)]
@@ -761,6 +973,16 @@ impl Store {
                 sealed BLOB NOT NULL,
                 PRIMARY KEY (body, seq)
             );
+
+            CREATE TABLE IF NOT EXISTS plugin_requirements (
+                space               TEXT NOT NULL,
+                plugin_id           TEXT NOT NULL,
+                min_plugin_version  TEXT NOT NULL,
+                min_schema_version  INTEGER NOT NULL,
+                updated_at          INTEGER NOT NULL,
+                updated_by          TEXT NOT NULL,
+                PRIMARY KEY (space, plugin_id)
+            );
             "#,
         )?;
         tx.commit()?;
@@ -813,6 +1035,64 @@ impl Store {
 
     pub fn space_seq(&self, space: &str) -> Result<u64> {
         space_seq_in(&self.lock(), space)
+    }
+
+    // ---- Space Plugin Version & Schema Locks ----
+
+    pub fn list_plugin_requirements(&self, space: &str) -> Result<Vec<PluginRequirement>> {
+        let db = self.lock();
+        let mut q = db.prepare(
+            "SELECT plugin_id, min_plugin_version, min_schema_version, updated_at, updated_by
+             FROM plugin_requirements
+             WHERE space = ?1
+             ORDER BY plugin_id ASC",
+        )?;
+        let rows = q
+            .query_map(params![space], |r| {
+                Ok(PluginRequirement {
+                    plugin_id: r.get(0)?,
+                    min_plugin_version: r.get(1)?,
+                    min_schema_version: r.get::<_, i64>(2)? as u32,
+                    updated_at: r.get::<_, i64>(3)? as u64,
+                    updated_by: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Monotonically set or raise the minimum plugin version and schema version for `(space, plugin_id)`.
+    /// Rejects downgrades with [`Refusal::PluginOutdated`].
+    pub fn set_plugin_requirement(
+        &self,
+        space: &str,
+        plugin_id: &str,
+        min_plugin_version: &str,
+        min_schema_version: u32,
+        updated_by: &str,
+    ) -> Result<std::result::Result<PluginRequirement, Refusal>> {
+        let mut db = self.lock();
+        let tx = db.transaction()?;
+        if let Some(existing) = load_plugin_requirement_in(&tx, space, plugin_id)? {
+            let schema_regressed = min_schema_version < existing.min_schema_version;
+            let version_regressed = existing.min_plugin_version != "0.0.0"
+                && compare_plugin_versions(min_plugin_version, &existing.min_plugin_version)
+                    == Some(std::cmp::Ordering::Less);
+            if schema_regressed || version_regressed {
+                return Ok(Err(Refusal::PluginOutdated(existing)));
+            }
+        }
+        let ts = now();
+        let req = PluginRequirement {
+            plugin_id: plugin_id.to_owned(),
+            min_plugin_version: min_plugin_version.to_owned(),
+            min_schema_version,
+            updated_at: ts,
+            updated_by: updated_by.to_owned(),
+        };
+        upsert_plugin_requirement_in(&tx, space, &req)?;
+        tx.commit()?;
+        Ok(Ok(req))
     }
 
     // ---- Members & Grants ----
@@ -1288,13 +1568,52 @@ impl Store {
             &RecordSummary,
         ) -> std::result::Result<(), Refusal>,
     {
-        let data_sealed = self
-            .vault
-            .seal(&record_aad(space, namespace, collection, id), fields.data)?;
-
         let mut db = self.lock();
         let tx = db.transaction()?;
-        let existing_raw = load_raw_record(&tx, space, namespace, collection, id)?;
+        let standing = standing_in(&tx, writer.member_id)?;
+        let out = self.put_record_in(
+            &tx,
+            space,
+            namespace,
+            collection,
+            id,
+            fields,
+            writer,
+            base_revision,
+            &standing,
+            authorize,
+        )?;
+        match out {
+            Ok(done) => {
+                tx.commit()?;
+                Ok(Ok(done))
+            }
+            Err(r) => Ok(Err(r)),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put_record_in<F>(
+        &self,
+        tx: &Connection,
+        space: &str,
+        namespace: &str,
+        collection: &str,
+        id: &str,
+        fields: &RecordWriteFields<'_>,
+        writer: Writer<'_>,
+        base_revision: Option<u64>,
+        standing: &Standing,
+        authorize: F,
+    ) -> Result<std::result::Result<(RecordMeta, RecordSummary), Refusal>>
+    where
+        F: FnOnce(
+            &Standing,
+            Option<(&RecordMeta, &RecordSummary)>,
+            &RecordSummary,
+        ) -> std::result::Result<(), Refusal>,
+    {
+        let existing_raw = load_raw_record(tx, space, namespace, collection, id)?;
 
         let existing_live = match existing_raw {
             Some((meta, sum_bytes, Some(del_at), del_by, _, _)) => {
@@ -1331,14 +1650,9 @@ impl Store {
             (None, Some((_, old_sum))) => old_sum.clone(),
             (None, None) => RecordSummary::default(),
         };
-        let summary_sealed = self.vault.seal(
-            &summary_aad(space, namespace, collection, id),
-            &serde_json::to_vec(&effective_summary)?,
-        )?;
 
-        let standing = standing_in(&tx, writer.member_id)?;
         let existing_ref = existing_live.as_ref().map(|(m, s)| (m, s));
-        if let Err(r) = authorize(&standing, existing_ref, &effective_summary) {
+        if let Err(r) = authorize(standing, existing_ref, &effective_summary) {
             return Ok(Err(r));
         }
 
@@ -1347,20 +1661,34 @@ impl Store {
             return Ok(Err(r));
         }
 
-        if let Some(held) = live_lease_in(&tx, space, namespace, collection, id)?
+        if let Some(held) = live_lease_in(tx, space, namespace, collection, id)?
             && !writer.holds(&held)
         {
             return Ok(Err(Refusal::Leased(held)));
         }
 
         let ts = now();
+        if let Err(r) =
+            enforce_space_write_rules_in(tx, space, namespace, &effective_summary, writer, ts)?
+        {
+            return Ok(Err(r));
+        }
+
+        let data_sealed = self
+            .vault
+            .seal(&record_aad(space, namespace, collection, id), fields.data)?;
+        let summary_sealed = self.vault.seal(
+            &summary_aad(space, namespace, collection, id),
+            &serde_json::to_vec(&effective_summary)?,
+        )?;
+
         let created = existing_live
             .as_ref()
             .map(|(m, _)| m.created_at)
             .or_else(|| made_at(fields.created_at, ts))
             .unwrap_or(ts);
         let new_rev = current_rev + 1;
-        let seq = next_seq(&tx, space)?;
+        let seq = next_seq(tx, space)?;
         let ws_col = effective_summary.normalized_workspace().unwrap_or("");
         let folder_col = effective_summary.normalized_folder().unwrap_or("");
 
@@ -1407,8 +1735,7 @@ impl Store {
                 &data_sealed
             ],
         )?;
-        replace_blob_refs_in(&tx, space, namespace, collection, id, &effective_summary)?;
-        tx.commit()?;
+        replace_blob_refs_in(tx, space, namespace, collection, id, &effective_summary)?;
 
         let meta = RecordMeta {
             namespace: namespace.into(),
@@ -1440,8 +1767,45 @@ impl Store {
     {
         let mut db = self.lock();
         let tx = db.transaction()?;
+        let standing = standing_in(&tx, writer.member_id)?;
+        let out = self.delete_record_in(
+            &tx,
+            space,
+            namespace,
+            collection,
+            id,
+            writer,
+            base_revision,
+            &standing,
+            authorize,
+        )?;
+        match out {
+            Ok(done) => {
+                tx.commit()?;
+                Ok(Ok(done))
+            }
+            Err(r) => Ok(Err(r)),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn delete_record_in<F>(
+        &self,
+        tx: &Connection,
+        space: &str,
+        namespace: &str,
+        collection: &str,
+        id: &str,
+        writer: Writer<'_>,
+        base_revision: Option<u64>,
+        standing: &Standing,
+        authorize: F,
+    ) -> Result<std::result::Result<(u64, RecordSummary), Refusal>>
+    where
+        F: FnOnce(&Standing, &RecordMeta, &RecordSummary) -> std::result::Result<(), Refusal>,
+    {
         let Some((meta, sum_bytes, deleted_at, _, _, _)) =
-            load_raw_record(&tx, space, namespace, collection, id)?
+            load_raw_record(tx, space, namespace, collection, id)?
         else {
             return Ok(Err(Refusal::Missing));
         };
@@ -1449,14 +1813,13 @@ impl Store {
             return Ok(Err(Refusal::Missing));
         }
         let summary = self.open_summary(space, namespace, collection, id, sum_bytes.as_deref())?;
-        let standing = standing_in(&tx, writer.member_id)?;
-        if let Err(r) = authorize(&standing, &meta, &summary) {
+        if let Err(r) = authorize(standing, &meta, &summary) {
             return Ok(Err(r));
         }
         if let Err(r) = check_base(base_revision, meta.revision) {
             return Ok(Err(r));
         }
-        if let Some(held) = live_lease_in(&tx, space, namespace, collection, id)?
+        if let Some(held) = live_lease_in(tx, space, namespace, collection, id)?
             && !writer.holds(&held)
         {
             return Ok(Err(Refusal::Leased(held)));
@@ -1467,7 +1830,7 @@ impl Store {
             params![space, namespace, collection, id],
         )?;
         let ts = now();
-        let seq = next_seq(&tx, space)?;
+        let seq = next_seq(tx, space)?;
         if space == TEAM_SPACE {
             // Team delete moves the record into Team Trash, keeping sealed payload + blob refs intact.
             tx.execute(
@@ -1501,7 +1864,7 @@ impl Store {
                     seq as i64
                 ],
             )?;
-            clear_blob_refs_in(&tx, space, namespace, collection, id)?;
+            clear_blob_refs_in(tx, space, namespace, collection, id)?;
             if let Some(kind) = primary_blob_kind(namespace, collection) {
                 tx.execute(
                     "DELETE FROM blobs WHERE space = ?1 AND namespace = ?2 AND kind = ?3 AND id = ?4",
@@ -1509,8 +1872,116 @@ impl Store {
                 )?;
             }
         }
-        tx.commit()?;
         Ok(Ok((seq, summary)))
+    }
+
+    /// Execute a cross-namespace / cross-collection bundle of `put` and `delete` operations
+    /// atomically inside a single SQLite transaction. Any single refusal rolls back all items.
+    pub fn apply_bundle<FPut, FDel>(
+        &self,
+        space: &str,
+        ops: &[BundleOp<'_>],
+        writer: Writer<'_>,
+        mut authorize_put: FPut,
+        mut authorize_delete: FDel,
+    ) -> Result<std::result::Result<Vec<BundleAppliedItem>, Refusal>>
+    where
+        FPut: FnMut(
+            &Standing,
+            &str,
+            &str,
+            &str,
+            Option<(&RecordMeta, &RecordSummary)>,
+            &RecordSummary,
+        ) -> std::result::Result<(), Refusal>,
+        FDel: FnMut(
+            &Standing,
+            &str,
+            &str,
+            &str,
+            &RecordMeta,
+            &RecordSummary,
+        ) -> std::result::Result<(), Refusal>,
+    {
+        if ops.is_empty() {
+            return Ok(Ok(Vec::new()));
+        }
+        let mut db = self.lock();
+        let tx = db.transaction()?;
+        let standing = standing_in(&tx, writer.member_id)?;
+        let mut applied = Vec::with_capacity(ops.len());
+
+        for (index, op) in ops.iter().enumerate() {
+            match op {
+                BundleOp::Put {
+                    namespace,
+                    collection,
+                    id,
+                    fields,
+                    base_revision,
+                } => match self.put_record_in(
+                    &tx,
+                    space,
+                    namespace,
+                    collection,
+                    id,
+                    fields,
+                    writer,
+                    *base_revision,
+                    &standing,
+                    |s, existing, next_sum| {
+                        authorize_put(s, namespace, collection, id, existing, next_sum)
+                    },
+                )? {
+                    Ok((meta, summary)) => applied.push(BundleAppliedItem::Put { meta, summary }),
+                    Err(refusal) => {
+                        return Ok(Err(Refusal::BundleItemFailed {
+                            index,
+                            namespace: (*namespace).to_owned(),
+                            collection: (*collection).to_owned(),
+                            id: (*id).to_owned(),
+                            refusal: Box::new(refusal),
+                        }));
+                    }
+                },
+                BundleOp::Delete {
+                    namespace,
+                    collection,
+                    id,
+                    base_revision,
+                } => match self.delete_record_in(
+                    &tx,
+                    space,
+                    namespace,
+                    collection,
+                    id,
+                    writer,
+                    *base_revision,
+                    &standing,
+                    |s, meta, sum| authorize_delete(s, namespace, collection, id, meta, sum),
+                )? {
+                    Ok((seq, summary)) => applied.push(BundleAppliedItem::Delete {
+                        namespace: (*namespace).to_owned(),
+                        collection: (*collection).to_owned(),
+                        id: (*id).to_owned(),
+                        seq,
+                        summary,
+                    }),
+                    Err(refusal) => {
+                        return Ok(Err(Refusal::BundleItemFailed {
+                            index,
+                            namespace: (*namespace).to_owned(),
+                            collection: (*collection).to_owned(),
+                            id: (*id).to_owned(),
+                            refusal: Box::new(refusal),
+                        }));
+                    }
+                },
+            }
+        }
+
+        tx.commit()?;
+        Ok(Ok(applied))
     }
 
     /// Atomically move a record (and its primary stream + referenced CAS blobs) between spaces
@@ -1533,8 +2004,115 @@ impl Store {
     {
         let mut db = self.lock();
         let tx = db.transaction()?;
+        let standing = standing_in(&tx, writer.member_id)?;
+        let spec = TransferSpec {
+            namespace,
+            collection,
+            id,
+            target_id: None,
+            workspace_override,
+            folder_override,
+        };
+        match self.transfer_record_in(
+            &tx,
+            &spec,
+            from_space,
+            to_space,
+            TransferMode::Move,
+            writer,
+            &standing,
+            authorize,
+        )? {
+            Ok(item) => {
+                tx.commit()?;
+                let summary_out = if from_space == TEAM_SPACE {
+                    item.prev_summary
+                } else {
+                    item.dest_summary
+                };
+                Ok(Ok((item.meta, summary_out, item.from_seq.unwrap_or(0))))
+            }
+            Err(r) => Ok(Err(r)),
+        }
+    }
+
+    /// Atomically move or copy a dependency-closure bundle of records (plus their referenced
+    /// CAS attachments and primary streams) between `from_space` and `to_space`.
+    pub fn transfer_bundle<F>(
+        &self,
+        items: &[TransferSpec<'_>],
+        from_space: &str,
+        to_space: &str,
+        mode: TransferMode,
+        writer: Writer<'_>,
+        mut authorize: F,
+    ) -> Result<std::result::Result<Vec<TransferredItem>, Refusal>>
+    where
+        F: FnMut(
+            &Standing,
+            &TransferSpec<'_>,
+            &RecordMeta,
+            &RecordSummary,
+        ) -> std::result::Result<(), Refusal>,
+    {
+        if items.is_empty() {
+            return Ok(Ok(Vec::new()));
+        }
+        let mut db = self.lock();
+        let tx = db.transaction()?;
+        let standing = standing_in(&tx, writer.member_id)?;
+        let mut out = Vec::with_capacity(items.len());
+
+        for (index, spec) in items.iter().enumerate() {
+            match self.transfer_record_in(
+                &tx,
+                spec,
+                from_space,
+                to_space,
+                mode,
+                writer,
+                &standing,
+                |s, meta, sum| authorize(s, spec, meta, sum),
+            )? {
+                Ok(transferred) => out.push(transferred),
+                Err(refusal) => {
+                    return Ok(Err(Refusal::BundleItemFailed {
+                        index,
+                        namespace: spec.namespace.to_owned(),
+                        collection: spec.collection.to_owned(),
+                        id: spec.id.to_owned(),
+                        refusal: Box::new(refusal),
+                    }));
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok(Ok(out))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transfer_record_in<F>(
+        &self,
+        tx: &Connection,
+        spec: &TransferSpec<'_>,
+        from_space: &str,
+        to_space: &str,
+        mode: TransferMode,
+        writer: Writer<'_>,
+        standing: &Standing,
+        authorize: F,
+    ) -> Result<std::result::Result<TransferredItem, Refusal>>
+    where
+        F: FnOnce(&Standing, &RecordMeta, &RecordSummary) -> std::result::Result<(), Refusal>,
+    {
+        let namespace = spec.namespace;
+        let collection = spec.collection;
+        let src_id = spec.id;
+        let dst_id = spec.target_id.filter(|s| !s.is_empty()).unwrap_or(src_id);
+
         let Some((meta, sum_bytes, deleted_at, _, _, _)) =
-            load_raw_record(&tx, from_space, namespace, collection, id)?
+            load_raw_record(tx, from_space, namespace, collection, src_id)?
         else {
             return Ok(Err(Refusal::Missing));
         };
@@ -1542,18 +2120,23 @@ impl Store {
             return Ok(Err(Refusal::Missing));
         }
 
-        // Refuse if destination already holds a live or team-trashed record with the same ID.
+        // Refuse if destination already holds a live or team-trashed record with `dst_id`.
         if let Some((_, dst_sum, dst_del, dst_del_by, _, _)) =
-            load_raw_record(&tx, to_space, namespace, collection, id)?
+            load_raw_record(tx, to_space, namespace, collection, dst_id)?
         {
             if let Some(del_at) = dst_del {
                 if to_space == TEAM_SPACE {
-                    let sum =
-                        self.open_summary(to_space, namespace, collection, id, dst_sum.as_deref())?;
+                    let sum = self.open_summary(
+                        to_space,
+                        namespace,
+                        collection,
+                        dst_id,
+                        dst_sum.as_deref(),
+                    )?;
                     return Ok(Err(Refusal::InTrash(Box::new(TrashEntry {
                         namespace: namespace.into(),
                         collection: collection.into(),
-                        id: id.into(),
+                        id: dst_id.into(),
                         name: meta.name,
                         revision: meta.revision,
                         updated_at: meta.updated_at,
@@ -1568,75 +2151,99 @@ impl Store {
             }
         }
 
-        let mut summary =
-            self.open_summary(from_space, namespace, collection, id, sum_bytes.as_deref())?;
-        if let Some(ws) = workspace_override {
-            summary.workspace_id = (!ws.trim().is_empty()).then(|| ws.trim().to_owned());
+        let prev_summary = self.open_summary(
+            from_space,
+            namespace,
+            collection,
+            src_id,
+            sum_bytes.as_deref(),
+        )?;
+        let mut dest_summary = prev_summary.clone();
+        if let Some(ws) = spec.workspace_override {
+            dest_summary.workspace_id = (!ws.trim().is_empty()).then(|| ws.trim().to_owned());
         }
-        if let Some(fl) = folder_override {
-            summary.folder_id = (!fl.trim().is_empty()).then(|| fl.trim().to_owned());
+        if let Some(fl) = spec.folder_override {
+            dest_summary.folder_id = (!fl.trim().is_empty()).then(|| fl.trim().to_owned());
         }
 
-        let standing = standing_in(&tx, writer.member_id)?;
-        if let Err(r) = authorize(&standing, &meta, &summary) {
+        let auth_summary = if from_space == TEAM_SPACE {
+            &prev_summary
+        } else {
+            &dest_summary
+        };
+        if let Err(r) = authorize(standing, &meta, auth_summary) {
             return Ok(Err(r));
         }
 
-        if let Some(held) = live_lease_in(&tx, from_space, namespace, collection, id)?
+        if mode == TransferMode::Move
+            && let Some(held) = live_lease_in(tx, from_space, namespace, collection, src_id)?
             && !writer.holds(&held)
         {
             return Ok(Err(Refusal::Leased(held)));
         }
 
+        let ts = now();
+        if let Err(r) =
+            enforce_space_write_rules_in(tx, to_space, namespace, &dest_summary, writer, ts)?
+        {
+            return Ok(Err(r));
+        }
+
         let data_sealed: Vec<u8> = tx.query_row(
             "SELECT data_sealed FROM records
                  WHERE space = ?1 AND namespace = ?2 AND collection = ?3 AND id = ?4",
-            params![from_space, namespace, collection, id],
+            params![from_space, namespace, collection, src_id],
             |r| r.get(0),
         )?;
         let plain_data = self.vault.open(
-            &record_aad(from_space, namespace, collection, id),
+            &record_aad(from_space, namespace, collection, src_id),
             &data_sealed,
         )?;
         let resealed_data = self.vault.seal(
-            &record_aad(to_space, namespace, collection, id),
+            &record_aad(to_space, namespace, collection, dst_id),
             &plain_data,
         )?;
         let resealed_summary = self.vault.seal(
-            &summary_aad(to_space, namespace, collection, id),
-            &serde_json::to_vec(&summary)?,
+            &summary_aad(to_space, namespace, collection, dst_id),
+            &serde_json::to_vec(&dest_summary)?,
         )?;
 
-        let ts = now();
-        let from_seq = next_seq(&tx, from_space)?;
-        let to_seq = next_seq(&tx, to_space)?;
-        let new_rev = meta.revision + 1;
+        let from_seq = if mode == TransferMode::Move {
+            let fseq = next_seq(tx, from_space)?;
+            tx.execute(
+                "DELETE FROM leases WHERE space = ?1 AND namespace = ?2 AND collection = ?3 AND id = ?4",
+                params![from_space, namespace, collection, src_id],
+            )?;
+            tx.execute(
+                "UPDATE records
+                 SET deleted_at = ?5, deleted_by = ?6, seq = ?7,
+                     summary_sealed = NULL, data_sealed = NULL, content_hash = ''
+                 WHERE space = ?1 AND namespace = ?2 AND collection = ?3 AND id = ?4",
+                params![
+                    from_space,
+                    namespace,
+                    collection,
+                    src_id,
+                    ts as i64,
+                    writer.member_id,
+                    fseq as i64
+                ],
+            )?;
+            clear_blob_refs_in(tx, from_space, namespace, collection, src_id)?;
+            Some(fseq)
+        } else {
+            None
+        };
 
-        // Tombstone in source space so other devices in `from_space` observe removal.
-        tx.execute(
-            "DELETE FROM leases WHERE space = ?1 AND namespace = ?2 AND collection = ?3 AND id = ?4",
-            params![from_space, namespace, collection, id],
-        )?;
-        tx.execute(
-            "UPDATE records
-             SET deleted_at = ?5, deleted_by = ?6, seq = ?7,
-                 summary_sealed = NULL, data_sealed = NULL, content_hash = ''
-             WHERE space = ?1 AND namespace = ?2 AND collection = ?3 AND id = ?4",
-            params![
-                from_space,
-                namespace,
-                collection,
-                id,
-                ts as i64,
-                writer.member_id,
-                from_seq as i64
-            ],
-        )?;
-        clear_blob_refs_in(&tx, from_space, namespace, collection, id)?;
+        let to_seq = next_seq(tx, to_space)?;
+        let new_rev = if mode == TransferMode::Copy {
+            1
+        } else {
+            meta.revision + 1
+        };
 
-        // Insert/replace into destination space.
-        let ws_col = summary.normalized_workspace().unwrap_or("");
-        let folder_col = summary.normalized_folder().unwrap_or("");
+        let ws_col = dest_summary.normalized_workspace().unwrap_or("");
+        let folder_col = dest_summary.normalized_folder().unwrap_or("");
         tx.execute(
             "INSERT INTO records(
                 space, namespace, collection, id, name, workspace_id, folder_id,
@@ -1664,12 +2271,12 @@ impl Store {
                 to_space,
                 namespace,
                 collection,
-                id,
+                dst_id,
                 &meta.name,
                 ws_col,
                 folder_col,
-                summary.schema_version as i64,
-                &summary.content_hash,
+                dest_summary.schema_version as i64,
+                &dest_summary.content_hash,
                 new_rev as i64,
                 to_seq as i64,
                 meta.created_at as i64,
@@ -1680,16 +2287,14 @@ impl Store {
                 &resealed_data
             ],
         )?;
-        replace_blob_refs_in(&tx, to_space, namespace, collection, id, &summary)?;
+        replace_blob_refs_in(tx, to_space, namespace, collection, dst_id, &dest_summary)?;
 
-        // Share CAS blobs referenced by summary into `to_space` without copying chunks!
-        // Because `blob_aad` for `cas` is `cas:{namespace}:{sha256}` (independent of `space`),
-        // both spaces can safely point at the same immutable `body` row!
-        for b in summary.blobs.iter().filter(|b| b.kind == "cas") {
+        // Share CAS blobs referenced by summary into `to_space` without copying chunks.
+        for b in dest_summary.blobs.iter().filter(|b| b.kind == "cas") {
             if let Some((cas_meta, body_id)) =
-                blob_meta_in(&tx, from_space, namespace, "cas", &b.id)?
+                blob_meta_in(tx, from_space, namespace, "cas", &b.id)?
             {
-                let blob_seq = next_seq(&tx, to_space)?;
+                let blob_seq = next_seq(tx, to_space)?;
                 tx.execute(
                     "INSERT OR IGNORE INTO blobs(space, namespace, kind, id, rev, size, sha256, seq, updated_at, updated_by, body)
                      VALUES (?1, ?2, 'cas', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -1709,22 +2314,24 @@ impl Store {
             }
         }
 
-        // Re-seal primary stream blob (`session` / `package`) if present, since stream AAD binds `space`.
+        // Re-seal primary stream blob (`session` / `package`) if present, since stream AAD binds `space` and `id`.
         if let Some(pkind) = primary_blob_kind(namespace, collection)
-            && let Some((bmeta, old_body)) = blob_meta_in(&tx, from_space, namespace, pkind, id)?
+            && let Some((bmeta, old_body)) = blob_meta_in(tx, from_space, namespace, pkind, src_id)?
         {
             let new_body = self.reseal_body_in(
-                &tx,
+                tx,
                 old_body,
                 bmeta.size,
-                &blob_aad(from_space, namespace, pkind, id),
-                &blob_aad(to_space, namespace, pkind, id),
+                &blob_aad(from_space, namespace, pkind, src_id),
+                &blob_aad(to_space, namespace, pkind, dst_id),
             )?;
-            let bseq = next_seq(&tx, to_space)?;
-            tx.execute(
-                "DELETE FROM blobs WHERE space = ?1 AND namespace = ?2 AND kind = ?3 AND id = ?4",
-                params![from_space, namespace, pkind, id],
-            )?;
+            let bseq = next_seq(tx, to_space)?;
+            if mode == TransferMode::Move {
+                tx.execute(
+                    "DELETE FROM blobs WHERE space = ?1 AND namespace = ?2 AND kind = ?3 AND id = ?4",
+                    params![from_space, namespace, pkind, src_id],
+                )?;
+            }
             tx.execute(
                 "INSERT INTO blobs(space, namespace, kind, id, rev, size, sha256, seq, updated_at, updated_by, body)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
@@ -1736,7 +2343,7 @@ impl Store {
                     to_space,
                     namespace,
                     pkind,
-                    id,
+                    dst_id,
                     bmeta.rev as i64,
                     bmeta.size as i64,
                     &bmeta.sha256,
@@ -1748,11 +2355,10 @@ impl Store {
             )?;
         }
 
-        tx.commit()?;
         let moved_meta = RecordMeta {
             namespace: namespace.into(),
             collection: collection.into(),
-            id: id.into(),
+            id: dst_id.into(),
             name: meta.name,
             revision: new_rev,
             seq: to_seq,
@@ -1761,7 +2367,13 @@ impl Store {
             updated_by: writer.member_id.into(),
             updated_device: writer.device_id.map(str::to_owned),
         };
-        Ok(Ok((moved_meta, summary, from_seq)))
+        Ok(Ok(TransferredItem {
+            source_id: src_id.into(),
+            meta: moved_meta,
+            prev_summary,
+            dest_summary,
+            from_seq,
+        }))
     }
 
     fn reseal_body_in(
@@ -1968,6 +2580,10 @@ impl Store {
         )?;
         tx.execute("DELETE FROM blobs WHERE space = ?1", params![&space])?;
         tx.execute("DELETE FROM records WHERE space = ?1", params![&space])?;
+        tx.execute(
+            "DELETE FROM plugin_requirements WHERE space = ?1",
+            params![&space],
+        )?;
         let seq = next_seq(&tx, &space)?;
         tx.commit()?;
         Ok(seq)
@@ -3030,6 +3646,269 @@ mod tests {
         assert!(
             store
                 .blob_meta(&sp, "plugin:studio.products", "cas", &digest)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn team_plugin_version_lock_protects_multi_team_schema_and_blocks_personal_vault() {
+        let store = Store::open_memory().unwrap();
+
+        // 1. Personal-only ProfileVault encryption must be refused in TEAM_SPACE.
+        let personal_locked = RecordSummary {
+            encryption: crate::model::EncryptionMode::ClientSealed {
+                scheme: "profile-vault-v1".into(),
+                key_hint: String::new(),
+            },
+            ..RecordSummary::default()
+        };
+        let vault_err = store
+            .put_record(
+                TEAM_SPACE,
+                "core",
+                "profiles",
+                "prof-locked",
+                &RecordWriteFields {
+                    name: "Locked",
+                    data: b"{}",
+                    summary: Some(&personal_locked),
+                    created_at: None,
+                },
+                writer(ADMIN_ID, "dev-admin"),
+                Some(0),
+                |_, _, _| Ok(()),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(vault_err, Refusal::PersonalOnlyEncryption);
+
+        // 2. Non-admin member cannot escalate team plugin schema_version from 1 -> 2 on their own.
+        let v2_sum = RecordSummary {
+            schema_version: 2,
+            plugin_version: "2.0.0".into(),
+            ..RecordSummary::default()
+        };
+        let member_escalate = store
+            .put_record(
+                TEAM_SPACE,
+                "plugin:studio.account-pool",
+                "accounts",
+                "acc-1",
+                &RecordWriteFields {
+                    name: "Member V2",
+                    data: b"{}",
+                    summary: Some(&v2_sum),
+                    created_at: None,
+                },
+                writer("member-1", "dev-m1"),
+                Some(0),
+                |_, _, _| Ok(()),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(
+            member_escalate,
+            Refusal::PluginSchemaLocked {
+                plugin_id: "studio.account-pool".into(),
+                current_schema_version: 1,
+            }
+        );
+
+        // 3. Admin writing schema_version 2 ratchets the team requirement; older v1.2.0 / schema 1 writes are blocked.
+        store
+            .put_record(
+                TEAM_SPACE,
+                "plugin:studio.account-pool",
+                "accounts",
+                "acc-1",
+                &RecordWriteFields {
+                    name: "Admin V2",
+                    data: b"{}",
+                    summary: Some(&v2_sum),
+                    created_at: None,
+                },
+                writer(ADMIN_ID, "dev-admin"),
+                Some(0),
+                |_, _, _| Ok(()),
+            )
+            .unwrap()
+            .unwrap();
+
+        let reqs = store.list_plugin_requirements(TEAM_SPACE).unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].plugin_id, "studio.account-pool");
+        assert_eq!(reqs[0].min_schema_version, 2);
+        assert_eq!(reqs[0].min_plugin_version, "2.0.0");
+
+        let outdated_sum = RecordSummary {
+            schema_version: 2,
+            plugin_version: "1.9.5".into(),
+            ..RecordSummary::default()
+        };
+        let outdated_err = store
+            .put_record(
+                TEAM_SPACE,
+                "plugin:studio.account-pool",
+                "accounts",
+                "acc-2",
+                &RecordWriteFields {
+                    name: "Old Client",
+                    data: b"{}",
+                    summary: Some(&outdated_sum),
+                    created_at: None,
+                },
+                writer("member-1", "dev-m1"),
+                Some(0),
+                |_, _, _| Ok(()),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(outdated_err, Refusal::PluginOutdated(_)));
+    }
+
+    #[test]
+    fn atomic_bundle_rolls_back_all_writes_on_any_item_failure_and_transfers_closures() {
+        let store = Store::open_memory().unwrap();
+        let sp = personal_space("m1");
+
+        // Failing item #1 must roll back item #0 completely without advancing seq.
+        let sum = RecordSummary::default();
+        let fail_ops = vec![
+            BundleOp::Put {
+                namespace: "core",
+                collection: "folders",
+                id: "folder-1",
+                fields: RecordWriteFields {
+                    name: "Shop Folder",
+                    data: b"{}",
+                    summary: Some(&sum),
+                    created_at: None,
+                },
+                base_revision: Some(0),
+            },
+            BundleOp::Put {
+                namespace: "plugin:studio.account-pool",
+                collection: "accounts",
+                id: "acc-1",
+                fields: RecordWriteFields {
+                    name: "Account #1",
+                    data: b"{}",
+                    summary: Some(&sum),
+                    created_at: None,
+                },
+                // Wrong base_revision (expects 5 on non-existent row -> Stale { current: 0 })
+                base_revision: Some(5),
+            },
+        ];
+        let err = store
+            .apply_bundle(
+                &sp,
+                &fail_ops,
+                writer("m1", "d1"),
+                |_, _, _, _, _, _| Ok(()),
+                |_, _, _, _, _, _| Ok(()),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, Refusal::BundleItemFailed { index: 1, .. }));
+        assert_eq!(store.space_seq(&sp).unwrap(), 0);
+        assert!(
+            store
+                .get_record(&sp, "core", "folders", "folder-1")
+                .unwrap()
+                .is_none()
+        );
+
+        // Valid cross-namespace bundle commits atomically, then copies closure to TEAM_SPACE.
+        let ok_ops = vec![
+            BundleOp::Put {
+                namespace: "core",
+                collection: "folders",
+                id: "folder-1",
+                fields: RecordWriteFields {
+                    name: "Shop Folder",
+                    data: b"{\"name\":\"Shop Folder\"}",
+                    summary: Some(&sum),
+                    created_at: None,
+                },
+                base_revision: Some(0),
+            },
+            BundleOp::Put {
+                namespace: "plugin:studio.account-pool",
+                collection: "accounts",
+                id: "acc-1",
+                fields: RecordWriteFields {
+                    name: "Account #1",
+                    data: b"{\"login\":\"shop1\"}",
+                    summary: Some(&sum),
+                    created_at: None,
+                },
+                base_revision: Some(0),
+            },
+        ];
+        let applied = store
+            .apply_bundle(
+                &sp,
+                &ok_ops,
+                writer(ADMIN_ID, "d1"),
+                |_, _, _, _, _, _| Ok(()),
+                |_, _, _, _, _, _| Ok(()),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied.len(), 2);
+
+        let copied = store
+            .transfer_bundle(
+                &[
+                    TransferSpec {
+                        namespace: "core",
+                        collection: "folders",
+                        id: "folder-1",
+                        target_id: Some("team-folder-1"),
+                        workspace_override: Some("ws-shard"),
+                        folder_override: None,
+                    },
+                    TransferSpec {
+                        namespace: "plugin:studio.account-pool",
+                        collection: "accounts",
+                        id: "acc-1",
+                        target_id: Some("team-acc-1"),
+                        workspace_override: None,
+                        folder_override: None,
+                    },
+                ],
+                &sp,
+                TEAM_SPACE,
+                TransferMode::Copy,
+                writer(ADMIN_ID, "d1"),
+                |_, _, _, _| Ok(()),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(copied.len(), 2);
+        // Copy preserves source records in personal space AND populates remapped IDs in TEAM_SPACE!
+        assert!(
+            store
+                .get_record(&sp, "core", "folders", "folder-1")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .get_record(TEAM_SPACE, "core", "folders", "team-folder-1")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .get_record(
+                    TEAM_SPACE,
+                    "plugin:studio.account-pool",
+                    "accounts",
+                    "team-acc-1"
+                )
                 .unwrap()
                 .is_some()
         );

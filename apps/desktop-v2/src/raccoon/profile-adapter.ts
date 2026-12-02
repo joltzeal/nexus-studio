@@ -52,6 +52,8 @@ import type { AssignPair } from '../entities/profile/lib/assignment'
 import { showCloakSessionDiagnostics } from './cloakbrowser-diagnostics'
 import { profileProxyBinding, profileProxyChoice } from './profile-proxy'
 import { askPassword } from '../shared/model/passwordAsk'
+import { decideProfileRights } from './team-sync/rbac'
+import { useRaccoonSpace } from './team-sync/store'
 
 function metaOf(profile: BrowserWindow, folders: Map<string, string>): ProfileMeta {
   const metadata = profile.settings.shardbrowser?._meta
@@ -71,6 +73,37 @@ function metaOf(profile: BrowserWindow, folders: Map<string, string>): ProfileMe
     typeof navigator.user_agent === 'string'
       ? navigator.user_agent
       : ''
+  const spaceSnap = useRaccoonSpace.getState()
+  const inTeam = spaceSnap.state?.activeSpace.kind === 'team'
+  const personalConnected =
+    !inTeam && Boolean(spaceSnap.state?.personalSync)
+  const badge = spaceSnap.badges[profile.id]
+  const syncField = personalConnected
+    ? {
+        on: badge ? badge.on : spaceSnap.state?.kinds.profiles === 'all',
+        open_on: badge?.openOn,
+        seen_at: badge?.seenAt,
+        conflict: badge?.conflict,
+        remote: badge?.remote,
+      }
+    : undefined
+  const openOnField =
+    inTeam && badge?.openOn
+      ? {
+          device_name: badge.openOn,
+          member_name: '',
+          this_device: false,
+          since: badge.seenAt ?? 0,
+          until: (badge.seenAt ?? 0) + 60,
+        }
+      : undefined
+  const rightsField = inTeam
+    ? decideProfileRights(spaceSnap.state?.myGrants ?? [], {
+        id: profile.id,
+        workspaceId: profile.connectionId,
+        folderId: profile.groupId,
+      })
+    : undefined
   return {
     id: profile.id,
     providerId: profile.providerId,
@@ -90,6 +123,10 @@ function metaOf(profile: BrowserWindow, folders: Map<string, string>): ProfileMe
     extensions,
     mobile: /Android/i.test(userAgent),
     nativeState: profile.state,
+    origin: inTeam ? 'team' : personalConnected ? 'personal' : undefined,
+    sync: syncField,
+    open_on: openOnField,
+    rights: rightsField,
   }
 }
 
@@ -195,6 +232,9 @@ export function connectProfileTable(workspace: NativeWorkspace) {
   let previousProxies: ProxyEntry[] | null = null
   let previousLoading: boolean | null = null
   let previousError: string | null = null
+  let previousSpaceState: ReturnType<typeof useRaccoonSpace.getState>['state'] = null
+  let previousSpaceBadges: ReturnType<typeof useRaccoonSpace.getState>['badges'] | null =
+    null
 
   function syncStartBusy() {
     useProfile.setState({
@@ -280,13 +320,16 @@ export function connectProfileTable(workspace: NativeWorkspace) {
         importerOpen: false,
       })
     }
+    const spaceNow = useRaccoonSpace.getState()
     const projectionChanged =
       connectionChanged ||
       state.profiles !== previousProfiles ||
       state.folders !== previousFolders ||
       useProxy.getState().proxies !== previousProxies ||
       state.loading !== previousLoading ||
-      state.error !== previousError
+      state.error !== previousError ||
+      spaceNow.state !== previousSpaceState ||
+      spaceNow.badges !== previousSpaceBadges
     if (!projectionChanged) return
     const prevFolderList = previousFolders
     previousProfiles = state.profiles
@@ -294,6 +337,8 @@ export function connectProfileTable(workspace: NativeWorkspace) {
     previousProxies = useProxy.getState().proxies
     previousLoading = state.loading
     previousError = state.error
+    previousSpaceState = spaceNow.state
+    previousSpaceBadges = spaceNow.badges
     if (!connectionChanged && prevFolderList) {
       const currentFolderName = useProfileUi.getState().folder
       if (
@@ -987,6 +1032,9 @@ export function connectProfileTable(workspace: NativeWorkspace) {
   const unsubscribeFingerprints = useFingerprint.subscribe((state, previous) => {
     if (state.items !== previous.items) useProfile.setState({ fingerprints: state.items })
   })
+  const unsubscribeSpace = useRaccoonSpace.subscribe((state, previous) => {
+    if (state.state !== previous.state || state.badges !== previous.badges) project()
+  })
   return () => {
     if (nativeHeadlessLauncher === headlessRunner) nativeHeadlessLauncher = null
     for (const timer of cancelledTimers.values()) clearTimeout(timer)
@@ -994,5 +1042,6 @@ export function connectProfileTable(workspace: NativeWorkspace) {
     unsubscribe()
     unsubscribeProxies()
     unsubscribeFingerprints()
+    unsubscribeSpace()
   }
 }

@@ -3216,7 +3216,7 @@ impl AutomationHttpServer {
 /// persists settings and registers state, with no network listener or token log.
 pub fn initialize(app: &mut tauri::App) -> anyhow::Result<()> {
     use tauri::Manager;
-    let root = crate::core::workspace_paths::workspace_root(&app.path().app_data_dir()?)
+    let root = crate::core::workspace_paths::active_space_root(&app.path().app_data_dir()?)
         .map_err(anyhow::Error::msg)?;
     let service = app.state::<Arc<AutomationService>>().inner().clone();
     app.manage(AutomationHttpServer::new(

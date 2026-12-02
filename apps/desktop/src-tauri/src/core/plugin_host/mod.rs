@@ -225,6 +225,7 @@ pub struct MarketStatusView {
 
 pub struct PluginHost {
     root: PathBuf,
+    storage_root: Option<PathBuf>,
     node: PathBuf,
     store: RegistryStore,
     registry: Mutex<RegistryDocument>,
@@ -322,6 +323,7 @@ impl PluginHost {
             license,
             lists_candidates: cfg!(debug_assertions),
             root,
+            storage_root: None,
             node,
             store,
             registry: Mutex::new(document),
@@ -442,6 +444,11 @@ impl PluginHost {
         preload: PathBuf,
     ) -> Self {
         self.network = Some((store, preload));
+        self
+    }
+
+    pub fn with_storage_root(mut self, root: PathBuf) -> Self {
+        self.storage_root = Some(root);
         self
     }
 
@@ -1477,7 +1484,8 @@ impl PluginHost {
             return Err(HostError::Permission(PermissionError::NotEnabled));
         }
         let storage = if plugin.manifest.permissions.storage == StorageScope::Private {
-            let directory = plugin.storage_directory(&self.root);
+            let directory =
+                plugin.storage_directory(self.storage_root.as_deref().unwrap_or(&self.root));
             std::fs::create_dir_all(&directory).map_err(|_| HostError::Registry)?;
             #[cfg(unix)]
             {
@@ -1550,6 +1558,16 @@ impl PluginHost {
             permissions::check_call(&plugin, &ready, capability, method)?;
         }
         Ok(())
+    }
+
+    pub fn call_sync(&self, id: &str, method: &str, payload: Value) -> Result<Value, HostError> {
+        let plugin = self.find(id)?;
+        let capability = plugin
+            .granted_capabilities
+            .first()
+            .copied()
+            .ok_or(HostError::Permission(PermissionError::CapabilityNotGranted))?;
+        self.call(id, capability, method, payload, DEFAULT_CALL_DEADLINE)
     }
 
     pub fn call(

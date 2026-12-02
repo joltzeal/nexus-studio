@@ -3751,21 +3751,28 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nexus-desktop"
-version = "0.2.23"
+version = "0.2.24"
 dependencies = [
  "aes",
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "bytes",
  "cbc",
  "flate2",
  "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jsonwebtoken",
  "mongodb",
  "mysql",
  "objc2-app-kit",
  "postgres",
  "quick-xml 0.39.4",
+ "raccoon-sync-model",
+ "raccoon-sync-wire",
  "regex",
  "reqwest 0.13.5",
  "ring",
@@ -3785,6 +3792,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "url",
  "uuid",
@@ -4745,6 +4753,23 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
+name = "raccoon-sync-model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "raccoon-sync-wire"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ring",
+ "rustls",
+ "serde",
+]
 
 [[package]]
 name = "radium"

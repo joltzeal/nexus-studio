@@ -62,6 +62,13 @@ import { PluginNavigationIcon } from '../raccoon/plugins/PluginNavigationIcon'
 import { APP_NAME, useAppVersion, useLabUnlock } from '../raccoon/app-meta'
 import { formatDownloadRate, useAppUpdate } from '../raccoon/update'
 import type { PluginView } from '../raccoon/plugins/types'
+import { teamSyncApi } from '../raccoon/team-sync/api'
+import {
+  resolvePluginGate,
+  serverHostOf,
+  teamDisplayLabel,
+} from '../raccoon/team-sync/rbac'
+import { activeJoinedTeam, useRaccoonSpace } from '../raccoon/team-sync/store'
 import {
   ClockIcon,
   FolderAddIconApp,
@@ -81,6 +88,7 @@ import {
   PlayIcon,
   SearchIcon,
   SidebarIcon,
+  SpaceTeamIcon,
   UnfoldMoreIcon,
   UploadIcon,
 } from '../shared/icons'
@@ -92,7 +100,7 @@ export type ProviderId =
   | 'cloakbrowser'
   | 'aliasmode'
   | 'camoufox'
-export type Section = Exclude<AppSection, 'proxyshard' | 'team'>
+export type Section = Exclude<AppSection, 'proxyshard'>
 export type ViewId = 'running' | 'direct' | 'recent'
 export type Folder = { id: string; providerId: ProviderId; name: string }
 export type Profile = {
@@ -546,6 +554,25 @@ export function PreviewSidebar({
 
   const folderMenu = useContextMenu()
   const workspaceMenu = useContextMenu()
+  const spaceMenu = useContextMenu()
+
+  const spaceState = useRaccoonSpace((s) => (native ? s.state : null))
+  const activeTeam = activeJoinedTeam(spaceState)
+  const personalServerUnjoined =
+    native &&
+    spaceState?.personalSync?.admin === true &&
+    !spaceState.teams.some(
+      (team) => team.serverId === spaceState.personalSync?.serverId,
+    )
+      ? spaceState.personalSync
+      : null
+  const visiblePlugins = useMemo(() => {
+    if (!native || spaceState?.activeSpace.kind !== 'team') return plugins
+    return plugins.filter(
+      (plugin) =>
+        resolvePluginGate(plugin.id, spaceState.pluginGates, true).visible,
+    )
+  }, [native, plugins, spaceState])
 
   const ready = useProfile((s) => (native ? s.status === 'ready' : true))
   const nativeRunning = useRunningCount()
@@ -709,6 +736,103 @@ export function PreviewSidebar({
 
   const extRailBadge = rail && extensionUpdateCount > 0
 
+  const spaceMenuItems: MenuItem[] = native
+    ? [
+        {
+          type: 'radio',
+          label: t('raccoon.teamSync.personalSpaceLabel'),
+          checked: (spaceState?.activeSpace.kind ?? 'personal') === 'personal',
+          onSelect: () => {
+            void useRaccoonSpace
+              .getState()
+              .switchSpace({ kind: 'personal' })
+              .catch((err) =>
+                toast.fail({
+                  title: t('raccoon.teamSync.switchSpaceFailed'),
+                  detail: err,
+                }),
+              )
+          },
+        },
+        ...(personalServerUnjoined
+          ? [
+              {
+                type: 'radio',
+                label: personalServerUnjoined.serverName,
+                hint: serverHostOf(personalServerUnjoined.server),
+                checked: false,
+                onSelect: () => {
+                  void teamSyncApi
+                    .teamEnterPersonalServer()
+                    .catch((err) =>
+                      toast.fail({
+                        title: t('raccoon.teamSync.switchSpaceFailed'),
+                        detail: err,
+                      }),
+                    )
+                },
+              } as MenuItem,
+            ]
+          : []),
+        ...(spaceState?.teams ?? [])
+          .filter((team) => !team.revoked && !team.needsInvite)
+          .map(
+            (team): MenuItem => ({
+              type: 'radio',
+              label: teamDisplayLabel(team, spaceState!.teams),
+              hint: serverHostOf(team.server),
+              checked:
+                spaceState?.activeSpace.kind === 'team' &&
+                spaceState.activeSpace.id === team.id,
+              onSelect: () => {
+                void useRaccoonSpace
+                  .getState()
+                  .switchSpace({ kind: 'team', id: team.id })
+                  .catch((err) =>
+                    toast.fail({
+                      title: t('raccoon.teamSync.switchSpaceFailed'),
+                      detail: err,
+                    }),
+                  )
+              },
+            }),
+          ),
+        { type: 'separator' },
+        ...(activeTeam
+          ? [
+              {
+                label: activeTeam.admin
+                  ? t('sidebar.spaceManage')
+                  : t('sidebar.spaceAccess'),
+                icon: <SpaceTeamIcon className="size-3.5" />,
+                onSelect: () => onSection('team'),
+              } as MenuItem,
+            ]
+          : []),
+        {
+          label: t('raccoon.teamSync.joinTeamButton'),
+          onSelect: () =>
+            requestAnimationFrame(() =>
+              useRaccoonSpace.getState().setJoinModal(true),
+            ),
+        },
+        {
+          label: t('sidebar.spaceCreate'),
+          onSelect: () =>
+            requestAnimationFrame(() =>
+              useRaccoonSpace.getState().setGuideModal(true),
+            ),
+        },
+        {
+          label: t('raccoon.teamSync.syncSettingsMenu'),
+          icon: <NavSettingsIcon className="size-3.5" />,
+          onSelect: () => {
+            void useNav.getState().openSettings('sync')
+          },
+        },
+      ]
+    : []
+
   return (
     <aside
       ref={sidebarRef}
@@ -716,7 +840,7 @@ export function PreviewSidebar({
       data-tour="sidebar"
       data-rail={rail || undefined}
       className={cn(
-        'white-surface relative isolate flex min-h-0 flex-col overflow-hidden rounded-panel bg-bg-white-0',
+        'white-surface flex min-h-0 flex-col rounded-panel bg-bg-white-0',
         rail ? 'w-[56px]' : 'w-[232px]',
       )}
       onKeyDown={(e) => {
@@ -731,24 +855,78 @@ export function PreviewSidebar({
     >
       <div
         className={cn(
-          'flex h-[52px] shrink-0 items-center',
-          rail ? 'justify-center' : 'pl-4 pr-2',
+          'flex h-[58px] shrink-0 items-center',
+          rail ? 'justify-center' : 'gap-1 px-2',
         )}
         onMouseDown={titleBarOnMouseDown}
       >
-        {!rail && (
-          <span
-            data-brand
-            className="flex items-center gap-2 text-ui font-bold text-text-strong-950"
-          >
-            <img src="/raccoon.png" alt="" className="size-[24px] rounded-chip-sm" />
-            <span>Raccoon</span>
-          </span>
-        )}
+        {!rail &&
+          (native ? (
+            <Button
+              variant="neutral"
+              mode="ghost"
+              contentAlign="start"
+              static
+              data-brand
+              aria-haspopup="menu"
+              aria-label={t('raccoon.teamSync.switchSpaceAria')}
+              className="h-[44px] min-w-0 flex-1 px-2 text-text-strong-950"
+              rightIcon={
+                <UnfoldMoreIcon
+                  aria-hidden="true"
+                  className="size-3.5 text-icon-soft-400"
+                />
+              }
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) =>
+                spaceMenu.openFrom(e.currentTarget, spaceMenuItems, {
+                  heading: t('raccoon.teamSync.switchSpaceHeading'),
+                })
+              }
+            >
+              <span className="flex min-w-0 items-center gap-2.5 whitespace-normal">
+                <img
+                  src="/raccoon.png"
+                  alt=""
+                  className="size-[32px] shrink-0 rounded-control"
+                />
+                <span className="grid min-w-0 flex-1 text-left leading-tight">
+                  <span className="truncate text-ui font-semibold text-text-strong-950">
+                    {activeTeam
+                      ? teamDisplayLabel(activeTeam, spaceState!.teams)
+                      : APP_NAME}
+                  </span>
+                  <span className="truncate text-micro text-text-sub-600">
+                    {activeTeam
+                      ? `${APP_NAME} / ${t('raccoon.teamSync.spaceTeamBadge')}`
+                      : t('raccoon.teamSync.personalSpaceSubtitle')}
+                  </span>
+                </span>
+              </span>
+            </Button>
+          ) : (
+            <span
+              data-brand
+              className="flex min-w-0 flex-1 items-center gap-2.5 px-2"
+            >
+              <img
+                src="/raccoon.png"
+                alt=""
+                className="size-[32px] shrink-0 rounded-control"
+              />
+              <span className="grid min-w-0 flex-1 text-left leading-tight">
+                <span className="truncate text-ui font-semibold text-text-strong-950">
+                  {APP_NAME}
+                </span>
+                <span className="truncate text-micro text-text-sub-600">
+                  {current.name}
+                </span>
+              </span>
+            </span>
+          ))}
         <IconButton
           size="3xsmall"
           tabIndex={-1}
-          className={cn(!rail && 'ml-auto')}
           label={rail ? t('sidebar.expand') : t('sidebar.collapse')}
           tooltipSide={rail ? 'right' : 'bottom'}
           shortcut={capOf(command('app.toggleSidebar'))}
@@ -884,10 +1062,10 @@ export function PreviewSidebar({
           />
         </div>
         <ScrollArea>
-          {plugins.length > 0 &&
+          {visiblePlugins.length > 0 &&
             (native ? (
               <SidebarGroup id="plugins" label={t('sidebar.groupPlugins')} compact={rail}>
-                {plugins.map((plugin) => (
+                {visiblePlugins.map((plugin) => (
                   <PluginItem
                     key={plugin.id}
                     plugin={plugin}
@@ -904,7 +1082,7 @@ export function PreviewSidebar({
                 onToggle={() => setPreviewPluginsOpen(!previewPluginsOpen)}
                 rail={rail}
               >
-                {plugins.map((plugin) => (
+                {visiblePlugins.map((plugin) => (
                   <PluginItem
                     key={plugin.id}
                     plugin={plugin}
@@ -1081,6 +1259,12 @@ export function PreviewSidebar({
             })
           }
         />
+        {activeTeam &&
+          item(
+            'team',
+            activeTeam.admin ? t('sidebar.spaceManage') : t('sidebar.spaceAccess'),
+            <SpaceTeamIcon className="size-3.5" />,
+          )}
         {item('trash', t('sidebar.navTrash'), <NavTrashIcon className="size-3.5" />)}
         {item(
           'settings',
@@ -1178,6 +1362,7 @@ export function PreviewSidebar({
       </div>
       {folderMenu.node}
       {workspaceMenu.node}
+      {spaceMenu.node}
     </aside>
   )
 }

@@ -308,7 +308,7 @@ test('export and import errors expose fixed safe feedback only', async () => {
   assert.doesNotMatch(JSON.stringify(result), /synthetic-secret/)
 })
 
-test('bulk removal sends local mailbox ids and reports stale entries', async () => {
+test('bulk removal sends local mailbox ids and reports stale entries, with 1.2.1 single-delete fallback', async () => {
   const calls: { method: string; payload: unknown }[] = []
   const api = createEmailApi(async (_id, _capability, method, payload, parse) => {
     calls.push({ method, payload })
@@ -326,4 +326,52 @@ test('bulk removal sends local mailbox ids and reports stale entries', async () 
   ])
   await assert.rejects(async () => api.removeMailboxes([]))
   await assert.rejects(async () => api.removeMailboxes(['mail-1', 'mail-1']))
+
+  // Verify studio.email 1.2.1 (without email.accounts.removeMany) passes supportsEmailBase
+  // and falls back cleanly to sequential email.accounts.remove calls.
+  const v121Methods = [
+    'email.accounts.list',
+    'email.accounts.get',
+    'email.accounts.targets',
+    'email.accounts.save',
+    'email.accounts.import',
+    'email.accounts.export',
+    'email.accounts.remove',
+    'email.refresh.queue',
+    'email.receive.queue',
+    'email.settings.get',
+    'email.settings.save',
+    'email.messages.list',
+    'email.messages.get',
+    'email.messages.read',
+    'email.authorization.start',
+    'email.authorization.poll',
+    'email.authorization.cancel',
+  ]
+  const v121Plugin = {
+    enabled: true,
+    state: 'running',
+    capabilities: ['email.provider'],
+    granted: ['email.provider'],
+    methods: v121Methods,
+  }
+  assert.equal(supportsEmailBase(v121Plugin), true)
+  assert.equal(api.supports(v121Plugin, 'removeMany'), false)
+
+  const fallbackCalls: { method: string; payload: unknown }[] = []
+  const fallbackApi = createEmailApi(async (_id, _capability, method, payload, parse) => {
+    fallbackCalls.push({ method, payload })
+    if ((payload as { id?: string }).id === 'mail-2') {
+      throw Object.assign(new Error('missing'), { code: 'NOT_CONFIGURED' })
+    }
+    return parse({ removed: true })
+  })
+  assert.deepEqual(
+    await fallbackApi.removeMailboxes(['mail-1', 'mail-2'], { supportsBatch: false }),
+    { removed: 1, missing: ['mail-2'] },
+  )
+  assert.deepEqual(fallbackCalls, [
+    { method: 'email.accounts.remove', payload: { id: 'mail-1' } },
+    { method: 'email.accounts.remove', payload: { id: 'mail-2' } },
+  ])
 })

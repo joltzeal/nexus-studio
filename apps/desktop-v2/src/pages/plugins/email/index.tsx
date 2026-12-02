@@ -62,10 +62,7 @@ import {
   supportsAccountOptional,
 } from '../../../raccoon/plugins/vinted-accounts/api'
 import { usePluginTask } from '../usePluginTask'
-import {
-  PluginFileUploadField,
-  type SelectedUploadFileInfo,
-} from '../PluginUploadField'
+import { PluginFileUploadField, type SelectedUploadFileInfo } from '../PluginUploadField'
 import {
   EMPTY_MAILBOX_ADVANCED_FILTERS,
   UNGROUPED_FILTER,
@@ -124,8 +121,9 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
   const [authorizing, setAuthorizing] = useState<MailboxView | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState('')
-  const [importFileMeta, setImportFileMeta] =
-    useState<SelectedUploadFileInfo | null>(null)
+  const [importFileMeta, setImportFileMeta] = useState<SelectedUploadFileInfo | null>(
+    null,
+  )
   const [importTransport, setImportTransport] = useState<'graph' | 'imap'>('graph')
   const [importGroup, setImportGroup] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
@@ -218,7 +216,10 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
   }, [query, status, advanced])
 
   const activeMailbox = useMemo(
-    () => visibleItems.find((item) => item.id === openedId) ?? items.find((item) => item.id === openedId) ?? null,
+    () =>
+      visibleItems.find((item) => item.id === openedId) ??
+      items.find((item) => item.id === openedId) ??
+      null,
     [items, openedId, visibleItems],
   )
   const bottomInset = useListEndRoom(selected.size > 0)
@@ -430,7 +431,10 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     setBusy(true)
     setError(null)
     try {
-      const result = await emailApi.removeMailboxes(deleting.map((item) => item.id))
+      const result = await emailApi.removeMailboxes(
+        deleting.map((item) => item.id),
+        { supportsBatch: emailApi.supports(plugin, 'removeMany') },
+      )
       if (!task.current(token)) return
       for (const item of deleting) selectionRows.current.delete(item.id)
       setSelected(new Set(selectionRows.current.keys()))
@@ -596,9 +600,15 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
             ? '请在桌面应用中使用邮箱管理'
             : plugin?.state === 'unlicensed'
               ? '邮箱插件需要激活'
-              : '邮箱插件尚未就绪'
+              : plugin?.state === 'running'
+                ? '邮箱插件版本过旧，请在插件中心更新'
+                : '邮箱插件尚未就绪'
         }
-        hint="请在插件中心检查插件安装、授权、运行状态和 email.provider 方法版本。"
+        hint={
+          plugin?.state === 'running'
+            ? '当前已安装的 studio.email 缺少部分方法，请前往插件中心检查更新。'
+            : '请在插件中心检查插件安装、授权、运行状态和 email.provider 方法版本。'
+        }
         onManage={onManage}
       />
     )

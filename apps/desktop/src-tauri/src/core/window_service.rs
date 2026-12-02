@@ -38,10 +38,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tauri::State;
+use tauri::{Manager, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -232,6 +232,7 @@ impl WindowManagerState {
 }
 pub struct WindowService {
     pub(crate) store: WindowStore,
+    kernels_root: PathBuf,
     pub(crate) builtin: Arc<CloakBrowserProvider>,
     pub(crate) alias: Arc<AliasModeProvider>,
     pub(crate) shard: Arc<ShardBrowserProvider>,
@@ -725,6 +726,7 @@ impl WindowService {
         runtime: RuntimePaths,
     ) -> Result<Self, String> {
         let store = WindowStore::new(root.clone());
+        let kernels_root = store.root().parent().unwrap_or(store.root()).to_path_buf();
         let vault = super::profile_vault::ProfileVault::new(root.clone());
         let path = store.database_path();
         let connections = ConnectionStore::new(path.clone()).map_err(|e| e.to_string())?;
@@ -738,19 +740,11 @@ impl WindowService {
             None,
         ));
         let alias_kernels = Arc::new(AliasModeKernelService::new(
-            store
-                .root()
-                .parent()
-                .unwrap_or(store.root())
-                .join("aliasmode-kernels"),
+            kernels_root.join("aliasmode-kernels"),
             None,
         ));
         let firefox_kernels = Arc::new(AliasModeKernelService::for_engine(
-            store
-                .root()
-                .parent()
-                .unwrap_or(store.root())
-                .join("aliasmode-firefox-kernels"),
+            kernels_root.join("aliasmode-firefox-kernels"),
             None,
             AliasEngine::Firefox,
         ));
@@ -760,11 +754,7 @@ impl WindowService {
             firefox_kernels,
         ));
         let shard_kernels = Arc::new(ShardKernelService::new(
-            store
-                .root()
-                .parent()
-                .unwrap_or(store.root())
-                .join("shardbrowser-kernels"),
+            kernels_root.join("shardbrowser-kernels"),
             None,
         ));
         let shard = Arc::new(
@@ -772,11 +762,7 @@ impl WindowService {
                 .with_database(path.clone()),
         );
         let camoufox_kernels = Arc::new(CamoufoxKernelService::new(
-            store
-                .root()
-                .parent()
-                .unwrap_or(store.root())
-                .join("camoufox-kernels"),
+            kernels_root.join("camoufox-kernels"),
             None,
         ));
         let camoufox = Arc::new(CamoufoxProvider::new(
@@ -793,6 +779,7 @@ impl WindowService {
         registry.register(bitbrowser.clone());
         Ok(Self {
             store,
+            kernels_root,
             builtin,
             alias,
             shard,
@@ -823,14 +810,33 @@ impl WindowService {
             }),
         })
     }
+    pub(crate) fn shared_root(&self) -> &Path {
+        &self.kernels_root
+    }
+
+    pub fn with_kernels_root(mut self, kernels_root: PathBuf) -> Self {
+        self.kernels_root = kernels_root;
+        let network = self.builtin.network.clone();
+        self.rebuild_managed_providers(network);
+        self
+    }
+
     pub fn with_network(mut self, network: NetworkProxyStore) -> Self {
+        self.rebuild_managed_providers(Some(network.clone()));
+        self.builtin = Arc::new(CloakBrowserProvider::new(
+            self.store.root().into(),
+            self.builtin.license_store.clone(),
+            self.builtin.runtime.clone(),
+            Some(network),
+        ));
+        self.registry.register(self.builtin.clone());
+        self
+    }
+
+    fn rebuild_managed_providers(&mut self, network: Option<NetworkProxyStore>) {
         let shard_kernels = Arc::new(ShardKernelService::new(
-            self.store
-                .root()
-                .parent()
-                .unwrap_or(self.store.root())
-                .join("shardbrowser-kernels"),
-            Some(network.clone()),
+            self.kernels_root.join("shardbrowser-kernels"),
+            network.clone(),
         ));
         self.shard = Arc::new(
             ShardBrowserProvider::new(self.store.root().join("shardbrowser"), shard_kernels)
@@ -838,20 +844,12 @@ impl WindowService {
         );
         self.registry.register(self.shard.clone());
         let alias_kernels = Arc::new(AliasModeKernelService::new(
-            self.store
-                .root()
-                .parent()
-                .unwrap_or(self.store.root())
-                .join("aliasmode-kernels"),
-            Some(network.clone()),
+            self.kernels_root.join("aliasmode-kernels"),
+            network.clone(),
         ));
         let firefox_kernels = Arc::new(AliasModeKernelService::for_engine(
-            self.store
-                .root()
-                .parent()
-                .unwrap_or(self.store.root())
-                .join("aliasmode-firefox-kernels"),
-            Some(network.clone()),
+            self.kernels_root.join("aliasmode-firefox-kernels"),
+            network.clone(),
             AliasEngine::Firefox,
         ));
         self.alias = Arc::new(AliasModeProvider::new(
@@ -861,26 +859,14 @@ impl WindowService {
         ));
         self.registry.register(self.alias.clone());
         let camoufox_kernels = Arc::new(CamoufoxKernelService::new(
-            self.store
-                .root()
-                .parent()
-                .unwrap_or(self.store.root())
-                .join("camoufox-kernels"),
-            Some(network.clone()),
+            self.kernels_root.join("camoufox-kernels"),
+            network,
         ));
         self.camoufox = Arc::new(CamoufoxProvider::new(
             self.store.root().join("camoufox"),
             camoufox_kernels,
         ));
         self.registry.register(self.camoufox.clone());
-        self.builtin = Arc::new(CloakBrowserProvider::new(
-            self.store.root().into(),
-            self.builtin.license_store.clone(),
-            self.builtin.runtime.clone(),
-            Some(network),
-        ));
-        self.registry.register(self.builtin.clone());
-        self
     }
 
     pub fn agent_window_snapshot(&self, id: &str) -> BrowserResult<Value> {
@@ -1447,6 +1433,84 @@ impl WindowService {
         if let Ok(mut state) = self.state.lock() {
             state.busy.remove("data-root");
         }
+    }
+
+    /// Fast pre-flight check before switching Personal/Team vaults: only inspects managed
+    /// local browsers and active in-process operations without probing closed external vendor HTTP ports.
+    pub(crate) fn ensure_quiescent_for_space_switch(&self) -> BrowserResult<()> {
+        if self
+            .unlocked_profiles
+            .lock()
+            .map_err(failure)?
+            .values()
+            .next()
+            .is_some()
+        {
+            return Err(BrowserError::new(
+                "profile_busy",
+                "请先关闭已解锁的密码保护 Profile，再切换工作空间",
+            ));
+        }
+        if !self.operations.list(None)?.is_empty() {
+            return Err(BrowserError::new(
+                "operation_uncertain",
+                "仍有待确认的浏览器操作，请先处理后再切换工作空间",
+            ));
+        }
+
+        let records = self.store.list().map_err(failure)?;
+        let mut running = Vec::new();
+        for connection in self.connections.list()? {
+            if !connection.provider_id.is_managed() {
+                continue;
+            }
+            if connection.provider_id != BrowserProviderId::CloakBrowser && !connection.enabled {
+                continue;
+            }
+            let selected: Vec<_> = records
+                .iter()
+                .filter(|record| record.binding.connection_id == connection.id)
+                .cloned()
+                .collect();
+            if selected.is_empty() {
+                continue;
+            }
+            let states = self.observe_states(&connection, &selected)?;
+            for record in &selected {
+                let st = states
+                    .get(&record.binding.profile_id)
+                    .or_else(|| states.get(&record.id))
+                    .copied();
+                if matches!(
+                    st,
+                    Some(WindowState::Running | WindowState::Starting | WindowState::Stopping)
+                ) {
+                    running.push(record.name.clone());
+                }
+            }
+        }
+        if !running.is_empty() {
+            return Err(BrowserError::new(
+                "profile_busy",
+                format!("切换工作空间前请先关闭运行中的窗口：{}", running.join("、")),
+            ));
+        }
+
+        let state = self.state.lock().map_err(failure)?;
+        if state.installing
+            || !state.busy.is_empty()
+            || !state.agent_owners.is_empty()
+            || !state.transfers.is_empty()
+            || !state.recoveries.is_empty()
+            || state.transfer_operations > 0
+            || !state.scheduler.is_idle()
+        {
+            return Err(BrowserError::new(
+                "profile_busy",
+                "仍有窗口操作、Agent 或传输任务进行中，请稍后再切换工作空间",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn with_profile_access<T>(
@@ -5843,23 +5907,36 @@ pub async fn browser_window_delete(
 }
 #[tauri::command]
 pub async fn browser_window_start(
+    app: tauri::AppHandle,
     state: State<'_, Arc<WindowService>>,
     id: String,
     password: Option<String>,
     confirm_direct: Option<bool>,
     headless: Option<bool>,
 ) -> BrowserResult<()> {
+    if let Some(sync) = app.try_state::<Arc<super::team_sync::TeamSyncService>>() {
+        sync.acquire_profile_lease(&id)
+            .await
+            .map_err(|msg| BrowserError::new("profile_busy", msg))?;
+    }
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || {
+    let target_id = id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         state.start_window_with_password_options(
-            &id,
+            &target_id,
             password.as_deref(),
             headless.unwrap_or(false),
             confirm_direct.unwrap_or(false),
         )
     })
     .await
-    .map_err(|_| BrowserError::new("task_interrupted", "浏览器操作任务中断，请重新检查结果"))?
+    .map_err(|_| BrowserError::new("task_interrupted", "浏览器操作任务中断，请重新检查结果"))?;
+    if result.is_err()
+        && let Some(sync) = app.try_state::<Arc<super::team_sync::TeamSyncService>>()
+    {
+        sync.release_profile_lease(&id).await;
+    }
+    result
 }
 #[tauri::command]
 pub fn launch_cancel(
@@ -5870,21 +5947,41 @@ pub fn launch_cancel(
 }
 #[tauri::command]
 pub async fn browser_window_stop(
+    app: tauri::AppHandle,
     state: State<'_, Arc<WindowService>>,
     id: String,
     password: Option<String>,
 ) -> BrowserResult<()> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || state.stop_with_password(&id, password.as_deref()))
-        .await
-        .map_err(|_| BrowserError::new("task_interrupted", "浏览器操作任务中断，请重新检查结果"))?
+    let target_id = id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        state.stop_with_password(&target_id, password.as_deref())
+    })
+    .await
+    .map_err(|_| BrowserError::new("task_interrupted", "浏览器操作任务中断，请重新检查结果"))?;
+    if result.is_ok()
+        && let Some(sync) = app.try_state::<Arc<super::team_sync::TeamSyncService>>()
+    {
+        sync.release_profile_lease(&id).await;
+    }
+    result
 }
 #[tauri::command]
 pub async fn browser_profile_protect(
+    app: tauri::AppHandle,
     state: State<'_, Arc<WindowService>>,
     id: String,
     password: String,
 ) -> BrowserResult<BrowserWindow> {
+    if app
+        .try_state::<Arc<super::team_sync::TeamSyncService>>()
+        .is_some_and(|sync| sync.is_team_space())
+    {
+        return Err(BrowserError::new(
+            "unsupported",
+            "单窗口独立密码锁仅限个人工作台使用",
+        ));
+    }
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || state.protect_profile(&id, &password))
         .await

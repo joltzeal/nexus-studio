@@ -36,6 +36,7 @@ pub mod shardbrowser_fingerprints;
 pub mod shardbrowser_gpu;
 pub mod shardbrowser_kernels;
 pub mod shardbrowser_profiles;
+pub mod team_sync;
 pub mod transfer_archive;
 #[cfg(test)]
 mod transfer_archive_tests;

@@ -2839,7 +2839,7 @@ impl EngineHost for RaccoonHost {
 
 /// Convenience initializer for the application's existing setup hook.
 pub fn initialize(app: &mut tauri::App) -> Result<()> {
-    let root = crate::core::workspace_paths::workspace_root(&app.path().app_data_dir()?)
+    let root = crate::core::workspace_paths::active_space_root(&app.path().app_data_dir()?)
         .map_err(anyhow::Error::msg)?;
     let database = crate::core::workspace_paths::database_path(&root);
     let windows = app.state::<Arc<WindowService>>().inner().clone();

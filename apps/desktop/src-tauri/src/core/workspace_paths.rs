@@ -5,7 +5,44 @@ use std::path::{Path, PathBuf};
 
 pub const DATABASE_FILE: &str = "raccoon.sqlite";
 pub const DATA_ROOT_FILE: &str = "data-root.json";
+pub const TEAMS_FILE: &str = "teams.json";
+pub const TEAMS_DIR: &str = "teams";
 const DATA_ROOT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ActiveSpace {
+    #[default]
+    Personal,
+    Team {
+        id: String,
+    },
+}
+
+#[derive(Deserialize)]
+struct TeamsPointerProbe {
+    #[serde(default)]
+    active_space: ActiveSpace,
+    #[serde(default)]
+    teams: Vec<TeamUsableProbe>,
+}
+
+#[derive(Deserialize)]
+struct TeamUsableProbe {
+    id: String,
+    #[serde(default)]
+    revoked: bool,
+    #[serde(default)]
+    needs_invite: bool,
+}
+
+/// Validate a deterministic team vault directory ID (`hex(sha256(server_pubkey))[..32]`).
+pub fn is_valid_team_vault_id(id: &str) -> bool {
+    (16..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 pub fn default_workspace_root(app_data: &Path) -> PathBuf {
     app_data.join("v2")
@@ -72,6 +109,50 @@ pub fn is_custom_root(app_data: &Path, root: &Path) -> bool {
 
 pub fn database_path(root: &Path) -> PathBuf {
     root.join(DATABASE_FILE)
+}
+
+pub fn team_vault_root(base_root: &Path, team_id: &str) -> Result<PathBuf, String> {
+    if !is_valid_team_vault_id(team_id) {
+        return Err("团队空间目录标识无效".into());
+    }
+    Ok(base_root.join(TEAMS_DIR).join(team_id))
+}
+
+/// Read the active space recorded in `<base_root>/teams.json`, falling back safely to `Personal`
+/// whenever no team file exists, the team was removed/revoked, or its invite was rotated.
+pub fn active_space_in_base(base_root: &Path) -> ActiveSpace {
+    let path = base_root.join(TEAMS_FILE);
+    let Ok(bytes) = fs::read(path) else {
+        return ActiveSpace::Personal;
+    };
+    let Ok(probe) = serde_json::from_slice::<TeamsPointerProbe>(&bytes) else {
+        return ActiveSpace::Personal;
+    };
+    match probe.active_space {
+        ActiveSpace::Personal => ActiveSpace::Personal,
+        ActiveSpace::Team { id } => {
+            let usable = is_valid_team_vault_id(&id)
+                && probe
+                    .teams
+                    .iter()
+                    .any(|t| t.id == id && !t.revoked && !t.needs_invite);
+            if usable {
+                ActiveSpace::Team { id }
+            } else {
+                ActiveSpace::Personal
+            }
+        }
+    }
+}
+
+/// Resolve the active data vault root: `<base_root>` for `Personal`, or
+/// `<base_root>/teams/<pubkey_hash>` when working inside an active usable team space.
+pub fn active_space_root(app_data: &Path) -> Result<PathBuf, String> {
+    let base = workspace_root(app_data)?;
+    match active_space_in_base(&base) {
+        ActiveSpace::Personal => Ok(base),
+        ActiveSpace::Team { id } => team_vault_root(&base, &id),
+    }
 }
 
 #[cfg(test)]

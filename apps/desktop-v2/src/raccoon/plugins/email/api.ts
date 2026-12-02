@@ -212,7 +212,10 @@ export function createEmailApi(rpc: Rpc) {
         if (row.removed !== true) throw invalidEmailResponse('邮箱删除未确认')
         return { removed: true as const }
       }),
-    removeMailboxes: (ids: string[]) => {
+    removeMailboxes: async (
+      ids: string[],
+      options?: { supportsBatch?: boolean },
+    ): Promise<MailboxRemoveResult> => {
       if (
         !ids.length ||
         ids.length > 2000 ||
@@ -220,6 +223,46 @@ export function createEmailApi(rpc: Rpc) {
         ids.some((id) => !id || id.length > 64)
       )
         throw new Error('每批请选择 1–2000 个不重复邮箱')
+      if (options?.supportsBatch === false) {
+        let removed = 0
+        const missing: string[] = []
+        for (const id of ids) {
+          try {
+            await rpc(
+              EMAIL_PLUGIN_ID,
+              EMAIL_CAPABILITY,
+              'email.accounts.remove',
+              { id },
+              (value) => {
+                const row = object(value)
+                if (row.removed !== true) throw invalidEmailResponse('邮箱删除未确认')
+                return true
+              },
+              30_000,
+            )
+            removed++
+          } catch (cause) {
+            const code =
+              cause && typeof cause === 'object' && 'code' in cause ? cause.code : null
+            if (code === 'NOT_CONFIGURED') {
+              missing.push(id)
+              continue
+            }
+            const messages: Record<string, string> = {
+              AUTH_FAILED: '邮箱授权失效，请重新授权后重试。',
+              PERMISSION_DENIED: '邮箱权限不足，请检查插件授权。',
+              RATE_LIMITED: '邮箱请求过于频繁，请稍后重试。',
+              TIMEOUT: '邮箱请求超时，请检查网络后重试。',
+            }
+            throw new Error(
+              typeof code === 'string' && messages[code]
+                ? messages[code]
+                : '邮箱操作未成功，请检查资料、授权和应用代理后重试。',
+            )
+          }
+        }
+        return { removed, missing }
+      }
       return call('email.accounts.removeMany', { ids }, (value): MailboxRemoveResult => {
         const row = object(value)
         const removed = integer(row.removed)

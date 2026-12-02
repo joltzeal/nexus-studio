@@ -148,3 +148,143 @@ async fn server_syncs_core_workspaces_and_plugin_collections_across_restarts() {
     drop(reopened);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn team_plugin_version_lock_and_atomic_bundle_enforce_invariants_end_to_end() {
+    let dir = std::env::temp_dir().join(format!("raccoon-sync-bundle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let srv = TestServer::start(&dir).await.unwrap();
+    let key = srv.server.public_key();
+    let admin = srv.admin_token.clone();
+
+    let grants = vec![
+        Grant {
+            scope: Scope::Team,
+            action: Action::See,
+            allow: true,
+        },
+        Grant {
+            scope: Scope::Team,
+            action: Action::Read,
+            allow: true,
+        },
+        Grant {
+            scope: Scope::Team,
+            action: Action::Create,
+            allow: true,
+        },
+        Grant {
+            scope: Scope::Team,
+            action: Action::Edit,
+            allow: true,
+        },
+        Grant {
+            scope: Scope::Team,
+            action: Action::TakeOut,
+            allow: true,
+        },
+    ];
+    let member = srv.add_member("Bob", &grants).unwrap();
+
+    // 1. Admin locks studio.account-pool to >= 1.3.0 (schema 2).
+    let (code, lock_body) = request(
+        &srv.url,
+        &key,
+        "PUT",
+        "/admin/plugins/studio.account-pool",
+        &admin,
+        r#"{"min_plugin_version":"1.3.0","min_schema_version":2}"#,
+    )
+    .await;
+    assert_eq!(code, 200, "{lock_body}");
+
+    // 2. Member on 1.2.0 is refused with 409 plugin_outdated.
+    let outdated = r#"{"name":"old-acc","data":"e30=","base_revision":0,"summary":{"schema_version":2,"plugin_version":"1.2.0"}}"#;
+    let (code, err_body) = request(
+        &srv.url,
+        &key,
+        "PUT",
+        "/records/plugin:studio.account-pool/accounts/acc-old",
+        &member.token,
+        outdated,
+    )
+    .await;
+    assert_eq!(code, 409, "{err_body}");
+    assert!(err_body.contains("plugin_outdated"), "{err_body}");
+
+    // 3. Non-admin member cannot unilaterally escalate team schema_version from 2 -> 3.
+    let escalate = r#"{"name":"v3-acc","data":"e30=","base_revision":0,"summary":{"schema_version":3,"plugin_version":"2.0.0"}}"#;
+    let (code, esc_body) = request(
+        &srv.url,
+        &key,
+        "PUT",
+        "/records/plugin:studio.account-pool/accounts/acc-v3",
+        &member.token,
+        escalate,
+    )
+    .await;
+    assert_eq!(code, 409, "{esc_body}");
+    assert!(esc_body.contains("plugin_schema_locked"), "{esc_body}");
+
+    // 4. Atomic POST /bundle rolls back completely when item #1 fails base_revision.
+    let bad_bundle = r#"{"ops":[
+        {"op":"put","namespace":"core","collection":"folders","id":"f-rollback","name":"Temp","data":"e30=","base_revision":0},
+        {"op":"put","namespace":"plugin:studio.account-pool","collection":"accounts","id":"acc-bad","name":"Bad","data":"e30=","base_revision":99,"summary":{"schema_version":2,"plugin_version":"1.3.0"}}
+    ]}"#;
+    let (code, b_err) = request(&srv.url, &key, "POST", "/bundle", &member.token, bad_bundle).await;
+    assert_eq!(code, 409, "{b_err}");
+    assert!(
+        b_err.contains("bundle_failed") && b_err.contains(r#""failed_index":1"#),
+        "{b_err}"
+    );
+    let (code, _) = request(
+        &srv.url,
+        &key,
+        "GET",
+        "/records/core/folders/f-rollback",
+        &member.token,
+        "",
+    )
+    .await;
+    assert_eq!(code, 404);
+
+    // 5. Valid POST /bundle commits folder + profile + plugin account atomically, then archives via /bundle-to-me.
+    let good_bundle = r#"{"ops":[
+        {"op":"put","namespace":"core","collection":"folders","id":"f-shop","name":"US Shops","data":"e30=","base_revision":0,"summary":{"workspace_id":"ws-1","schema_version":1}},
+        {"op":"put","namespace":"core","collection":"profiles","id":"p-shop","name":"Shop #1","data":"e30=","base_revision":0,"summary":{"workspace_id":"ws-1","folder_id":"f-shop","schema_version":2}},
+        {"op":"put","namespace":"plugin:studio.account-pool","collection":"accounts","id":"acc-shop","name":"shop_01","data":"e30=","base_revision":0,"summary":{"schema_version":2,"plugin_version":"1.3.2"}}
+    ]}"#;
+    let (code, b_ok) = request(
+        &srv.url,
+        &key,
+        "POST",
+        "/bundle",
+        &member.token,
+        good_bundle,
+    )
+    .await;
+    assert_eq!(code, 200, "{b_ok}");
+
+    let archive = r#"{"mode":"copy","items":[
+        {"namespace":"core","collection":"folders","id":"f-shop","target_id":"local-f-shop"},
+        {"namespace":"core","collection":"profiles","id":"p-shop","target_id":"local-p-shop"},
+        {"namespace":"plugin:studio.account-pool","collection":"accounts","id":"acc-shop","target_id":"local-acc-shop"}
+    ]}"#;
+    let (code, arch_ok) = request(&srv.url, &key, "POST", "/bundle-to-me", &admin, archive).await;
+    assert_eq!(code, 200, "{arch_ok}");
+
+    let (code, local_got) = request(
+        &srv.url,
+        &key,
+        "GET",
+        "/me/records/plugin:studio.account-pool/accounts/local-acc-shop",
+        &admin,
+        "",
+    )
+    .await;
+    assert_eq!(code, 200, "{local_got}");
+
+    drop(srv);
+    let _ = std::fs::remove_dir_all(&dir);
+}

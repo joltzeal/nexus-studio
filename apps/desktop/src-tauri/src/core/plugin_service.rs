@@ -434,6 +434,9 @@ pub(crate) fn webview_method_capability(
     if method.starts_with("ui.") {
         return Err("插件界面只能通过作用域入口调用".into());
     }
+    if method.starts_with("sync.") {
+        return Err("插件同步接口仅供原生同步引擎调用".into());
+    }
     if method == "window.detach" {
         return Err("窗口关联清理仅供原生窗口删除流程调用".into());
     }
@@ -475,25 +478,35 @@ pub(crate) fn webview_method_capability(
 /// Creates the host and the window service, sharing one plugin host so window
 /// launches are gated by the same process that the plugin page talks to.
 pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let app_data = super::workspace_paths::workspace_root(&app.path().app_data_dir()?)
-        .map_err(std::io::Error::other)?;
-    std::fs::create_dir_all(&app_data)?;
-    let database = super::workspace_paths::database_path(&app_data);
+    let base_dir = app.path().app_data_dir()?;
+    let shared_root =
+        super::workspace_paths::workspace_root(&base_dir).map_err(std::io::Error::other)?;
+    let space_root =
+        super::workspace_paths::active_space_root(&base_dir).map_err(std::io::Error::other)?;
+    std::fs::create_dir_all(&shared_root)?;
+    if space_root != shared_root {
+        std::fs::create_dir_all(&space_root)?;
+    }
+    let shared_database = super::workspace_paths::database_path(&shared_root);
+    let space_database = super::workspace_paths::database_path(&space_root);
     let instance_lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(app_data.join("workspace.lock"))?;
+        .open(shared_root.join("workspace.lock"))?;
     instance_lock
         .try_lock()
         .map_err(|_| std::io::Error::other("此工作区已在另一个 Raccoon 实例中打开"))?;
-    app.manage(WorkspaceLock(instance_lock));
+    app.manage(WorkspaceLock(std::sync::Mutex::new(Some(instance_lock))));
     // Initialize the 0.2 schema before ancillary stores create their own tables.
-    super::database::open_database(&database).map_err(std::io::Error::other)?;
+    super::database::open_database(&shared_database).map_err(std::io::Error::other)?;
+    if space_database != shared_database {
+        super::database::open_database(&space_database).map_err(std::io::Error::other)?;
+    }
     let runtime = RuntimePaths::for_app(app).map_err(std::io::Error::other)?;
-    let root = app_data.join("plugins");
-    let network = NetworkProxyStore::new(database.clone()).map_err(std::io::Error::other)?;
+    let root = shared_root.join("plugins");
+    let network = NetworkProxyStore::new(shared_database.clone()).map_err(std::io::Error::other)?;
     let host = PluginHost::open_with_node(
         root,
         // A released build installs everything from the plugin store, so
@@ -514,6 +527,11 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     } else {
         host
     };
+    let host = if space_root != shared_root {
+        host.with_storage_root(space_root.join("plugins"))
+    } else {
+        host
+    };
     let host = Arc::new(host.with_network(network.clone(), runtime.network_preload.clone()));
     app.manage(network.clone());
     app.manage(Arc::clone(&host));
@@ -525,9 +543,10 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     host.watch_market();
     // Native recovery precedes window loading. Plugin receipts are retried
     // through the transfer status command after the UI can open.
-    super::transfer_service::recover_pending(&app_data).map_err(std::io::Error::other)?;
-    let license_store = LicenseStore::new(database.clone()).map_err(std::io::Error::other)?;
-    let groups = GroupStore::new(database.clone()).map_err(std::io::Error::other)?;
+    super::transfer_service::recover_pending(&space_root).map_err(std::io::Error::other)?;
+    let license_store =
+        LicenseStore::new(shared_database.clone()).map_err(std::io::Error::other)?;
+    let groups = GroupStore::new(space_database.clone()).map_err(std::io::Error::other)?;
     app.manage(groups);
     let license_service = LicenseService::with_runtime(
         license_store.clone(),
@@ -536,18 +555,19 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     )
     .with_network(network.clone());
     let laboratory_gate = Arc::new(
-        LaboratoryGate::new(database.clone(), Some(network.clone()))
+        LaboratoryGate::new(shared_database.clone(), Some(network.clone()))
             .map_err(|error| std::io::Error::other(error.message()))?,
     );
     laboratory_gate.watch_renewal();
     app.manage(Arc::clone(&laboratory_gate));
     let windows = super::window_service::WindowService::with_runtime(
-        app_data.join("profiles"),
+        space_root.join("profiles"),
         Some(Arc::clone(&host)),
         license_store,
         runtime,
     )
     .map_err(std::io::Error::other)?
+    .with_kernels_root(shared_root.clone())
     .with_network(network)
     .with_laboratory_gate(laboratory_gate);
     let windows = Arc::new(windows);
@@ -563,8 +583,8 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
         }
     });
     let agent = super::agent::AgentService::new(
-        database,
-        app_data.join("agent").join("artifacts"),
+        space_database,
+        space_root.join("agent").join("artifacts"),
         &host,
         &windows,
     )
@@ -575,7 +595,7 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     let transfer = super::transfer_service::TransferService::new(
         Arc::clone(&windows),
         Arc::clone(&host),
-        app_data.join("transfers"),
+        space_root.join("transfers"),
     )
     .map_err(std::io::Error::other)?;
     app.manage(Arc::clone(&windows.alias.kernels));
@@ -585,16 +605,33 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
         &windows.alias.firefox_kernels,
     )));
     windows.watch_sessions();
+    let windows_for_sync = Arc::clone(&windows);
     app.manage(windows);
     app.manage(Arc::new(transfer));
     app.manage(Arc::new(license_service));
     agent.start();
     app.manage(agent);
+    super::team_sync::initialize(
+        app,
+        shared_root,
+        space_root,
+        windows_for_sync,
+        Arc::clone(&host),
+    )
+    .map_err(std::io::Error::other)?;
     Ok(())
 }
 
-/// Retains the operating-system lock for the application lifetime.
-struct WorkspaceLock(#[allow(dead_code)] std::fs::File);
+/// Retains the operating-system lock for the application lifetime, allowing explicit release right before a space-switch relaunch.
+pub(crate) struct WorkspaceLock(std::sync::Mutex<Option<std::fs::File>>);
+
+pub(crate) fn release_workspace_lock(app: &tauri::AppHandle) {
+    if let Some(lock) = app.try_state::<WorkspaceLock>()
+        && let Ok(mut guard) = lock.0.lock()
+    {
+        let _ = guard.take();
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -625,6 +662,17 @@ mod tests {
         assert!(webview_capability(&input("proxy.resolve", "proxy.provider")).is_err());
         assert!(webview_capability(&input("transfer.export", "account.pool")).is_err());
         assert!(webview_capability(&input("sync.offer", "window.sync")).is_err());
+        for method in [
+            "sync.collections",
+            "sync.records.list",
+            "sync.records.get",
+            "sync.records.apply",
+            "sync.records.delete",
+            "sync.blobs.get",
+            "sync.blobs.apply",
+        ] {
+            assert!(webview_capability(&input(method, "account.pool")).is_err());
+        }
         for method in [
             "configuration.export",
             "configuration.validate",

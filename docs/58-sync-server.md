@@ -1,7 +1,7 @@
 # 同步与协作服务端架构（`raccoon-sync-server`）
 
-> **当前状态**：独立服务端 `apps/sync-server`、共享零证书加密协议 `packages/sync-wire`、通用权限与元数据模型 `packages/sync-model`、容器构建定义 `apps/sync-server/Dockerfile` 以及插件同步 SDK 契约 `@nexus/plugin-sdk/sync` 已完成源码实现与 TypeScript 契约单测。
-> 按仓库本地开发边界，Rust 编译与集成测试（`embed.rs`）交由 CI 执行；桌面端 `apps/desktop/src-tauri` 同步引擎、`apps/desktop-v2`「设置 → 同步」界面与各业务插件的具体集合注册尚未接通，当前桌面设置页继续展示同步未接入说明。
+> **当前状态**：独立服务端 `apps/sync-server`（含管理员可控插件最低版本/Schema 锁定、单机密码锁入团门禁与跨集合原子事务包 `/bundle`）、共享零证书加密协议 `packages/sync-wire`、通用权限与元数据模型 `packages/sync-model`、容器构建定义 `apps/sync-server/Dockerfile`、插件同步 SDK 契约 `@nexus/plugin-sdk/sync`、桌面端 `apps/desktop/src-tauri/src/core/team_sync` 多团队物理分舱同步宿主与 `apps/desktop-v2/src/raccoon/team-sync`（「设置 → 同步」、左上角渐进式空间切换器、`NativeTeamPage` 6 层 RBAC 成员/插件锁/回收站管理与插件门禁态）已完成源码实现与前端/SDK 单测及静态门禁检查。
+> 按仓库本地开发边界，Rust 编译与集成测试（`cargo check`/`cargo test`/`embed.rs`）、跨平台实机联调、Windows 运行核验及各具体业务插件的 `sync.*` 集合注册尚未在本地执行或全部接入，待 CI 编译与真实环境联调验证。
 
 ## 1. 为什么不能直接照搬 `shardbrowser-team-server`
 
@@ -16,13 +16,15 @@
 
 ## 2. 模块划分
 
-| 模块路径                          | Crate / 包名             | 职责                                                                                                                                        |
-| --------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/sync-wire`              | `raccoon-sync-wire`      | 零域名/零证书 `raccoon-tls/1` HTTP Upgrade → Ed25519 Raw Public Key TLS 1.3（RFC 7250）握手、公钥固定（`Pin`）与 `/wire/vouch` 令牌持有证明 |
-| `packages/sync-model`             | `raccoon-sync-model`     | 命名空间/集合/ID 校验、6 层特异性 RBAC 决策引擎（`decide`）及通用元数据信封 `RecordSummary`（含跨实体引用 `refs` 与附件引用 `blobs`）       |
-| `apps/sync-server`                | `raccoon-sync-server`    | 自托管同步与团队协作服务端二进制及可嵌入测试库（`TestServer`），管理 `sync.sqlite`（WAL）与 `server.key`                                    |
-| `apps/sync-server/Dockerfile`     | 容器构建定义             | `rust:1.93-bookworm` 多阶段编译 + `gcr.io/distroless/cc-debian12:nonroot` 最小运行时镜像                                                    |
-| `packages/plugin-sdk/src/sync.ts` | `@nexus/plugin-sdk/sync` | 面向任意 Raccoon 插件的宿主私有同步适配器契约（`createPluginSyncAdapter`、确定性规范化 SHA-256 摘要与分阶段 CAS 附件读写）                  |
+| 模块路径                                     | Crate / 包名             | 职责                                                                                                                                        |
+| -------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/sync-wire`                         | `raccoon-sync-wire`      | 零域名/零证书 `raccoon-tls/1` HTTP Upgrade → Ed25519 Raw Public Key TLS 1.3（RFC 7250）握手、公钥固定（`Pin`）与 `/wire/vouch` 令牌持有证明 |
+| `packages/sync-model`                        | `raccoon-sync-model`     | 命名空间/集合/ID 校验、6 层特异性 RBAC 决策引擎（`decide`）及通用元数据信封 `RecordSummary`（含跨实体引用 `refs` 与附件引用 `blobs`）       |
+| `apps/sync-server`                           | `raccoon-sync-server`    | 自托管同步与团队协作服务端二进制及可嵌入测试库（`TestServer`），管理 `sync.sqlite`（WAL）与 `server.key`                                    |
+| `apps/sync-server/Dockerfile`                | 容器构建定义             | `rust:1.93-bookworm` 多阶段编译 + `gcr.io/distroless/cc-debian12:nonroot` 最小运行时镜像                                                    |
+| `packages/plugin-sdk/src/sync.ts`            | `@nexus/plugin-sdk/sync` | 面向任意 Raccoon 插件的宿主私有同步适配器契约（`createPluginSyncAdapter`、确定性规范化 SHA-256 摘要与分阶段 CAS 附件读写）                  |
+| `apps/desktop/src-tauri/src/core/team_sync/` | Tauri 原生分舱同步宿主   | `v2/`（个人）与 `v2/teams/<pubkey_hash>/`（多团队）物理隔离、`raccoon-tls/1` 客户端、SQLite 插件离线暂存与 25 条 `raccoon_*` 命令           |
+| `apps/desktop-v2/src/raccoon/team-sync/`     | 桌面前端同步与团队工作区 | 渐进式空间切换器、「设置 → 同步」三阶配置、6 层特异性 RBAC 权限编辑器、插件最低版本锁定与团队回收站页面                                     |
 
 ## 3. 容器化自托管部署契约
 
@@ -77,9 +79,11 @@ docker run -d \
 
 ### 6.1 增量变更流（`seq`）与乐观并发（`base_revision`）
 
-- 每个 `space` 维护严格单调递增的 `space_sequences.seq`。每次记录写入、删除墓碑、回收站恢复/清理或二进制提交都会推进 `seq`。
-- 客户端可通过 `GET /me/changes?since=<seq>&namespace=<opt>&limit=<n>`（及团队侧 `GET /changes`）仅拉取上次游标之后的增量变更，再配合 `POST .../batch-get` 与 `POST .../batch-put` 批量同步数千条插件记录。
-- 每条记录维护独立 `revision`（新建为 `1`），写入或删除携带 `base_revision`：不匹配时返回 `409 Conflict`（`code: "stale"` 并附带 `current_revision`），`base_revision = 0` 表示仅允许新建。
+- **增量变更流（`seq`）、乐观并发（`base_revision`）与跨集合原子事务包（`bundle`）**：
+  - 每个 `space` 维护严格单调递增的 `space_sequences.seq`。每次记录写入、删除墓碑、回收站恢复/清理或二进制提交都会推进 `seq`。
+  - 客户端可通过 `GET /me/changes?since=<seq>&namespace=<opt>&limit=<n>`（及团队侧 `GET /changes`）仅拉取上次游标之后的增量变更，配合 `POST .../batch-get` 与 `POST .../batch-put` 批量同步数千条插件记录。
+  - 每条记录维护独立 `revision`（新建为 `1`），写入或删除携带 `base_revision`：不匹配时返回 `409 Conflict`（`code: "stale"` 并附带 `current_revision`），`base_revision = 0` 表示仅允许新建。
+  - 跨命名空间/跨集合的复合变更（如新建 Profile 同时写入 Folder、标签与多条插件绑定）使用 `POST /bundle` 与 `POST /me/bundle`（单次上限 `500` 条操作）；跨空间依赖闭包发布或归档使用 `POST /me/bundle-to-team` 与 `POST /bundle-to-me`（支持 `mode: "move" | "copy"` 及可选 `target_id` 重映射）。所有操作在单个 SQLite 事务内执行，任一条失败（权限不足、版本冲突、租约占用等）整包回滚并返回精确 `failed_index` 与 `item_code`，杜绝半截孤儿数据。
 
 ### 6.2 通用独占设备租约（`leases`）
 
@@ -122,3 +126,75 @@ docker run -d \
 - `sync.records.apply`：入站先校验 `schemaVersion`、单条大小预算（`512 KiB`）与集合 Zod Schema，再执行幂等 `upsert` 或 `makeConflictCopy`
 - `sync.records.delete`：按远端删除墓碑移除本机对应记录
 - `sync.blobs.read` / `sync.blobs.write`：通过宿主受控临时文件路径导入导出大体积二进制附件，避免阻塞或撑爆 `1 MiB` stdio JSON 行通道
+
+### 6.5 插件最低版本与 Schema 锁定（`plugin_requirements`）
+
+- 服务端 `plugin_requirements` 表按 `(space, plugin_id)` 持久化 `{ min_plugin_version, min_schema_version, updated_at, updated_by }`（只升不降），提供 `GET /plugins`、`GET /admin/plugins`、`PUT /admin/plugins/:plugin_id` 以及个人空间 `GET /me/plugins`、`PUT /me/plugins/:plugin_id`。
+- 任何写入 `plugin:<plugin_id>` 的记录若 `summary.schema_version < min_schema_version` 或携带的 `summary.plugin_version < min_plugin_version`（按 SemVer 2.0 优先级比较），服务端直接拒绝并返回 `409 Conflict`（`code: "plugin_outdated"`，附带 `plugin_requirement` 详情）。
+- **多团队防误锁规则**：在 `team` 空间内，**仅团队管理员（`admin`）** 有权通过显式锁定接口或写入高版本记录抬升该团队的 `min_schema_version`；普通成员若因加入其他团队而安装了跨大版本 Schema 的新版插件，在当前团队管理员升级前尝试写入更高 `schema_version` 时会被拒绝（`409 plugin_schema_locked`），防止单个成员意外锁死同团队其他低版本成员。
+
+---
+
+## 8. 桌面客户端多团队物理分舱与产权契约（已定稿蓝图）
+
+Raccoon 的核心浏览器环境与 13+ 个常驻插件之间存在双向引用网（`Profile UUID` ⇄ 账号池 / 代理池 / 商品库 / 虚拟卡 / 邮箱 / Sales Agent），因此**不在同一数据库内按单条记录混装个人与团队数据**，而是采用 **「底层按产权物理分舱，舱内核心与插件一刀切」**：
+
+### 8.1 磁盘目录与多团队唯一标识
+
+```text
+app_data_dir/
+├── kernels/                            # [全局共享] 受管浏览器内核二进制，只装一份
+├── plugins/installed/                  # [全局共享] 插件程序包 + 本机设备卡密租约，只装一份
+├── v2/teams.json                       # [本机独占] 已加入团队清单、各自服务端公钥指纹与当前活跃舱
+├── v2/local/                           # [个人永久舱] 产权归本机，永不被团队覆盖或自动删除
+│   ├── raccoon.sqlite
+│   ├── browser_profiles/
+│   └── plugins_storage/<plugin_id>/
+└── v2/teams/<server_pubkey_hash>/      # [团队受控舱] 产权归对应团队服务端，支持同时加入 N 个团队
+    ├── raccoon.sqlite                  # 含 core 同步表与插件离线同步缓冲表（Staging）
+    ├── browser_profiles/
+    └── plugins_storage/<plugin_id>/
+```
+
+1. **防撞库主键**：每个已加入团队在本地以 `raccoon-tls/1` 握手验证的服务端 **Ed25519 公钥哈希** 作为唯一目录键，防不同自建服务器同名或伪造 `server_id` 冲突；同一服务端重发邀请码粘贴时原地更新凭证，不产生重复条目。
+2. **单活跃舱（Single-Active-Space）**：无论加入多少个团队，同一时刻仅挂载当前选中空间的 SQLite、`/live` WebSocket 与 1 套 Node 插件子进程，其余团队零内存、零网络休眠；切换空间前若存在运行中受管窗口或自动化/Agent 任务，提示统一关闭保存会话并释放租约后再切换。
+3. **渐进式界面**：未创建或加入任何团队时，界面完全隐藏空间切换器；加入 1~N 个团队后，仅在侧边栏顶栏显示 `个人工作台 ⇄ 团队列表` 下拉胶囊，侧边栏底栏继续专职切换当前舱内的浏览器接入实例 `Workspace（connectionId）`。
+
+### 8.2 加入、离团/被踢、解散与回收站全生命周期
+
+- **已有旧数据成员加入团队**：自动新建并切入独立的 `v2/teams/<pubkey_hash>/`；原有的 `v2/local/` 私人数据与插件存储原封不动保留，不要求清空本地数据，也不会误推至团队服。
+- **单窗口密码锁隔离**：个人单品密码锁（`ProfileVault` 等 `EncryptionMode::is_personal_only()`）仅限 `v2/local/` 使用；服务端在入口层拒绝未解锁的单品密码锁记录进入 `team` 空间（`400 personal_only_encryption`）。
+- **退出团队或被踢（`revoked`）**：仅执行本地 `v2/teams/<pubkey_hash>/` 纯文件目录擦除并切回活跃空间，**严禁在退团/擦除流程调用 AdsPower / 比特浏览器等外部厂商的远端删除接口**；团队 A 被踢或停服不影响正在使用的团队 B 与个人舱。无 `take_out` 权限的成员在团队舱内禁用窗口/配置/插件导出。
+- **建团发布与团队解散归档**：管理员建团发布资产使用 `POST /me/bundle-to-team`（或 `POST /bundle`），解散关服前使用 `POST /bundle-to-me`（`mode: "copy"` 配合新 UUID `target_id` 重映射）将全量核心与插件资产原子归档回 `v2/local/`；**严禁跨团队（团队 A ⇄ 团队 B）直接互导数据**。
+- **团队回收站与插件解绑时机**：Profile 移入团队回收站（30 天保留期）期间保留插件绑定记录并投影为软挂起态，恢复时关联无损；仅当回收站记录被彻底销毁（`DELETE /trash/...` 或到期清理 `trash-purged`）时才触发 `window.detach`。
+
+### 8.3 第一方付费插件在多人团队中的授权边界
+
+- **按每台设备（席位）独立验签**：客户端 `PluginHost` 始终只信任官方授权网关（`gate.ca-cqt.cfd`，见[第一方插件卡密授权](53-plugin-card-licensing.md)）对本机 `devicePublicKey` 签发的租约；自托管 `raccoon-sync-server` 不具备绕过或替代本机卡密验签的权限。本机激活一次插件卡密，可在该电脑的个人舱与所有已加入团队舱中通用。
+- **未安装 / 未授权 / 低版本降级表现**：员工电脑未安装、未激活卡密或版本低于团队 `min_plugin_version` 时，Rust 宿主仍将远端 `plugin:<id>` 记录拉取存入团队舱 SQLite Staging 缓冲表（待安装激活后自动重放灌入），前台仅锁定该插件页面与调用能力；若某团队 Profile 绑定了 `studio.proxy-pool` 代理条目而本机未安装/未授权 `proxy-pool`，按必需窗口代理红线阻断该窗口启动并给出明确安装激活提示。
+
+### 8.4 个人同步与发布到团队的用户契约（2026-12-03 当前实现）
+
+- **个人多设备同步默认手动**：`SyncKindsConfig::default()` 为 `profiles: "selected"`、`proxies: "bound"`；只有 `sync_profile_opt_in` 中的 Profile 会上传。曾上传过（`sync_ledger` 有行）不再使其继续同步或显示已同步标记；从同一用户其他设备拉取到的 Profile 自动加入 opt-in，除非本机 `sync_profile_opt_out` 明确停止。开启「自动同步全部配置」需确认，开启期间每次进入个人工作台弹出全局提醒，可一键改回手动。
+- **右键入口**：个人工作台配置右键/批量菜单提供「在电脑间同步此配置 / 停止同步」「删除云端副本」「同步到团队…」「从团队中删除」。表格名称前为个人同步标记，名称后的团队图标表示该 Raccoon UUID 已存在于某个已加入团队（`raccoon_team_profile_membership` 实时读取团队 `/records/core/profiles`）。
+- **删除云端副本**：`raccoon_profile_sync_remove_remote` 停止同步并 `DELETE /me/records/core/profiles/{id}`；本机先写 `sync_remote_removed` 标记，changefeed 回传的删除只清标记、不删除本机 Profile；同一用户其他设备收到删除后会移除其同步副本。自动同步全部开启时禁用（否则会立即重新上传）。
+- **发布到团队是一次性复制**：只携带所选 Profile 及其接入、文件夹、标签和绑定代理（`publish_scope`），不再推送整库。之后个人修改需再次「同步到团队」，团队修改不回流个人。本机在 `team_publish_ledger` 记录每次发布的内容摘要；再次发布前 `raccoon_team_publish_preview` 比较团队当前摘要，团队成员改过（`team_changed`）时必须显式勾选覆盖，后端在未传 `overwrite_team_changes` 时同样拒绝。成员权限按缓存的 grants 预检 `create`，最终以服务端为准。
+- **从团队中删除**：`raccoon_team_unpublish_profiles` 只删除团队副本（进入团队回收站），不调用厂商删除接口、不影响个人 Profile。
+- **同步记录**：每个空间 SQLite 的 `sync_activity` 保留最近 500 条上传、拉取、远端删除、发布、从团队删除、删除云端副本记录及原因，在「设置 → 同步」展示最近 100 条，只存本机。
+- **服务端审计日志**：`raccoon-sync-server` 以 INFO 记录每个请求的方法、路径、状态与耗时（不记录请求头与正文），并为每次 bundle 写入一行 `bundle applied`（空间、成员、设备、按集合计数），可用 `docker logs raccoon-sync` 查看；需重建镜像后生效。
+
+---
+
+## 9. 待办事项清单（TODO Roadmap）
+
+- **[P0 TODO] 外部商业浏览器（AdsPower / 比特浏览器）团队引导与厂商 RBAC 协同**：
+  - AdsPower、比特浏览器本身具备独立商业账号与团队 RBAC 权限体系；需设计专门的团队 Workspace 引导界面与本机厂商账号/团队归属校验流程，避免与厂商自有权限规则冲突或误连私人厂商账号。
+- **[下一阶段] 桌面客户端与前端接线**：
+  - 在 `apps/desktop/src-tauri` 落地 `v2/local` + `v2/teams/<pubkey_hash>` 分舱管理器、SQLite 插件同步 Staging 表与 `raccoon-sync-wire` 客户端同步循环；
+  - 在 `apps/desktop-v2` 接通原生 `Sync` 设置页（含插件同步开关与多厂商说明）、顶栏多团队渐进式切换器、`TeamPage` 与对齐 6 层 `Scope` 的 `RightsDialog`。
+- **[安全加固延后 TODO]（本阶段暂不实施，预留演进位）**：
+  - `TODO-SEC-1`（离线防拷贝）：团队舱本地缓存改用 `/permission` 实时鉴权下发的内存会话密钥密封，防止成员断网直接从磁盘拷走 `v2/teams/<pubkey_hash>/` 明文文件。
+  - `TODO-SEC-2`（运行态即时回收）：收到 `/live` 的 `Revoked` / `switched_off` 或撤回当前窗口 `start` 权限时，立即终止该团队舱名下已打开的受管浏览器进程与自动化/Agent 任务，且禁止回写覆盖服务端会话。
+  - `TODO-SEC-3`（细粒度运行态隔离）：授予 `start` 但未授予 `session` / `read` 权限时，在 Rust 原生门禁层屏蔽 CDP 远程调试端点暴露并对前端/本地网关脱敏敏感凭据字段。
+- **[P2 商业演进 TODO] 多席位团队卡密**：
+  - 基于 `gate.ca-cqt.cfd` D1 `licenses.max_devices` 支持多设备席位团队卡密与成员离团自动释放本机席位。

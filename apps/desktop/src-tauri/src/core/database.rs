@@ -141,6 +141,11 @@ pub fn open_database(path: &Path) -> Result<Connection, String> {
                     | "profile_templates"
                     | "profile_activity"
                     | "workbench_settings"
+                    | "sync_meta"
+                    | "sync_ledger"
+                    | "sync_profile_opt_out"
+                    | "sync_plugin_staging"
+                    | "sync_plugin_requirements"
             )
         }) {
             return Err("此数据库不是 Raccoon 0.2 工作区，旧数据需通过独立工具迁移".into());

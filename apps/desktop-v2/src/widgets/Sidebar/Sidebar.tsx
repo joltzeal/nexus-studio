@@ -1189,7 +1189,7 @@ export function Sidebar() {
       // A white panel on the gray ground, beside the page's (borderless,
       // owner 2026-10-01): no line between them.
       className={cn(
-        'white-surface relative isolate flex min-h-0 flex-col overflow-hidden rounded-panel bg-bg-white-0',
+        'white-surface flex min-h-0 flex-col rounded-panel bg-bg-white-0',
         sidebarWidthClass(compact),
       )}
       // Shift+F10 or the Menu key on an item: its menu, under the item

@@ -25,6 +25,9 @@ import { isNativeRaccoon } from "../../raccoon/runtime";
 import { workspace } from "../../raccoon/store";
 import { openNativeAttachProfiles } from "../../raccoon/attach/store";
 import { launchNativeHeadless } from "../../raccoon/profile-adapter";
+import { useRaccoonSpace } from "../../raccoon/team-sync/store";
+import { teamSyncApi } from "../../raccoon/team-sync/api";
+import { mayPublishTo } from "../../raccoon/team-sync/rbac";
 import {
   nativeBitBrowserArrange,
   nativeBitBrowserClearCache,
@@ -103,6 +106,86 @@ const stopFirst = (s: Subject) =>
     : null;
 const activeNativeProvider = () =>
   workspace.state.connections.find((row) => row.id === workspace.state.connectionId)?.providerId ?? null;
+
+const raccoonSpace = () => useRaccoonSpace.getState();
+const inNativePersonal = () => isNativeRaccoon() && raccoonSpace().state?.activeSpace.kind === "personal";
+const personalSyncConnected = () => inNativePersonal() && Boolean(raccoonSpace().state?.personalSync);
+const usableTeams = () => (raccoonSpace().state?.teams ?? []).filter((team) => !team.revoked && !team.needsInvite);
+
+/// Raccoon's own per-profile switch for personal sync; answers the ids that failed.
+async function setNativeProfileSync(list: ProfileMeta[], on: boolean): Promise<string[]> {
+  const ids = list.map((p) => p.id);
+  if (ids.length === 0) return [];
+  const name = list.length === 1 ? list[0].name : "";
+  try {
+    await teamSyncApi.profileSyncSet(ids, on);
+    await raccoonSpace().refreshBadges();
+    await workspace.refresh().catch(() => {});
+    if (on) toast.ok(ids.length === 1 ? t("profileSync.onOne", { name }) : t("profileSync.onMany", { n: ids.length }));
+    else toast.ok(ids.length === 1 ? t("profileSync.offOne", { name }) : t("profileSync.offMany", { n: ids.length }), { detail: t("profileSync.offDetail") });
+    return [];
+  } catch (e) {
+    toast.fail({ title: on ? t("profileSync.onFailed") : t("profileSync.offFailed"), detail: e, subject: name || undefined });
+    return ids;
+  }
+}
+
+/// Deletes the personal sync server's copies after one confirmation; answers the ids that failed.
+async function removeRemoteCopies(list: ProfileMeta[]): Promise<string[]> {
+  const ids = list.map((p) => p.id);
+  if (ids.length === 0) return [];
+  const ok = await confirmModal({
+    title: t("raccoon.teamSync.removeRemoteConfirmTitle", { n: ids.length }),
+    message: t("raccoon.teamSync.removeRemoteConfirmMessage"),
+    confirmLabel: t("raccoon.teamSync.removeRemoteConfirm"),
+    danger: true,
+  });
+  if (!ok) return [];
+  try {
+    const badges = await teamSyncApi.profileSyncRemoveRemote(ids);
+    useRaccoonSpace.setState({ badges });
+    await workspace.refresh().catch(() => {});
+    const left = ids.filter((id) => badges[id]?.remote);
+    const done = ids.length - left.length;
+    if (done > 0) toast.ok(t("raccoon.teamSync.removeRemoteDoneToast", { n: done }));
+    if (left.length > 0) toast.fail({ title: t("raccoon.teamSync.removeRemoteFailed"), detail: t("raccoon.teamSync.removeRemotePartial", { n: left.length }) });
+    return left;
+  } catch (e) {
+    toast.fail({ title: t("raccoon.teamSync.removeRemoteFailed"), detail: e });
+    return ids;
+  }
+}
+
+/// Removes the team copies of the given personal profiles from every joined team
+/// holding them, after one confirmation; answers the ids that failed.
+async function unpublishFromTeams(ids: string[]): Promise<string[]> {
+  const membership = raccoonSpace().teamMembership;
+  const byTeam = new Map<string, string[]>();
+  for (const id of ids) for (const team of membership[id] ?? []) byTeam.set(team, [...(byTeam.get(team) ?? []), id]);
+  const held = [...new Set([...byTeam.values()].flat())];
+  if (held.length === 0) return [];
+  const names = usableTeams().filter((team) => byTeam.has(team.id)).map((team) => team.name).join("、");
+  const ok = await confirmModal({
+    title: t("raccoon.teamSync.unpublishConfirmTitle", { n: held.length }),
+    message: t("raccoon.teamSync.unpublishConfirmMessage", { teams: names }),
+    confirmLabel: t("raccoon.teamSync.unpublishConfirm"),
+    danger: true,
+  });
+  if (!ok) return [];
+  const removed = new Set<string>();
+  let failure: unknown = null;
+  for (const [teamId, teamIds] of byTeam) {
+    try {
+      for (const id of await teamSyncApi.teamUnpublishProfiles(teamId, teamIds)) removed.add(id);
+    } catch (e) {
+      failure ??= e;
+    }
+  }
+  await raccoonSpace().refreshTeamMembership();
+  if (removed.size > 0) toast.ok(t("raccoon.teamSync.unpublishedToast", { n: removed.size }));
+  if (failure) toast.fail({ title: t("raccoon.teamSync.unpublishFailed"), detail: failure });
+  return held.filter((id) => !removed.has(id));
+}
 
 /// Every run follows the registry's contract (`Command.run`): the ids a run
 /// answers with are the ones that failed, which its own toast already names,
@@ -393,10 +476,11 @@ export const PROFILE_COMMANDS: readonly Command[] = [
   {
     // Personal sync, on the rows it can carry (they have `sync`: the personal
     // space, while connected). Every profile syncs while All profiles is on.
+    // Raccoon carries its own (raccoon.profile.sync below): this one is the preview's.
     ...LIST, id: "profile.sync", scope: "selection", group: "organize", icon: SyncedIcon,
     label: (n) => (n > 1 ? t("commands.syncProfiles") : t("commands.syncProfile")),
     surfaces: ["rowMenu", "bulkMore", "palette", "paletteActions", "peekMenu"],
-    when: (s) => syncConnected() && metas(s).some((p) => p.sync && !p.sync.on),
+    when: (s) => !isNativeRaccoon() && syncConnected() && metas(s).some((p) => p.sync && !p.sync.on),
     // A protected one stays on this computer (the backend refuses it).
     disabled: (s) => noneMay(metas(s).filter((p) => p.sync && !p.sync.on), lockedRefusal),
     run: (s) => setProfilesSync(metas(s).filter((p) => p.sync && !p.sync.on && !isProtected(p)).map((p) => p.id), true),
@@ -405,7 +489,7 @@ export const PROFILE_COMMANDS: readonly Command[] = [
     ...LIST, id: "profile.stopSync", scope: "selection", group: "organize", icon: SyncOffIcon,
     label: () => t("commands.stopSyncing"),
     surfaces: ["rowMenu", "bulkMore", "palette", "paletteActions", "peekMenu"],
-    when: (s) => syncConnected() && metas(s).some((p) => p.sync?.on),
+    when: (s) => !isNativeRaccoon() && syncConnected() && metas(s).some((p) => p.sync?.on),
     disabled: (s) => {
       // On for all of them: it cannot be turned off one by one.
       if (useSync.getState().state?.kinds.profiles === "all") return t("commands.syncAllOn");
@@ -416,6 +500,63 @@ export const PROFILE_COMMANDS: readonly Command[] = [
       return null;
     },
     run: (s) => setProfilesSync(metas(s).filter((p) => p.sync?.on).map((p) => p.id), false),
+  },
+  {
+    // Raccoon personal sync is manual by default: a profile syncs to the person's
+    // other computers only once picked here (or while "sync all" is on).
+    ...LIST, id: "raccoon.profile.sync", scope: "selection", group: "organize", icon: SyncedIcon,
+    label: (n) => (n > 1 ? t("commands.syncProfiles") : t("commands.syncProfile")),
+    surfaces: ["rowMenu", "bulkMore", "palette", "paletteActions", "peekMenu"],
+    when: (s) => personalSyncConnected() && metas(s).some((p) => p.sync && !p.sync.on),
+    disabled: (s) => noneMay(metas(s).filter((p) => p.sync && !p.sync.on), lockedRefusal),
+    run: (s) => setNativeProfileSync(metas(s).filter((p) => p.sync && !p.sync.on && !isProtected(p)), true),
+  },
+  {
+    ...LIST, id: "raccoon.profile.stopSync", scope: "selection", group: "organize", icon: SyncOffIcon,
+    label: () => t("commands.stopSyncing"),
+    surfaces: ["rowMenu", "bulkMore", "palette", "paletteActions", "peekMenu"],
+    when: (s) => personalSyncConnected() && metas(s).some((p) => p.sync?.on),
+    disabled: () => (raccoonSpace().state?.kinds.profiles === "all" ? t("commands.syncAllOn") : null),
+    run: (s) => setNativeProfileSync(metas(s).filter((p) => p.sync?.on), false),
+  },
+  {
+    // Stop syncing and delete the copy on the personal sync server (a mistaken
+    // upload, or a profile that should not leave this computer). The local profile stays.
+    ...LIST, id: "raccoon.profile.removeRemote", scope: "selection", group: "organize", icon: DeleteIcon,
+    danger: true,
+    label: () => t("raccoon.teamSync.removeRemoteCommand"),
+    surfaces: ["rowMenu", "bulkMore", "palette", "paletteActions", "peekMenu"],
+    when: (s) => personalSyncConnected() && metas(s).some((p) => p.sync?.remote),
+    disabled: () => (raccoonSpace().state?.kinds.profiles === "all" ? t("raccoon.teamSync.removeRemoteAllOn") : null),
+    run: (s) => removeRemoteCopies(metas(s).filter((p) => p.sync?.remote)),
+  },
+  {
+    // Copies the picked personal profiles (with only their folder, tags, proxy
+    // and workspace) into a joined team; the dialog picks which team.
+    ...LIST, id: "raccoon.profile.publishTeam", scope: "selection", group: "organize", icon: UploadIcon,
+    focusAfter: true,
+    label: () => t("raccoon.teamSync.publishProfileCommand"),
+    surfaces: ["rowMenu", "bulkMore", "palette", "paletteActions", "peekMenu"],
+    when: (s) => inNativePersonal() && usableTeams().length > 0 && personalRows(s),
+    disabled: (s) =>
+      metas(s).every(isProtected)
+        ? t("raccoon.teamSync.publishProtectedRefusal")
+        : usableTeams().some((team) => mayPublishTo(team, workspace.state.connectionId))
+          ? null
+          : t("raccoon.teamSync.publishNoPermission"),
+    run: (s) => {
+      raccoonSpace().setPublishModal(true, metas(s).filter((p) => !isProtected(p)).map((p) => p.id));
+    },
+  },
+  {
+    // Only the team's copy goes: the personal profile, its browser data and
+    // vendor environment stay as they are.
+    ...LIST, id: "raccoon.profile.unpublishTeam", scope: "selection", group: "organize", icon: DeleteIcon,
+    danger: true,
+    label: () => t("raccoon.teamSync.unpublishProfileCommand"),
+    surfaces: ["rowMenu", "bulkMore", "palette", "paletteActions", "peekMenu"],
+    when: (s) => inNativePersonal() && s.ids.some((id) => (raccoonSpace().teamMembership[id] ?? []).length > 0),
+    run: (s) => unpublishFromTeams(s.ids),
   },
   {
     // A profile's own password (#127): offered while Settings allows it, on this computer's own profiles.

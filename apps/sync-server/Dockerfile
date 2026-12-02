@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Self-hosted Raccoon Sync Server container image.
 # Build from the repository root:
 #   docker build -f apps/sync-server/Dockerfile -t raccoon-sync-server .
@@ -11,7 +10,8 @@
 #     -e RACCOON_SYNC_DATA_DIR=/data \
 #     ghcr.io/raccoon/raccoon-sync-server:latest
 
-FROM rust:1.93-bookworm AS build
+ARG RUST_IMAGE=rust:1.93-bookworm
+FROM ${RUST_IMAGE} AS build
 WORKDIR /src
 COPY packages/sync-model packages/sync-model
 COPY packages/sync-wire packages/sync-wire

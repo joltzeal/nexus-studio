@@ -49,6 +49,8 @@ export type ProfileSync = {
   /** Unix seconds that device last checked in. */
   seen_at?: number;
   conflict?: boolean;
+  /** Raccoon: a copy exists on the sync server, whether or not it still syncs. */
+  remote?: boolean;
 };
 
 /** An invite's server and token, or a joined team's server. */

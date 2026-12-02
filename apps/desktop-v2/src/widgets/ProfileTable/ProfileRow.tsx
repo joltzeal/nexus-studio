@@ -69,6 +69,7 @@ import { FolderChip } from '../../shared/ui/FolderChip'
 import { menuItemsFor, profileRowSubject } from '../../features/commands'
 import { command } from '../../shared/commands'
 import { isNativeRaccoon } from '../../raccoon/runtime'
+import { TeamCopyMark } from '../../raccoon/team-sync/TeamCopyMark'
 import { nativeCommandReason } from '../../raccoon/command-policy'
 import { pointerMoved } from '../../shared/lib/pointer'
 import { rowFill } from '../../shared/ui/rowFill'
@@ -474,6 +475,42 @@ export const ProfileRow = memo(function ProfileRow({
               />
             ) : (
               <>
+                {p.sync &&
+                  (p.sync.on ? (
+                    // Before the name (owner, 2026-12-03). While personal sync is
+                    // connected every row keeps this slot, so names still start at
+                    // one x whether a row syncs or not (CRAFT-15).
+                    <Tooltip
+                      content={
+                        p.sync.conflict
+                          ? t('profileRow.syncedConflict')
+                          : t('profileRow.synced')
+                      }
+                      warm={false}
+                      delay={700}
+                    >
+                      <span
+                        data-synced={p.sync.conflict ? 'conflict' : 'on'}
+                        className={cn(
+                          'inline-flex shrink-0',
+                          p.sync.conflict ? 'text-warning-base' : 'text-icon-soft-400',
+                        )}
+                      >
+                        {p.sync.conflict ? (
+                          <SyncConflictIcon aria-hidden="true" className="size-3.5" />
+                        ) : (
+                          <SyncedIcon aria-hidden="true" className="size-3.5" />
+                        )}
+                        <span className="sr-only">
+                          {p.sync.conflict
+                            ? t('profileRow.syncedConflict')
+                            : t('profileRow.synced')}
+                        </span>
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    <span aria-hidden="true" className="inline-flex size-3.5 shrink-0" />
+                  ))}
                 {/* Name is as wide as its names need (owner, 2026-09-30): a
                     rare long one is cut, and shows whole on hover. */}
                 <Tooltip content={p.name} whenTruncated warm={false} delay={700}>
@@ -502,38 +539,9 @@ export const ProfileRow = memo(function ProfileRow({
                     </span>
                   </Tooltip>
                 )}
-                {p.sync?.on && (
-                  // Synced across the person's devices: said by word too, for a screen reader.
-                  // A conflict copy has its own glyph and warns not to run it beside the original.
-                  <Tooltip
-                    content={
-                      p.sync.conflict
-                        ? t('profileRow.syncedConflict')
-                        : t('profileRow.synced')
-                    }
-                    warm={false}
-                    delay={700}
-                  >
-                    <span
-                      data-synced={p.sync.conflict ? 'conflict' : 'on'}
-                      className={cn(
-                        'inline-flex shrink-0',
-                        p.sync.conflict ? 'text-warning-base' : 'text-icon-soft-400',
-                      )}
-                    >
-                      {p.sync.conflict ? (
-                        <SyncConflictIcon aria-hidden="true" className="size-3.5" />
-                      ) : (
-                        <SyncedIcon aria-hidden="true" className="size-3.5" />
-                      )}
-                      <span className="sr-only">
-                        {p.sync.conflict
-                          ? t('profileRow.syncedConflict')
-                          : t('profileRow.synced')}
-                      </span>
-                    </span>
-                  </Tooltip>
-                )}
+                {isNativeRaccoon() && p.origin !== 'team' ? (
+                  <TeamCopyMark profileId={p.id} />
+                ) : null}
               </>
             )}
           </div>

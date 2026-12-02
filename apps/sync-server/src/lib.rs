@@ -38,8 +38,9 @@ use tokio_rustls::TlsAcceptor;
 
 pub use raccoon_sync_model::{
     Action, BlobLink, CORE_NAMESPACE, Decision, EncryptionMode, EntityLink, Grant,
-    PLUGIN_NAMESPACE_PREFIX, RecordSummary, SYNC_NAMESPACE, Scope, Target, core_collections,
-    decide, plugin_namespace,
+    PLUGIN_NAMESPACE_PREFIX, PluginRequirement, RecordSummary, SYNC_NAMESPACE, Scope, Target,
+    compare_plugin_versions, core_collections, decide, is_valid_plugin_version,
+    plugin_id_from_namespace, plugin_namespace,
 };
 
 pub const DEFAULT_TRASH_DAYS: u64 = 30;

@@ -44,6 +44,7 @@ import { SelectField } from '../shared/ui/SelectField'
 import { useInterfaceSize, INTERFACE_SIZES } from '../shared/model/interfaceSize'
 import { useMotion } from '../shared/model/motion'
 import { NativeAutomationApiSettings } from './automation/ApiSettings'
+import { NativeSyncSettings } from './team-sync/NativeSyncSettings'
 import { CloakBrowserLab } from './CloakBrowserLab'
 import { AliasModeLab } from './AliasModeLab'
 import { CamoufoxLab } from './CamoufoxLab'
@@ -98,12 +99,6 @@ function getCapabilityNote(
     return {
       title: t('raccoon.settings.helperCapTitle'),
       help: t('raccoon.settings.helperCapHelp'),
-    }
-  }
-  if (tab === 'sync') {
-    return {
-      title: t('raccoon.settings.syncCapTitle'),
-      help: t('raccoon.settings.syncCapHelp'),
     }
   }
   return null
@@ -875,6 +870,7 @@ export function NativeSettingsPage() {
             {tab === 'storage' && <NativeInfo storage />}
             {tab === 'about' && <NativeInfo storage={false} />}
             {tab === 'api' && <NativeAutomationApiSettings />}
+            {tab === 'sync' && <NativeSyncSettings />}
             {(() => {
               const note = getCapabilityNote(tab, t)
               return note ? (

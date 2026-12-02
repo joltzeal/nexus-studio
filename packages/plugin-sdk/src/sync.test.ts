@@ -43,6 +43,7 @@ describe('createPluginSyncAdapter', () => {
     const imageSha = 'a'.repeat(64)
 
     const adapter = createPluginSyncAdapter({
+      pluginVersion: '1.3.0',
       collections: [
         {
           collection: 'accounts',
@@ -112,6 +113,7 @@ describe('createPluginSyncAdapter', () => {
         collection: 'accounts',
         label: '账号列表',
         schemaVersion: 1,
+        pluginVersion: '1.3.0',
         conflictStrategy: 'keep_both',
         supportsBlobs: true,
       },
@@ -123,6 +125,7 @@ describe('createPluginSyncAdapter', () => {
       assertAlive: alive,
     })) as SyncRecordIndexItem[]
     expect(indexBefore).toHaveLength(1)
+    expect(indexBefore[0]?.summary.plugin_version).toBe('1.3.0')
     const hashBefore = indexBefore[0]?.contentHash
 
     // Changing local-only `localCheckedAt` must not alter `contentHash`
@@ -194,6 +197,7 @@ describe('createPluginSyncAdapter', () => {
   it('rejects incompatible schema versions, malformed CAS digests, and cancelled calls before mutating storage', async () => {
     const upsert = vi.fn()
     const adapter = createPluginSyncAdapter({
+      pluginVersion: '1.3.0',
       collections: [
         {
           collection: 'items',
@@ -258,5 +262,14 @@ describe('createPluginSyncAdapter', () => {
     ).rejects.toThrow('rpc cancelled')
 
     expect(upsert).not.toHaveBeenCalled()
+  })
+
+  it('validates pluginVersion against SemVer 2.0 at adapter creation time', () => {
+    expect(() =>
+      createPluginSyncAdapter({
+        pluginVersion: 'v1.2',
+        collections: [],
+      }),
+    ).toThrow('Invalid sync pluginVersion')
   })
 })

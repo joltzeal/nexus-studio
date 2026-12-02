@@ -21,6 +21,8 @@ const namespacePattern = /^(?:core|sync|plugin:(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,1
 const collectionPattern = /^(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,63}$/
 const recordIdPattern = /^(?!\.{1,2}$)[^\p{Cc}/\\#?\0]{1,128}$/u
 const sha256Pattern = /^[0-9a-f]{64}$/
+const semverPattern =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/
 
 export const MAX_SYNC_RECORD_JSON_CHARS = 512 * 1024
 export const MAX_SYNC_BATCH_GET = 100
@@ -69,6 +71,7 @@ export const SyncRecordSummarySchema = z
     notes: z.string().max(2000).optional(),
     tags: z.array(z.string().min(1).max(64)).max(64).optional(),
     schema_version: z.number().int().min(1).optional(),
+    plugin_version: z.string().max(64).regex(semverPattern).optional(),
     content_hash: z.string().max(128).optional(),
     encryption: SyncEncryptionModeSchema.optional(),
     refs: z.array(SyncEntityLinkSchema).max(128).optional(),
@@ -91,6 +94,7 @@ export const SyncCollectionDescriptorSchema = z.strictObject({
   collection: z.string().regex(collectionPattern),
   label: z.string().trim().min(1).max(80),
   schemaVersion: z.number().int().min(1),
+  pluginVersion: z.string().max(64).regex(semverPattern).optional(),
   conflictStrategy: SyncConflictStrategySchema,
   supportsBlobs: z.boolean(),
 })
@@ -251,12 +255,19 @@ export interface PluginSyncAdapter {
  * Collections are declared in dependency order (for example `platforms` -> `accounts` -> `bindings`).
  */
 export function createPluginSyncAdapter(options: {
+  readonly pluginVersion?: string
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   readonly collections: readonly PluginSyncCollectionDefinition<any>[]
   readonly blobs?: PluginSyncBlobStore
   readonly invalid?: (message: string) => Error
 }): PluginSyncAdapter {
   const invalid = options.invalid ?? ((message: string) => new Error(message))
+  if (
+    options.pluginVersion !== undefined &&
+    (options.pluginVersion.length > 64 || !semverPattern.test(options.pluginVersion))
+  ) {
+    throw new Error(`Invalid sync pluginVersion: ${options.pluginVersion}`)
+  }
   const byName = new Map<string, PluginSyncCollectionDefinition<unknown>>()
 
   for (const def of options.collections) {
@@ -264,6 +275,9 @@ export function createPluginSyncAdapter(options: {
       collection: def.collection,
       label: def.label,
       schemaVersion: def.schemaVersion,
+      ...(options.pluginVersion === undefined
+        ? {}
+        : { pluginVersion: options.pluginVersion }),
       conflictStrategy: def.conflictStrategy ?? 'server_wins',
       supportsBlobs: options.blobs !== undefined,
     })
@@ -308,6 +322,9 @@ export function createPluginSyncAdapter(options: {
     const summary: SyncRecordSummary = {
       ...baseSummary,
       schema_version: def.schemaVersion,
+      ...(options.pluginVersion === undefined
+        ? {}
+        : { plugin_version: options.pluginVersion }),
       content_hash: contentHash,
     }
     const envelope: SyncRecordEnvelope = {
@@ -334,6 +351,9 @@ export function createPluginSyncAdapter(options: {
             collection: def.collection,
             label: def.label,
             schemaVersion: def.schemaVersion,
+            ...(options.pluginVersion === undefined
+              ? {}
+              : { pluginVersion: options.pluginVersion }),
             conflictStrategy: def.conflictStrategy ?? 'server_wins',
             supportsBlobs: options.blobs !== undefined,
           }))

@@ -740,7 +740,12 @@ pub async fn shardbrowser_cookies_export_to_file(
         // A JSON export must never replace managed databases, kernel files
         // or a Profile's receipts when the user chooses a destination.
         let managed = state.store.root().parent().ok_or_else(storage)?;
-        if directory.starts_with(std::fs::canonicalize(managed).map_err(|_| storage())?) {
+        let shared = state.shared_root();
+        if directory.starts_with(std::fs::canonicalize(managed).map_err(|_| storage())?)
+            || (shared != managed
+                && std::fs::canonicalize(shared)
+                    .is_ok_and(|shared_canon| directory.starts_with(shared_canon)))
+        {
             return Err(BrowserError::new(
                 "invalid_config",
                 "请将 Cookie 导出到应用数据目录以外",

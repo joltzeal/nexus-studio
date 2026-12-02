@@ -7,7 +7,6 @@ export const EMAIL_METHODS = {
     'email.accounts.save',
     'email.accounts.import',
     'email.accounts.remove',
-    'email.accounts.removeMany',
     'email.refresh.queue',
     'email.receive.queue',
     'email.settings.get',
@@ -19,6 +18,7 @@ export const EMAIL_METHODS = {
     'email.authorization.poll',
     'email.authorization.cancel',
   ],
+  removeMany: ['email.accounts.removeMany'],
   targets: ['email.accounts.targets'],
   export: ['email.accounts.export'],
 } as const
