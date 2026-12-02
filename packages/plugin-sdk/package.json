@@ -21,6 +21,11 @@
       "types": "./dist/configuration.d.ts",
       "import": "./dist/configuration.js"
     },
+    "./sync": {
+      "development": "./src/sync.ts",
+      "types": "./dist/sync.d.ts",
+      "import": "./dist/sync.js"
+    },
     "./lifecycle": {
       "development": "./src/lifecycle.ts",
       "types": "./dist/lifecycle.d.ts",

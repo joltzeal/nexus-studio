@@ -1,5 +1,9 @@
 # 桌面发行与应用内更新
 
+## 0.2.23 原生壳层精密网格修复、实验室体验优化、地图密钥兜底与同步基础模块（2026-12-02）
+
+桌面主程序升级至 `0.2.23`：修复 `0.2.22` 原生桌面端壳层（`NativeApplication` 与 `PreviewSidebar`）缺少 `isolation: isolate` 层叠隔离导致 `app.css` 精密微网格落入实色背景下方不可见的问题，并在样式层统一固化定位隔离与圆角裁剪、校准明暗蒙版下限突破 8-bit 屏幕色阶量化截断；重构精简实验室门禁与 CloakBrowser / AliasMode / Camoufox / ShardBrowser 面板交互，CloakBrowser 已存激活码改为状态胶囊展示且不再在前端回显密钥原文；补齐 VInted helper（`studio.address-generator`）构建期 Google Maps API Key 规范化注入及页面 `address.config.get` 运行时读取兜底，同时支持通过编译期环境变量（`RACCOON_MARKET_SALT`、`RACCOON_OFFICIAL_CATALOG_URL`、`RACCOON_PLUGIN_GATE_BASE_URL`、`RACCOON_LAB_GATE_*`）覆盖商店盐值与门禁地址；新增自托管同步服务端（`apps/sync-server`、`packages/sync-wire`、`packages/sync-model`）与插件同步 SDK 契约（`@nexus/plugin-sdk/sync`）。三平台正式安装包与 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.23` 标签全部门禁通过后构建与发布。
+
 ## 0.2.22 修复 Windows Clippy 门禁与完善应用内自动更新缓存（2026-12-02）
 
 `v0.2.21` 在 GitHub Actions 中通过了 macOS（Apple Silicon / Intel）构建与全部三端原生测试，仅因 Windows 分支 `companion_bridge.rs` 的 `#[cfg(windows)]` 嵌套 `if` 触发 `clippy::collapsible_if`（`-D warnings`）未进入最终发布；`v0.2.21` 标签保持原样，主程序升级至 `0.2.22` 修复重发：折叠 Windows 路径归一化条件判断消除 Clippy 告警，同时合入应用内自动更新持久化缓存（`updater-cache` 跨进程原子落盘与验签恢复、升级后自动清理）、10 秒首检加每分钟后台轮询，以及「设置 → 关于」和侧边栏底部的手动检查更新、失败重试与安装重启入口。三平台正式安装包与 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.22` 标签全部门禁通过后构建与发布。

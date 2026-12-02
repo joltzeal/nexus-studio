@@ -2,6 +2,7 @@ import { ADDRESS_PLUGIN_ID, ADDRESS_CAPABILITY } from './model.ts'
 
 export const ADDRESS_METHODS = {
   base: ['address.catalog', 'address.profile'],
+  config: ['address.config.get'],
   saved: ['address.saved.list', 'address.saved.save', 'address.saved.remove'],
   csv: ['address.csv'],
   export: ['address.export'],

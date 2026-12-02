@@ -15,6 +15,21 @@ pub const CATALOG_NAME: &str = "catalog-v2.json";
 const LEGACY_OFFICIAL_CATALOG_URL: &str =
     "https://pub-7a28fdded53a4aa1874d914af7aa06ad.r2.dev/catalog-v2.json";
 pub const OFFICIAL_CATALOG_URL: &str = "https://market.ca-cqt.cfd/catalog-v2.json";
+pub const DEFAULT_PLUGIN_GATE_BASE_URL: &str = "https://gate.ca-cqt.cfd";
+
+pub fn official_catalog_url() -> &'static str {
+    match option_env!("RACCOON_OFFICIAL_CATALOG_URL") {
+        Some(value) if !value.trim().is_empty() => value.trim(),
+        _ => OFFICIAL_CATALOG_URL,
+    }
+}
+
+pub fn official_plugin_gate_base_url() -> &'static str {
+    match option_env!("RACCOON_PLUGIN_GATE_BASE_URL") {
+        Some(value) if !value.trim().is_empty() => value.trim(),
+        _ => DEFAULT_PLUGIN_GATE_BASE_URL,
+    }
+}
 // Directory signing identity allowed to publish reserved first-party plugin IDs.
 #[cfg(not(test))]
 const FIRST_PARTY_CATALOG_IDENTITY: &str =
@@ -147,10 +162,10 @@ impl MarketBinding {
                 && auth.base_url.trim_end_matches('/')
                     == "https://raccoon-plugin-license.maridar.workers.dev"
             {
-                auth.base_url = "https://gate.ca-cqt.cfd".into();
+                auth.base_url = official_plugin_gate_base_url().into();
             }
             return Self {
-                catalog_url: OFFICIAL_CATALOG_URL.into(),
+                catalog_url: official_catalog_url().into(),
                 identity: FIRST_PARTY_CATALOG_IDENTITY.into(),
                 authority,
             };
@@ -402,7 +417,7 @@ impl MarketStore {
         let mut settings: StoreSettings =
             serde_json::from_slice(&bytes).map_err(|_| MarketError::Io)?;
         if settings.store_url.as_deref() == Some(LEGACY_OFFICIAL_CATALOG_URL) {
-            settings.store_url = Some(OFFICIAL_CATALOG_URL.into());
+            settings.store_url = Some(official_catalog_url().into());
         }
         Ok(settings)
     }

@@ -83,6 +83,15 @@ fn embed_windows_test_manifest() {
 }
 
 fn main() {
+    for var in [
+        "RACCOON_MARKET_SALT",
+        "RACCOON_OFFICIAL_CATALOG_URL",
+        "RACCOON_PLUGIN_GATE_BASE_URL",
+        "RACCOON_LAB_GATE_BASE_URL",
+        "RACCOON_LAB_GATE_PUBLIC_KEY",
+    ] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
     build_macos_obs_camera_bridge();
     tauri_build::build();
     embed_windows_test_manifest();

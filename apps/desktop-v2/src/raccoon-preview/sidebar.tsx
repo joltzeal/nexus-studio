@@ -716,7 +716,7 @@ export function PreviewSidebar({
       data-tour="sidebar"
       data-rail={rail || undefined}
       className={cn(
-        'white-surface flex min-h-0 flex-col rounded-panel bg-bg-white-0',
+        'white-surface relative isolate flex min-h-0 flex-col overflow-hidden rounded-panel bg-bg-white-0',
         rail ? 'w-[56px]' : 'w-[232px]',
       )}
       onKeyDown={(e) => {

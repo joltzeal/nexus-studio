@@ -12,8 +12,16 @@ pub const MAX_HEADER_BYTES: usize = 128 * 1024;
 pub const MAX_FILES: usize = 64;
 pub const MAX_PATH_BYTES: usize = 200;
 /// Salt shared with the packer. It never ships inside a package, so a copy of
-/// the store bucket alone cannot be decrypted.
-const MARKET_SALT: &str = include_str!("market.salt");
+/// the store bucket alone cannot be decrypted. Can be overridden at compile time
+/// via `RACCOON_MARKET_SALT`.
+const DEFAULT_MARKET_SALT: &str = include_str!("market.salt");
+
+fn market_salt() -> &'static str {
+    match option_env!("RACCOON_MARKET_SALT") {
+        Some(value) if !value.trim().is_empty() => value.trim(),
+        _ => DEFAULT_MARKET_SALT.trim(),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageError {
@@ -141,7 +149,7 @@ pub fn parse(bytes: &[u8]) -> Result<PackageContents, PackageError> {
 /// The key handed to the plugin loader through `NEXUS_PLUGIN_KEY`. Must stay in
 /// sync with `deriveKey` in `scripts/lib/market-package.mjs`.
 pub fn key_for(plugin_id: &str, version: &str) -> String {
-    digest(format!("{}\n{}\n{}", MARKET_SALT.trim(), plugin_id, version).as_bytes())
+    digest(format!("{}\n{}\n{}", market_salt(), plugin_id, version).as_bytes())
 }
 
 /// Only plain relative paths: no absolute prefix, no parent hop, no separator

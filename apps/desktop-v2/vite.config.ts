@@ -1,10 +1,52 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+const repoRoot = here("../..");
+
+function normalizeBuildSecret(raw: string | undefined): string {
+  if (typeof raw !== "string") return "";
+  let value = raw.trim();
+  if (/^(?:export\s+)?[A-Z][A-Z0-9_]*=/.test(value)) {
+    value = value.replace(/^(?:export\s+)?[A-Z][A-Z0-9_]*=/, "").trim();
+  }
+  if (
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+  return value;
+}
+
+function resolveMapsBuildKey(mode: string): string {
+  const loaded = loadEnv(mode, repoRoot, "");
+  // @ts-expect-error process is a nodejs global
+  const candidates = [
+    // @ts-expect-error process is a nodejs global
+    process.env.VITE_GOOGLE_MAPS_API_KEY,
+    // @ts-expect-error process is a nodejs global
+    process.env.GOOGLE_MAPS_API_KEY,
+    loaded.VITE_GOOGLE_MAPS_API_KEY,
+    loaded.GOOGLE_MAPS_API_KEY,
+  ];
+  for (const candidate of candidates) {
+    const cleaned = normalizeBuildSecret(candidate);
+    if (cleaned) return cleaned;
+  }
+  const slotPath = join(homedir(), ".config/raccoon/vinted-helper/GOOGLE_MAPS_API_KEY");
+  if (existsSync(slotPath)) {
+    const cleaned = normalizeBuildSecret(readFileSync(slotPath, "utf8"));
+    if (cleaned) return cleaned;
+  }
+  return "";
+}
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
@@ -32,10 +74,19 @@ const e2eModulesPlugin = {
 };
 
 // https://vite.dev/config/
-export default defineConfig(async () => {
+export default defineConfig(async ({ mode }) => {
   // A computed specifier: the config bundler must not try to resolve a file that may be gone.
   const mockPlugins = mock && existsSync(MOCK_PLUGIN) ? [(await import(pathToFileURL(MOCK_PLUGIN).href)).mockIpc()] : [];
+  const mapsBuildKey = !mock && !e2eModules ? resolveMapsBuildKey(mode) : "";
   return {
+    envDir: repoRoot,
+    ...(mapsBuildKey
+      ? {
+          define: {
+            "import.meta.env.VITE_GOOGLE_MAPS_API_KEY": JSON.stringify(mapsBuildKey),
+          },
+        }
+      : {}),
     plugins: [tailwindcss(), react(), ...mockPlugins, ...(e2eModules ? [e2eModulesPlugin] : [])],
 
     resolve: {

@@ -64,6 +64,7 @@ flowchart TD
 | `packages/plugin-sdk`                               | 插件 manifest、能力接口、配置迁移、Agent 协议与通用 Profile 面板 UI 协议（`ui.ts`）                 |
 | `packages/browser-runtime`                          | 仅供 CloakBrowser 使用的受管 Node 运行时、代理中继与便携站点状态处理                                |
 | `packages/shardx-sdk` / `packages/automation-mcp`   | ShardBrowser Rust 启动/指纹 SDK 与编译期内嵌导出的本地 stdio MCP 桥接包                             |
+| `apps/sync-server` / `packages/sync-{wire,model}`   | 自托管多端同步与团队服务端、零证书 `raccoon-tls/1` 通道与六层 RBAC 模型（客户端接线待分步完成）     |
 | `extensions/raccoon-virtual-camera`                 | macOS 虚拟摄像头系统扩展工程源码（按需独立构建与安装，不随普通前端脚本自动编译）                    |
 
 共享包均通过公开导出访问，不反向依赖桌面页面源码。手写契约与静态类型检查不等同于自动生成的跨语言绑定或真实厂商运行验证。

@@ -7,11 +7,14 @@ import { randomId } from "./utils";
 // on `tauri://localhost`, where the remote script does not send — and it needs
 // no cookie, no secure context and no third-party script to work.
 
-/** GA4 Web data stream. A measurement id is public by design. */
-const MEASUREMENT_ID = "G-PLHRZ45072";
+/** GA4 Web data stream, configured via `VITE_GA_MEASUREMENT_ID` when enabled. */
+const MEASUREMENT_ID =
+  (import.meta.env.VITE_GA_MEASUREMENT_ID as string | undefined)?.trim() ?? "";
 const ENDPOINT = "https://www.google-analytics.com/g/collect";
 /** Reported as the page: GA4 would otherwise log `tauri://localhost`. */
-const APP_URL = "https://launcher.shardx.com/";
+const APP_URL =
+  (import.meta.env.VITE_ANALYTICS_APP_URL as string | undefined)?.trim() ||
+  "https://raccoon.local/";
 
 const CLIENT_ID_KEY = "shardx-analytics-client-id";
 const SESSION_COUNT_KEY = "shardx-analytics-session-count";
@@ -117,7 +120,7 @@ let lastSection = "";
 let lastSectionAt = 0;
 
 export function initAnalytics(): Promise<void> {
-  if (!analyticsEnabled()) return Promise.resolve();
+  if (!analyticsEnabled() || !MEASUREMENT_ID) return Promise.resolve();
   if (!ready) {
     ready = (async () => {
       version = await getVersion().catch(() => "dev");
@@ -135,7 +138,7 @@ export function initAnalytics(): Promise<void> {
 /** Which part of the launcher is on screen. Sections only — nothing a profile
  *  visits is ever seen here, let alone reported. */
 export async function trackSection(section: string): Promise<void> {
-  if (!analyticsEnabled()) return;
+  if (!analyticsEnabled() || !MEASUREMENT_ID) return;
   const now = Date.now();
   if (section === lastSection && now - lastSectionAt < 1000) return;
   lastSection = section;
@@ -175,7 +178,7 @@ export async function send(
     npa: "1",
     en: name,
     dl: section ? `${APP_URL}${section}` : APP_URL,
-    dt: section ? `ShardBrowser Launcher — ${section}` : "ShardBrowser Launcher",
+    dt: section ? `Raccoon — ${section}` : "Raccoon",
     ul: (navigator.language || "en").toLowerCase(),
     sr: `${screen.width}x${screen.height}`,
     "ep.app_version": version,

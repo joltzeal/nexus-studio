@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveBuildSecret } from './build-secrets.mjs'
 
 /**
  * Container read by the desktop host. It is deliberately dull: a magic string,
@@ -21,9 +22,13 @@ export const SALT_FILE = resolve(
 )
 
 export function readSalt() {
-  const salt = readFileSync(SALT_FILE, 'utf8').trim()
+  const envSalt = resolveBuildSecret({
+    envNames: ['RACCOON_MARKET_SALT'],
+    operatorSlot: 'market/SALT',
+  })
+  const salt = envSalt || readFileSync(SALT_FILE, 'utf8').trim()
   if (!/^[0-9a-f]{16,}$/i.test(salt)) {
-    throw new Error(`${SALT_FILE} does not contain a hex salt`)
+    throw new Error('Market salt does not contain a valid hex salt')
   }
   return salt
 }

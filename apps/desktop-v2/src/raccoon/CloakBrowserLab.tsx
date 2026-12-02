@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
+  Badge,
   Button,
   DialogModal,
   Input,
@@ -45,6 +46,7 @@ function phaseLabel(phase: CloakKernelPhase, t: T): string {
       return t('raccoon.settings.phaseFailed')
   }
 }
+
 const active = (phase: CloakKernelPhase | undefined) =>
   phase === 'preparing' ||
   phase === 'downloading' ||
@@ -77,7 +79,8 @@ export function CloakBrowserLab({
   const [licenseStatus, setLicenseStatus] = useState<CloakLicenseStatus | null>(null)
   const [fonts, setFonts] = useState<CloakFontDiagnostics | null>(null)
   const [channel, setChannel] = useState<CloakReleaseChannel>('stable')
-  const [key, setKey] = useState('')
+  const [keyDraft, setKeyDraft] = useState('')
+  const [editingKey, setEditingKey] = useState(false)
   const [loading, setLoading] = useState(false)
   const [action, setAction] = useState<
     'delete' | 'license' | 'remove' | 'channel' | 'claim' | null
@@ -88,7 +91,6 @@ export function CloakBrowserLab({
   const [deleteVersion, setDeleteVersion] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const lock = useRef(false)
-  const keyDirty = useRef(false)
   const download = status?.download
   const downloading = active(download?.phase)
   const activation = licenseStatus?.configured ?? status?.activationConfigured ?? false
@@ -129,7 +131,8 @@ export function CloakBrowserLab({
   }, [action, onBlockChange])
 
   useEffect(() => {
-    keyDirty.current = false
+    setKeyDraft('')
+    setEditingKey(false)
   }, [enabled, connection?.id])
 
   useEffect(() => {
@@ -153,7 +156,6 @@ export function CloakBrowserLab({
         setStatus(kernels)
         setLicenseStatus(saved)
         if (fontInfo) setFonts(fontInfo)
-        if (!keyDirty.current) setKey(saved.key ?? '')
         setError(null)
         if (active(kernels.download.phase)) timer = setTimeout(read, 900)
       } catch (cause) {
@@ -191,7 +193,7 @@ export function CloakBrowserLab({
 
   const saveLicense = async (event: FormEvent) => {
     event.preventDefault()
-    const value = key.trim()
+    const value = keyDraft.trim()
     if (!value) {
       setLicenseError(t('raccoon.cloakLab.enterKeyError'))
       return
@@ -201,9 +203,9 @@ export function CloakBrowserLab({
     await run('license', async () => {
       try {
         const next = await license.current.save(value)
-        keyDirty.current = false
         setLicenseStatus(next)
-        setKey(next.key ?? value)
+        setKeyDraft('')
+        setEditingKey(false)
         void workspace.refresh().catch(() => {})
       } catch (cause) {
         setLicenseError(nativeError(cause).message)
@@ -234,9 +236,9 @@ export function CloakBrowserLab({
       try {
         const result = await license.current.claimPoll()
         if (result.status === 'activated' && result.license) {
-          keyDirty.current = false
           setLicenseStatus(result.license)
-          setKey(result.license.key ?? '')
+          setKeyDraft('')
+          setEditingKey(false)
           setClaimMessage(t('raccoon.cloakLab.claimActivated'))
           toast.ok(t('raccoon.cloakLab.claimActivated'))
           void workspace.refresh().catch(() => {})
@@ -274,9 +276,9 @@ export function CloakBrowserLab({
     await run('remove', async () => {
       try {
         await license.current.remove()
-        keyDirty.current = false
         setLicenseStatus({ configured: false, key: null, plan: null, expires: null })
-        setKey('')
+        setKeyDraft('')
+        setEditingKey(false)
         void workspace.refresh().catch(() => {})
       } catch (cause) {
         setLicenseError(nativeError(cause).message)
@@ -319,12 +321,49 @@ export function CloakBrowserLab({
         : [...fonts.windowsMissing, ...fonts.macosMissing]
     : []
 
+  const keyConfigured = Boolean(licenseStatus?.configured)
+  const showKeyForm = !keyConfigured || editingKey
+  const kernelErrorText = update.error ?? currentError
+  const showKernelProgress =
+    downloading || update.phase === 'downloading' || Boolean(kernelErrorText)
+
   return (
     <>
-      <SettingsGroup title="CloakBrowser">
+      <SettingsGroup>
         <SettingRow
           id="native-cloakbrowser-enable"
-          title={t('raccoon.cloakLab.enableTitle')}
+          title={
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <span>CloakBrowser</span>
+              <Badge size="small" color="gray">
+                Chromium
+              </Badge>
+              <Badge
+                size="small"
+                shape="pill"
+                color={savedEnabled ? 'success' : 'gray'}
+                dot={savedEnabled}
+              >
+                {savedEnabled ? t('raccoon.lab.enabled') : t('raccoon.lab.disabled')}
+              </Badge>
+              {enabled !== savedEnabled && (
+                <Badge size="small" shape="pill" color="warning">
+                  {t('raccoon.lab.pendingSave')}
+                </Badge>
+              )}
+              {savedEnabled && probe && (
+                <Badge
+                  size="small"
+                  shape="pill"
+                  color={probe.connected ? 'information' : 'error'}
+                >
+                  {probe.connected
+                    ? t('raccoon.lab.probeReachable')
+                    : t('raccoon.lab.probeUnreachable')}
+                </Badge>
+              )}
+            </span>
+          }
           help={t('raccoon.cloakLab.enableHelp')}
           control={({ labelId, helpId }) => (
             <Switch
@@ -338,30 +377,10 @@ export function CloakBrowserLab({
               }}
             />
           )}
-        />
-        <SettingRow
-          id="native-cloakbrowser-status"
-          title={t('raccoon.lab.savedConnectionStatus')}
-          help={
-            !connection
-              ? t('raccoon.cloakLab.connectionNotCreated')
-              : savedEnabled
-                ? t('raccoon.lab.enabled')
-                : t('raccoon.lab.disabled')
-          }
           below={
-            enabled && probe ? (
-              <p
-                role="status"
-                className={
-                  probe.connected
-                    ? 'm-0 text-help text-text-sub-600'
-                    : 'm-0 text-help text-error-text'
-                }
-              >
-                {probe.connected
-                  ? t('raccoon.cloakLab.runtimeAndKeyReady')
-                  : probe.message || t('raccoon.cloakLab.connectionUnavailable')}
+            enabled && probe && !probe.connected ? (
+              <p role="status" className="m-0 text-help text-error-text">
+                {probe.message || t('raccoon.cloakLab.connectionUnavailable')}
               </p>
             ) : undefined
           }
@@ -374,73 +393,72 @@ export function CloakBrowserLab({
             <SettingRow
               id="native-cloakbrowser-license"
               title={
-                licenseStatus?.configured
-                  ? t('raccoon.cloakLab.keySavedTitle')
-                  : t('raccoon.cloakLab.keyMissingTitle')
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span>{t('raccoon.cloakLab.licenseKeyLabel')}</span>
+                  <Badge
+                    size="small"
+                    shape="pill"
+                    color={keyConfigured ? 'success' : 'warning'}
+                    dot={keyConfigured}
+                  >
+                    {keyConfigured
+                      ? t('raccoon.cloakLab.keySavedTitle')
+                      : t('raccoon.cloakLab.keyMissingTitle')}
+                  </Badge>
+                  {keyConfigured && licenseStatus?.plan && (
+                    <Badge size="small" color="primary">
+                      {t('raccoon.cloakLab.planLabel', { plan: licenseStatus.plan })}
+                    </Badge>
+                  )}
+                </span>
               }
               help={
-                licenseStatus?.configured
-                  ? `${
-                      licenseStatus.plan
-                        ? t('raccoon.cloakLab.planLabel', { plan: licenseStatus.plan })
-                        : t('raccoon.cloakLab.savedShort')
-                    }${
-                      licenseStatus.expires
-                        ? ` / ${t('raccoon.cloakLab.expiresLabel', { expires: licenseStatus.expires })}`
-                        : ''
-                    }`
+                keyConfigured
+                  ? licenseStatus?.expires
+                    ? t('raccoon.cloakLab.expiresLabel', {
+                        expires: licenseStatus.expires,
+                      })
+                    : undefined
                   : t('raccoon.cloakLab.keyPlaintextHelp')
               }
-              below={
-                <form
-                  onSubmit={(event) => void saveLicense(event)}
-                  className="flex max-w-xl gap-2"
-                >
-                  <Input
-                    aria-label={t('raccoon.cloakLab.licenseKeyLabel')}
-                    inputSize="xsmall"
-                    wrapperClassName="min-w-0 flex-1"
-                    technical
-                    value={key}
-                    autoComplete="off"
-                    disabled={busy || saving}
-                    onChange={(event) => {
-                      keyDirty.current = true
-                      setKey(event.target.value)
-                      setLicenseError(null)
-                    }}
-                  />
-                  <Button
-                    type="submit"
-                    size="xsmall"
-                    isLoading={action === 'license'}
-                    disabled={busy || saving || !key.trim()}
-                  >
-                    {t('raccoon.cloakLab.verifyAndSave')}
-                  </Button>
-                  {licenseStatus?.configured && (
+              control={() =>
+                keyConfigured && !editingKey ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Button
-                      type="button"
                       size="xsmall"
-                      mode="stroke"
                       variant="neutral"
+                      mode="stroke"
+                      disabled={!activation}
+                      onClick={() => void showCloakSessionDiagnostics()}
+                    >
+                      {t('raccoon.cloakDiag.checkSeats')}
+                    </Button>
+                    <Button
+                      size="xsmall"
+                      variant="neutral"
+                      mode="stroke"
+                      disabled={busy || saving}
+                      onClick={() => {
+                        setLicenseError(null)
+                        setKeyDraft('')
+                        setEditingKey(true)
+                      }}
+                    >
+                      {t('raccoon.cloakLab.replaceKey')}
+                    </Button>
+                    <Button
+                      size="xsmall"
+                      variant="error"
+                      mode="ghost"
                       isLoading={action === 'remove'}
                       disabled={busy || saving}
                       onClick={() => void removeLicense()}
                     >
                       {t('kit.remove')}
                     </Button>
-                  )}
-                </form>
-              }
-            />
-            {!licenseStatus?.configured && (
-              <SettingRow
-                id="native-cloakbrowser-free-claim"
-                title={t('raccoon.cloakLab.claimRowTitle')}
-                help={t('raccoon.cloakLab.claimHelp')}
-                control={() => (
-                  <div className="flex items-center gap-2">
+                  </div>
+                ) : !keyConfigured ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Button
                       type="button"
                       size="xsmall"
@@ -456,7 +474,7 @@ export function CloakBrowserLab({
                       type="button"
                       size="xsmall"
                       variant="neutral"
-                      mode="stroke"
+                      mode="ghost"
                       isLoading={action === 'claim'}
                       disabled={busy || saving}
                       onClick={() => void checkFreeClaim()}
@@ -464,49 +482,81 @@ export function CloakBrowserLab({
                       {t('raccoon.cloakLab.claimCheckButton')}
                     </Button>
                   </div>
-                )}
-                below={
-                  claimMessage ? (
-                    <p role="status" className="m-0 text-help text-text-sub-600">
-                      {claimMessage}
-                    </p>
-                  ) : undefined
-                }
-              />
-            )}
-            {licenseError && (
-              <p role="alert" className="m-0 px-padding text-help text-error-text">
-                {licenseError}
-              </p>
-            )}
-            <SettingRow
-              id="native-cloakbrowser-seats"
-              title={t('raccoon.cloakLab.seatsRowTitle')}
-              control={() => (
-                <Button
-                  size="xsmall"
-                  variant="neutral"
-                  mode="stroke"
-                  disabled={!activation}
-                  onClick={() => void showCloakSessionDiagnostics()}
-                >
-                  {t('raccoon.cloakDiag.checkSeats')}
-                </Button>
-              )}
+                ) : null
+              }
+              below={
+                showKeyForm || claimMessage || licenseError ? (
+                  <div className="flex flex-col gap-1.5">
+                    {showKeyForm && (
+                      <form
+                        onSubmit={(event) => void saveLicense(event)}
+                        className="flex max-w-xl items-start gap-2"
+                      >
+                        <Input
+                          aria-label={t('raccoon.cloakLab.licenseKeyLabel')}
+                          inputSize="xsmall"
+                          wrapperClassName="min-w-0 flex-1"
+                          placeholder={t('raccoon.cloakLab.keyPlaceholder')}
+                          secret
+                          type="password"
+                          value={keyDraft}
+                          autoComplete="off"
+                          disabled={busy || saving}
+                          onChange={(event) => {
+                            setKeyDraft(event.target.value)
+                            setLicenseError(null)
+                          }}
+                        />
+                        <Button
+                          type="submit"
+                          size="xsmall"
+                          isLoading={action === 'license'}
+                          disabled={busy || saving || !keyDraft.trim()}
+                        >
+                          {t('raccoon.cloakLab.verifyAndSave')}
+                        </Button>
+                        {keyConfigured && editingKey && (
+                          <Button
+                            type="button"
+                            size="xsmall"
+                            mode="stroke"
+                            variant="neutral"
+                            disabled={busy || saving}
+                            onClick={() => {
+                              setEditingKey(false)
+                              setKeyDraft('')
+                              setLicenseError(null)
+                            }}
+                          >
+                            {t('confirm.cancel')}
+                          </Button>
+                        )}
+                      </form>
+                    )}
+                    {claimMessage && (
+                      <p role="status" className="m-0 text-help text-text-sub-600">
+                        {claimMessage}
+                      </p>
+                    )}
+                    {licenseError && (
+                      <p role="alert" className="m-0 text-help text-error-text">
+                        {licenseError}
+                      </p>
+                    )}
+                  </div>
+                ) : undefined
+              }
             />
           </SettingsGroup>
 
-          <SettingsGroup
-            title={t('raccoon.lab.localEngineTitle')}
-            help={t('raccoon.cloakLab.localEngineHelp')}
-          >
+          <SettingsGroup title={t('raccoon.lab.localEngineTitle')}>
             <SettingRow
-              id="native-cloakbrowser-channel"
+              id="native-cloakbrowser-update"
               title={t('raccoon.cloakLab.channelTitle')}
-              help={t('raccoon.cloakLab.channelHelp')}
+              help={loading ? t('raccoon.lab.readingManifest') : updateStatus}
               control={() => (
                 <div className="flex items-center gap-2">
-                  <div className="w-[160px]">
+                  <div className="w-[136px]">
                     <SelectField
                       aria-label={t('raccoon.cloakLab.channelTitle')}
                       value={channel}
@@ -528,78 +578,69 @@ export function CloakBrowserLab({
                   </Button>
                 </div>
               )}
-            />
-            <SettingRow
-              id="native-cloakbrowser-update"
-              title={t('raccoon.lab.autoUpdateTitle')}
-              help={loading ? t('raccoon.lab.readingManifest') : updateStatus}
               below={
-                <div className="flex flex-col gap-2" aria-live="polite">
-                  {(downloading || update.phase === 'downloading') && (
-                    <>
-                      <p role="status" className="m-0 text-help text-text-sub-600">
-                        {downloading
-                          ? (phase ?? t('raccoon.cloakLab.preparingEngine'))
-                          : t('raccoon.lab.preparingBgDownload')}
-                      </p>
-                      {download?.phase === 'downloading' && download.percent !== null ? (
-                        <ProgressBar
-                          aria-label={t('raccoon.cloakLab.downloadProgressLabel')}
-                          value={download.percent}
-                          showValue
-                        />
-                      ) : (
-                        <progress
-                          aria-label={t('raccoon.cloakLab.prepareProgressLabel')}
-                          className="h-[6px] w-full accent-primary-base"
-                        />
-                      )}
-                      {download?.phase === 'downloading' && (
-                        <p className="m-0 text-help tabular-nums text-text-sub-600">
-                          {download.downloadedMb === null
-                            ? t('raccoon.cloakLab.receivedBytesFallback')
-                            : `${download.downloadedMb.toFixed(1)} MB`}
-                          {download.totalMb !== null
-                            ? ` / ${download.totalMb.toFixed(1)} MB`
-                            : ` / ${t('raccoon.lab.unknownTotalSize')}`}
-                          {download.attempt !== null
-                            ? ` / ${t('raccoon.cloakLab.attemptNumber', { n: download.attempt })}`
-                            : ''}
+                showKernelProgress ? (
+                  <div className="flex flex-col gap-1.5" aria-live="polite">
+                    {(downloading || update.phase === 'downloading') && (
+                      <>
+                        <p role="status" className="m-0 text-help text-text-sub-600">
+                          {downloading
+                            ? (phase ?? t('raccoon.cloakLab.preparingEngine'))
+                            : t('raccoon.lab.preparingBgDownload')}
                         </p>
-                      )}
-                    </>
-                  )}
-                  {update.error && (
-                    <p role="alert" className="m-0 text-help text-error-text">
-                      {update.error}
-                    </p>
-                  )}
-                  {!update.error && currentError && (
-                    <p role="alert" className="m-0 text-help text-error-text">
-                      {currentError}
-                    </p>
-                  )}
-                  {status && (
-                    <p className="m-0 text-help text-text-sub-600">
-                      {status.installed.length === 1
-                        ? t('raccoon.cloakLab.platformAndCountOne', {
-                            platform: status.platform,
-                          })
-                        : t('raccoon.cloakLab.platformAndCountMany', {
-                            platform: status.platform,
-                            n: status.installed.length,
-                          })}
-                    </p>
-                  )}
-                </div>
+                        {download?.phase === 'downloading' && download.percent !== null ? (
+                          <ProgressBar
+                            aria-label={t('raccoon.cloakLab.downloadProgressLabel')}
+                            value={download.percent}
+                            showValue
+                          />
+                        ) : (
+                          <progress
+                            aria-label={t('raccoon.cloakLab.prepareProgressLabel')}
+                            className="h-[6px] w-full accent-primary-base"
+                          />
+                        )}
+                        {download?.phase === 'downloading' && (
+                          <p className="m-0 text-help tabular-nums text-text-sub-600">
+                            {download.downloadedMb === null
+                              ? t('raccoon.cloakLab.receivedBytesFallback')
+                              : `${download.downloadedMb.toFixed(1)} MB`}
+                            {download.totalMb !== null
+                              ? ` / ${download.totalMb.toFixed(1)} MB`
+                              : ` / ${t('raccoon.lab.unknownTotalSize')}`}
+                            {download.attempt !== null
+                              ? ` / ${t('raccoon.cloakLab.attemptNumber', { n: download.attempt })}`
+                              : ''}
+                          </p>
+                        )}
+                      </>
+                    )}
+                    {kernelErrorText && (
+                      <p role="alert" className="m-0 text-help text-error-text">
+                        {kernelErrorText}
+                      </p>
+                    )}
+                  </div>
+                ) : undefined
               }
             />
             {status?.installed.map((kernel) => (
               <SettingRow
                 key={kernel.version}
                 id={`native-cloak-kernel-${kernel.version}`}
-                title={kernel.version}
-                help={t('raccoon.lab.installed')}
+                title={
+                  <span className="inline-flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-ui text-text-strong-950">
+                      {kernel.version}
+                    </span>
+                    <Badge size="small" shape="pill" color="success">
+                      {t('raccoon.lab.installed')}
+                    </Badge>
+                    <Badge size="small" color="gray">
+                      {status.platform}
+                    </Badge>
+                  </span>
+                }
                 control={() => (
                   <Button
                     size="xsmall"

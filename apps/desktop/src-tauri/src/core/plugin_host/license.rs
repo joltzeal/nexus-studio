@@ -594,7 +594,7 @@ impl PluginLicenseStore {
         let base_url = if target.first_party
             && raw_base_url == "https://raccoon-plugin-license.maridar.workers.dev"
         {
-            "https://gate.ca-cqt.cfd"
+            super::market::official_plugin_gate_base_url().trim_end_matches('/')
         } else {
             raw_base_url
         };

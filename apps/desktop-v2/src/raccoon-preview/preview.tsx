@@ -178,7 +178,7 @@ export function RaccoonPreview() {
   return (
     <div
       data-shell
-      className="relative grid h-full grid-cols-[auto_minmax(0,1fr)] gap-panel overflow-hidden bg-bg-canvas p-2"
+      className="relative isolate grid h-full grid-cols-[auto_minmax(0,1fr)] gap-panel overflow-hidden bg-bg-canvas p-2"
     >
       <PreviewSidebar
         providerId={providerId}
@@ -237,7 +237,7 @@ export function RaccoonPreview() {
       />
       <main
         data-section={section}
-        className="page-ground flex min-w-0 flex-col overflow-hidden rounded-panel bg-bg-page"
+        className="page-ground relative isolate flex min-w-0 flex-col overflow-hidden rounded-panel bg-bg-page"
       >
         {section === 'profiles' ? (
           <ProfilesPage />

@@ -2,7 +2,6 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Badge, Button, Input } from '@proxyshard/shardx-ui-kit'
 import { SettingRow, SettingsGroup } from '../pages/settings/SettingRow'
 import { useT } from '../shared/i18n'
-import { clip } from '../shared/lib/clipboard'
 import { toast } from '../shared/model/toast'
 import {
   LAB_CARD_MAX_LENGTH,
@@ -90,53 +89,34 @@ export function LaboratoryGate({ disabled = false }: { disabled?: boolean }) {
     }
   }
 
-  const copyDeviceKey = () => {
-    if (!status?.deviceCode) return
-    void clip
-      .write(status.deviceCode)
-      .then(() => toast.ok(t('modulesCard.pathCopied')))
-      .catch(() => {})
-  }
-
-  const shortDevice = status?.deviceCode
-    ? status.deviceCode.length > 24
-      ? `${status.deviceCode.slice(0, 12)}…${status.deviceCode.slice(-8)}`
-      : status.deviceCode
-    : '—'
+  const activeError = localError ?? error
 
   return (
-    <SettingsGroup
-      title={t('raccoon.labGate.groupTitle')}
-      help={t('raccoon.labGate.groupHelp')}
-    >
+    <SettingsGroup title={t('raccoon.labGate.groupTitle')}>
       <SettingRow
         id="native-lab-gate-status"
-        title={t('raccoon.labGate.statusTitle')}
-        help={
-          status?.expiresAt
-            ? t('raccoon.labGate.activeUntil', {
-                date: new Date(status.expiresAt * 1000).toLocaleString(),
-              })
-            : t('raccoon.labGate.cardHelp')
-        }
-        control={() => (
-          <div className="flex items-center gap-2">
+        title={
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <span>{t('raccoon.labGate.statusTitle')}</span>
             <Badge
               size="small"
+              shape="pill"
               color={STATE_BADGE_COLORS[status?.state ?? 'inactive']}
               dot={licensed}
             >
               {stateLabel(status?.state)}
             </Badge>
-            <Button
-              size="xsmall"
-              mode="stroke"
-              variant="neutral"
-              disabled={loading || activating || disabled}
-              onClick={() => void loadLaboratoryLicense().catch(() => {})}
-            >
-              {t('raccoon.labGate.refreshStatus')}
-            </Button>
+          </span>
+        }
+        help={
+          status?.expiresAt
+            ? t('raccoon.labGate.activeUntil', {
+                date: new Date(status.expiresAt * 1000).toLocaleDateString(),
+              })
+            : t('raccoon.labGate.cardHelp')
+        }
+        control={() => (
+          <div className="flex items-center gap-1.5">
             {licensed && !editingCard && (
               <Button
                 size="xsmall"
@@ -145,96 +125,86 @@ export function LaboratoryGate({ disabled = false }: { disabled?: boolean }) {
                 disabled={loading || activating || disabled}
                 onClick={() => {
                   setLocalError(null)
+                  setCard('')
                   setEditingCard(true)
                 }}
               >
                 {t('raccoon.labGate.changeCard')}
               </Button>
             )}
-          </div>
-        )}
-      />
-
-      {status?.deviceCode && (
-        <SettingRow
-          id="native-lab-gate-device"
-          title={t('raccoon.labGate.deviceCodeTitle')}
-          help={`${shortDevice} / ${t('raccoon.labGate.deviceCodeHelp')}`}
-          control={() => (
             <Button
               size="xsmall"
-              mode="stroke"
+              mode="ghost"
               variant="neutral"
-              disabled={disabled}
-              onClick={copyDeviceKey}
+              disabled={loading || activating || disabled}
+              onClick={() => void loadLaboratoryLicense().catch(() => {})}
             >
-              {t('raccoon.pluginRuntime.copy')}
+              {t('raccoon.labGate.refreshStatus')}
             </Button>
-          )}
-        />
-      )}
-
-      {showForm && (
-        <SettingRow
-          id="native-lab-gate-card"
-          title={t('raccoon.labGate.cardTitle')}
-          help={t('raccoon.labGate.cardHelp')}
-          below={
+          </div>
+        )}
+        below={
+          showForm || activeError ? (
             <div className="flex flex-col gap-1.5">
-              <form
-                onSubmit={(event) => void submit(event)}
-                className="flex max-w-xl items-start gap-2"
-              >
-                <Input
-                  aria-label={t('raccoon.labGate.cardTitle')}
-                  inputSize="xsmall"
-                  wrapperClassName="min-w-0 flex-1"
-                  placeholder="RLAB-..."
-                  secret
-                  type="password"
-                  maxLength={LAB_CARD_MAX_LENGTH}
-                  value={card}
-                  error={cardProblem ?? undefined}
-                  disabled={activating || disabled}
-                  onChange={(event) => {
-                    setCard(event.target.value)
-                    setLocalError(null)
-                  }}
-                />
-                <Button
-                  type="submit"
-                  size="xsmall"
-                  isLoading={activating}
-                  disabled={activating || disabled || !card.trim() || cardProblem !== null}
+              {showForm && (
+                <form
+                  onSubmit={(event) => void submit(event)}
+                  className="flex max-w-xl items-start gap-2"
                 >
-                  {t('raccoon.labGate.activateButton')}
-                </Button>
-                {licensed && editingCard && (
-                  <Button
-                    type="button"
-                    size="xsmall"
-                    mode="stroke"
-                    variant="neutral"
-                    disabled={activating}
-                    onClick={() => {
-                      setEditingCard(false)
-                      setCard('')
+                  <Input
+                    aria-label={t('raccoon.labGate.cardTitle')}
+                    inputSize="xsmall"
+                    wrapperClassName="min-w-0 flex-1"
+                    placeholder="RLAB-..."
+                    secret
+                    type="password"
+                    autoComplete="off"
+                    maxLength={LAB_CARD_MAX_LENGTH}
+                    value={card}
+                    error={cardProblem ?? undefined}
+                    disabled={activating || disabled}
+                    onChange={(event) => {
+                      setCard(event.target.value)
                       setLocalError(null)
                     }}
+                  />
+                  <Button
+                    type="submit"
+                    size="xsmall"
+                    isLoading={activating}
+                    disabled={
+                      activating || disabled || !card.trim() || cardProblem !== null
+                    }
                   >
-                    {t('confirm.cancel')}
+                    {t('raccoon.labGate.activateButton')}
                   </Button>
-                )}
-              </form>
-              {(localError ?? error) && (
+                  {licensed && editingCard && (
+                    <Button
+                      type="button"
+                      size="xsmall"
+                      mode="stroke"
+                      variant="neutral"
+                      disabled={activating}
+                      onClick={() => {
+                        setEditingCard(false)
+                        setCard('')
+                        setLocalError(null)
+                      }}
+                    >
+                      {t('confirm.cancel')}
+                    </Button>
+                  )}
+                </form>
+              )}
+              {activeError && (
                 <p role="alert" className="m-0 text-help text-error-text">
-                  {localError ?? error}
+                  {activeError}
                 </p>
               )}
             </div>
-          }
-        />
-      )}
+          ) : undefined
+        }
+      />
     </SettingsGroup>
   )
 }

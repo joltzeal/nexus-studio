@@ -31,12 +31,13 @@ export async function loadRolldown(root) {
   throw new Error('找不到 rolldown，请先在仓库根目录执行 pnpm install')
 }
 
-export async function bundleEntry({ root, input, external = [] }) {
+export async function bundleEntry({ root, input, external = [], define = {} }) {
   const { rolldown } = await loadRolldown(root)
   const bundle = await rolldown({
     input,
     platform: 'node',
     external: [/^node:/, ...external],
+    ...(Object.keys(define).length > 0 ? { transform: { define } } : {}),
   })
   try {
     const output = await bundle.generate({ format: 'esm', minify: true })

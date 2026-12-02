@@ -1,3 +1,4 @@
+import { mapsBuildKey } from './build-config.ts'
 import {
   ADDRESS_PLUGIN_ID,
   ADDRESS_CAPABILITY,
@@ -31,6 +32,18 @@ export function createAddressApi(call: Rpc) {
     call(ADDRESS_PLUGIN_ID, ADDRESS_CAPABILITY, method, payload, parse)
   return {
     catalog: () => request('address.catalog', {}, parseCatalog),
+    config: () =>
+      request('address.config.get', {}, (value) => {
+        const row = object(value)
+        const hasApiKey = bool(row.hasApiKey)
+        const storageDurable = bool(row.storageDurable)
+        const apiKey =
+          row.apiKey === null || row.apiKey === undefined
+            ? null
+            : mapsBuildKey(row.apiKey)
+        if (hasApiKey && apiKey === null) throw invalid()
+        return { hasApiKey, apiKey, storageDurable }
+      }),
     profile: (address: Address) => {
       const input = parseAddress(address)
       if (input.source !== 'map') throw new Error('请在地图上选择地址')

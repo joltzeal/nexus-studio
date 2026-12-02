@@ -1,0 +1,43 @@
+[package]
+name = "raccoon-sync-server"
+version = "0.2.0"
+description = "Self-hosted universal sync and team collaboration server for Raccoon: multi-workspace browser profiles, sessions, plugin collections, and streaming CAS/chunked blobs."
+authors = ["Raccoon"]
+rust-version = "1.93"
+edition = "2024"
+
+[lib]
+name = "raccoon_sync_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "raccoon-sync-server"
+path = "src/main.rs"
+
+[dependencies]
+raccoon-sync-model = { path = "../../packages/sync-model" }
+raccoon-sync-wire = { path = "../../packages/sync-wire" }
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+tower-http = { version = "0.6", features = ["trace", "limit"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jsonwebtoken = "9"
+rusqlite = { version = "0.32", features = ["bundled", "blob"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+rand = "0.8"
+sha2 = "0.10"
+base64 = "0.22"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ed25519-dalek = { version = "2", features = ["pkcs8", "pem", "rand_core"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+aes-gcm = "0.10"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "service", "http1"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }

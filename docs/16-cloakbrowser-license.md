@@ -23,7 +23,7 @@ Raccoon 不根据 Chromium 主版本号或计划名称硬编码并发上限，�
 - 设置页提供输入、校验并保存、确认后删除；v2 实验室同时支持官方免费邮箱申领流程
   （`license_claim_start` 生成一次性 claim 令牌并返回 `https://cloakbrowser.dev/#claim=<token>`
   供用户在外部浏览器提交邮箱，`license_claim_poll` 轮询领回激活码并通过同一校验保存链路入库）；
-  读取已存记录时显示“已保存激活码”，不将历史记录当作本次在线校验成功，并明文回显已存密钥。
+  读取已存记录时仅展示“已配置”状态胶囊、套餐（如有）与到期时间，不将历史记录当作本次在线校验成功，也**不在界面回显已存密钥原文**（首次填写或点击“更换”时均使用密码遮罩输入框）。
   对应命令为 `license_status`、`license_set({ key })`、`license_remove`、
   `license_claim_start` 和 `license_claim_poll`；
   状态接口返回 `configured`、`key`、`plan` 与 `expires`；`key` 在未配置时为 `null`。
@@ -32,8 +32,8 @@ Raccoon 不根据 Chromium 主版本号或计划名称硬编码并发上限，�
   `busy_timeout = 5000`，避免与 `WindowStore` 并发读写同库时重置日志模式或触发锁争用。
   `LicenseStore` 使用 `cloakbrowser_license` 表，不接系统凭据库或 Keychain。
 - 数据库不加密，密钥以明文保存在本机文件中，访问控制依赖当前操作系统用户权限。
-  设置页必须明确提示这一点。Unix 文件权限限制为当前用户；Windows 依赖应用数据目录 ACL。
-  已存密钥只在设置页明文回显，不写入 localStorage、`WindowRecord`、命令行参数或日志。
+  Unix 文件权限限制为当前用户；Windows 依赖应用数据目录 ACL。
+  已存密钥不在前端界面明文回显，也不写入 localStorage、`WindowRecord`、命令行参数或日志。
 - 校验失败或服务不可达时不覆盖已有密钥。用户明确删除后删除 SQLite 授权记录。
 - “校验并保存”仍调用 wrapper 的公开 `validateLicense()`，但每次使用独立的空临时缓存目录，
   必须取得本次在线结果；请求失败不会使用先前成功记录。原生适配进程最多等待 20 秒，

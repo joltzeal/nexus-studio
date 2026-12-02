@@ -33,6 +33,8 @@ const key = deriveKey(header.manifest.id, header.manifest.version).toString('hex
 const child = spawn(process.execPath, [join(directory, header.entry)], {
   env: {
     ...process.env,
+    GOOGLE_MAPS_API_KEY: '',
+    VITE_GOOGLE_MAPS_API_KEY: '',
     NEXUS_PLUGIN_KEY: key,
     NEXUS_PLUGIN_STORAGE_DIR: storage,
     NEXUS_PLUGIN_PACKAGE_DIR: directory,
@@ -86,7 +88,38 @@ child.stdout.on('data', (chunk) => {
             payload: { market: 'US', limit: 1 },
           })}\n`,
         )
+      } else if (header.manifest.id === 'studio.address-generator') {
+        readyMessage = message
+        child.stdin.write(
+          `${JSON.stringify({
+            protocolVersion: 1,
+            requestId: 'verify-maps-config',
+            capability: 'address.generator',
+            method: 'address.config.get',
+            deadlineMs: 5000,
+            payload: {},
+          })}\n`,
+        )
       } else finish(0, report(message))
+    }
+    if (message.requestId === 'verify-maps-config' && readyMessage) {
+      const result = message.result
+      if (
+        !message.ok ||
+        result?.hasApiKey !== true ||
+        typeof result?.apiKey !== 'string' ||
+        result.apiKey.length < 10
+      ) {
+        finish(1, '最终插件包未注入有效的 Google Maps API Key')
+      } else {
+        finish(
+          0,
+          report(readyMessage, {
+            mapsKeyConfigured: true,
+            mapsKeyLength: result.apiKey.length,
+          }),
+        )
+      }
     }
     if (message.requestId === 'verify-bundled-catalog' && readyMessage) {
       const result = message.result

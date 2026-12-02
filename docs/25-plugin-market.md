@@ -43,6 +43,10 @@ desktop-v2 从 0.2.10 起只读取签名 v2 仓库。在插件中心填入 HTTPS
 插件私有数据目录。替换时停止旧进程，保留旧来源的私有数据。
 没有记录来源的既有安装首次从商店覆盖时也需要确认。
 
+## VInted helper 插件 `1.3.1` 发布与构建期密钥收敛（2026-12-02）
+
+`studio.address-generator`（VInted helper）升级至 `1.3.1`（最低主程序仍为 `0.1.43`）：补齐打包阶段 `rolldown` `transform.define` 构建期 Google Maps API Key 注入（`__RACCOON_BUILD_GOOGLE_MAPS_API_KEY__`，支持 `VITE_GOOGLE_MAPS_API_KEY` / `GOOGLE_MAPS_API_KEY` / `~/.config/raccoon/vinted-helper/GOOGLE_MAPS_API_KEY` 并自动规范化引号与前缀），`address.config.get` 在未单独保存私有覆盖 Key 时回退构建注入 Key，`scripts/verify-package.mjs` 同步新增真实 `address.config.get` 握手后校验；主程序前端同步支持构建期解析注入与 `address.config.get` 运行时读取兜底。同时将包盐值（`RACCOON_MARKET_SALT`）、共享货源协议密钥（`RACCOON_SHARED_SUPPLY_PROTOCOL_KEY`）、门禁/目录地址与前端统计标识（`VITE_GA_MEASUREMENT_ID`）收敛为环境变量覆盖模式。新包 `plugins/studio.address-generator/1.3.1.nexuspkg`（6,177,499 字节，SHA-256 `58c756eb124ca3e484dc96789c80340634fe3353d4d74a5cc08cb061e6ef81e3`）与完整 13 项签名目录 `catalog-v2.json`（21,276 字节，R2 与公开 HTTPS `https://market.ca-cqt.cfd/catalog-v2.json` 回读 SHA-256 一致为 `aa19f9a035ed440c65ba141cb50342cf1b3cdf20ff7a183a2221af7214212f41`）已发布至 `nexus-studio-market`。
+
 ## 代理池插件 `1.3.2` 发布（2026-12-02）
 
 `studio.proxy-pool` 升级至 `1.3.2`（最低主程序仍为 `0.1.35`）：`socks5` 与 `socks5h` 默认统一通过远端代理解析目标域名（`ATYP = 0x03`，对齐主程序 `geo.rs` 与 Chromium），修复双栈网络下本机解析 `api64.ipify.org` 返回 IPv6 导致检测报错的问题；补齐 SOCKS5 IPv6 目标地址编码（`ATYP = 0x04`）、按 `Content-Length` / `chunked` 即时收敛响应读取及 `my.ippure.com` 备用出口探测。新包 `plugins/studio.proxy-pool/1.3.2.nexuspkg`（298,647 字节，SHA-256 `12dde53d2139b3029267c96295103d1974bc6e8c4ba878d146be1f658e59b45a`）与完整 13 项签名目录 `catalog-v2.json`（21,164 字节，R2 与公开 HTTPS `https://market.ca-cqt.cfd/catalog-v2.json` 回读 SHA-256 一致为 `6c6715eb63d5b5181e40068f8cd59cce4f350eb257e10312cda6886736f06c32`）已发布至 `nexus-studio-market`，其余 12 个插件条目与全部历史版本对象保持原字节不变。

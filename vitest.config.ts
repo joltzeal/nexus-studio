@@ -50,6 +50,10 @@ export const sharedAliases = [
     replacement: rootPath('./packages/plugin-sdk/src/configuration.ts'),
   },
   {
+    find: '@nexus/plugin-sdk/sync',
+    replacement: rootPath('./packages/plugin-sdk/src/sync.ts'),
+  },
+  {
     find: '@nexus/plugin-sdk/lifecycle',
     replacement: rootPath('./packages/plugin-sdk/src/lifecycle.ts'),
   },

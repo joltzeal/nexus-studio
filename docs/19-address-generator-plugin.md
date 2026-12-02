@@ -26,7 +26,7 @@
 ```sh
 rtk proxy pnpm --filter '@nexus/plugin-address-generator...' build
 rtk proxy node scripts/pack-plugin.mjs plugins/vinted-helper
-rtk proxy pnpm run market:verify market/plugins/studio.address-generator/1.3.0.nexuspkg
+rtk proxy pnpm run market:verify market/plugins/studio.address-generator/1.3.1.nexuspkg
 ```
 
 加密包加载器已有 `NEXUS_PLUGIN_PACKAGE_DIR` 注入；客户端按该目录加载 Worker 与六段 WASM，
@@ -36,7 +36,7 @@ Worker 与 WASM 路径统一由客户端传入，避免资源位置随源码/打
 
 ## desktop-v2 面单提取（2026-11-20）
 
-插件显示名称改为 **VInted helper**，本地源码版本 `1.3.0`。保留原安装 ID、
+插件显示名称改为 **VInted helper**，本地源码与线上发布版本 `1.3.1`。保留原安装 ID、
 `address.generator` 授权与私有地址文件，更新显示名称不创建第二份地址库。
 地图选点、firstname/lastname/username 生成、字段复制、地址保存和账号关联继续保留。
 页面采用左侧工具分类、右侧内容的布局，外层沿用工作台 Card：
@@ -182,19 +182,17 @@ Maps JavaScript API 由页面脚本加载，Geocoding 在 SDK 内完成。Key �
 
 ## 构建注入 Key、费用与数据边界
 
-构建主程序前设置 `VITE_GOOGLE_MAPS_API_KEY`，Vite 将其替换进前端产物。
-没有要求用户创建 `.env`；可直接从构建机/CI 环境提供。`client.ts` 读取构建值，
-只交给当前主程序 WebView 中的地图 SDK，不放入插件 RPC、地址资料或插件私有文件。
-Node 插件进程不会自动继承打包时的前端变量，也不需要这个 Key：它只接收规范地址、
-生成资料并处理本地保存。更新插件包不能更改已打入主程序的 Key。
+主程序前端与插件包同步支持构建期注入 Google Maps 浏览器 Key：
 
-这是包含在前端产物中的浏览器 Key，不能作为服务端密钥保密。
+- **插件打包注入（`1.3.1` 起）**：`scripts/pack-plugin.mjs` 通过 `scripts/lib/build-secrets.mjs` 按优先级读取 `VITE_GOOGLE_MAPS_API_KEY`、`GOOGLE_MAPS_API_KEY`、仓库根 `.env.local` / `.env` 或运维凭据槽 `~/.config/raccoon/vinted-helper/GOOGLE_MAPS_API_KEY`（自动剥离意外的前缀与外层引号），在 Rolldown 打包阶段注入 `__RACCOON_BUILD_GOOGLE_MAPS_API_KEY__`；缺少有效 Key 时默认拒绝打包（除非显式设置 `ALLOW_UNCONFIGURED_MAPS=1`），且 `scripts/verify-package.mjs` 会通过真实 `address.config.get` RPC 校验最终 `.nexuspkg` 内已具备有效 Key。
+- **主程序前端构建注入与双通道读取**：`apps/desktop-v2/vite.config.ts` 同样按上述优先级解析并注入 `import.meta.env.VITE_GOOGLE_MAPS_API_KEY`（GitHub Actions 发布工作流在 `pnpm build:v2` 与 `tauri-action` 两步均透传仓库 Secret）；同时前端地址页面初始化时并发读取插件 `address.config.get`（优先采用插件私有凭据槽或插件构建期注入 Key，缺失时回退主程序构建 Key），确保单独更新插件或安装桌面发行包均不会出现“尚未配置地图服务”。
+- 应用不要求最终用户手动创建 `.env`。
+
+这是供 WebView 加载 Google Maps JavaScript SDK 的浏览器 Key，不能作为服务端密钥保密。
 应启用 Maps JavaScript API 与 Geocoding API，并在 Google 控制台配置合适的应用来源限制。
-地图请求使用用户自己的 Google 服务配额，地址选点坐标、瓦片请求和浏览器 Key 会发往 Google。
+地图请求使用对应的 Google 服务配额，地址选点坐标、瓦片请求和浏览器 Key 会发往 Google。
 本地生成的姓名、用户名和账号密码不发给地图服务。
 
-旧插件已有的 Key 配置/迁移 RPC 与私有文件暂未删除，以免破坏已有数据；v2 页面
-不调用它们，不读取旧 Key，也不在缺少构建 Key 时回退到用户填写。
 宿主没有提供私有目录时使用内存存储，页面明确提示地址在退出后失效。
 CSV 显式写入私有目录 `exports/`，返回路径不等于系统下载目录。
 旧配置迁移不包含新的构建 Key、已保存地址、CSV 或账号快照。

@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, ProgressBar, Switch, Tabs } from '@proxyshard/shardx-ui-kit'
+import {
+  Badge,
+  Button,
+  ProgressBar,
+  SegmentControl,
+  Switch,
+} from '@proxyshard/shardx-ui-kit'
 import { nativeApi, nativeError } from './api'
 import { useWorkspace } from './store'
 import { useT } from '../shared/i18n'
@@ -147,107 +153,137 @@ export function AliasModeLab({
     ['preparing', 'downloading', 'extracting', 'verifying'].includes(
       status.download.phase,
     )
+  const errorText = error ?? status?.download.error ?? null
 
   return (
     <>
-      <Tabs
-        idBase="native-aliasmode-engine"
-        aria-label={t('raccoon.aliasLab.engineTabsLabel')}
-        value={engine}
-        onChange={(value) => setEngine(value as Engine)}
-        items={[
-          { value: 'chromium', label: 'Chromium' },
-          { value: 'firefox', label: 'Firefox' },
-        ]}
-      />
-      <SettingsGroup
-        title={`AliasMode ${engine === 'chromium' ? 'Chromium' : 'Firefox'}`}
-      >
+      <SettingsGroup>
         <SettingRow
-          id={`native-aliasmode-enable-${engine}`}
-          title={t('raccoon.aliasLab.enableTitle')}
+          id="native-aliasmode-enable"
+          title={
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <span>AliasMode</span>
+              <Badge size="small" color="gray">
+                Chromium
+              </Badge>
+              <Badge size="small" color="gray">
+                Firefox
+              </Badge>
+              <Badge
+                size="small"
+                shape="pill"
+                color={connectionEnabled ? 'success' : 'gray'}
+                dot={connectionEnabled}
+              >
+                {connectionEnabled ? t('raccoon.lab.enabled') : t('raccoon.lab.disabled')}
+              </Badge>
+              {enabled !== connectionEnabled && (
+                <Badge size="small" shape="pill" color="warning">
+                  {t('raccoon.lab.pendingSave')}
+                </Badge>
+              )}
+              {connectionEnabled && probe && (
+                <Badge
+                  size="small"
+                  shape="pill"
+                  color={probe.connected ? 'information' : 'error'}
+                >
+                  {probe.connected
+                    ? t('raccoon.lab.probeReachable')
+                    : t('raccoon.lab.probeUnreachable')}
+                </Badge>
+              )}
+            </span>
+          }
           help={t('raccoon.aliasLab.enableHelp')}
-          control={() => (
+          control={({ labelId, helpId }) => (
             <Switch
+              aria-labelledby={labelId}
+              aria-describedby={helpId}
               checked={enabled}
               disabled={saving || workspace.loading}
               onChange={onToggle}
-              aria-label={t('raccoon.aliasLab.enableTitle')}
             />
           )}
           below={
-            <p className="m-0 text-help text-text-sub-600">
-              {connectionEnabled ? t('raccoon.lab.enabled') : t('raccoon.lab.disabled')}
-              {probe
-                ? ` / ${probe.connected ? t('raccoon.lab.probeReachable') : t('raccoon.lab.probeUnreachable')}${probe.message ? ` / ${probe.message}` : ''}`
-                : ''}{' '}
-              / {t('raccoon.lab.appliesOnSave')}
-            </p>
+            connectionEnabled && probe && !probe.connected && probe.message ? (
+              <p role="status" className="m-0 text-help text-error-text">
+                {probe.message}
+              </p>
+            ) : undefined
           }
         />
-        <SettingRow
-          id={`native-aliasmode-kernels-${engine}`}
-          title={t('raccoon.aliasLab.installedEnginesTitle')}
-          help={
-            status
-              ? t('raccoon.lab.platformLabel', { platform: status.platform })
-              : t('raccoon.lab.readingManifest')
-          }
-          control={() => (
-            <Button
-              size="xsmall"
-              mode="stroke"
-              variant="neutral"
-              disabled={busy !== null}
-              isLoading={busy === 'status'}
-              onClick={() =>
-                void run('status', async () => {
-                  await readStatus()
-                })
-              }
-            >
-              {t('raccoon.aliasLab.refreshStatus')}
-            </Button>
-          )}
-        />
+      </SettingsGroup>
+
+      <SettingsGroup title={t('raccoon.lab.localEngineTitle')}>
         <SettingRow
           id={`native-aliasmode-latest-${engine}`}
-          title={t('raccoon.aliasLab.officialStableTitle')}
+          title={
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <span>{t('raccoon.aliasLab.engineTabsLabel')}</span>
+              {engine === 'firefox' && (
+                <Badge size="small" color="gray">
+                  {t('raccoon.aliasLab.firefoxNoCdpBadge')}
+                </Badge>
+              )}
+              {release && (
+                <Badge size="small" shape="pill" color="primary">
+                  {release.version}
+                </Badge>
+              )}
+            </span>
+          }
           help={
             release
               ? t('raccoon.aliasLab.checkedAtPlatform', {
-                  when: new Date(release.checkedAt).toLocaleString(),
+                  when: new Date(release.checkedAt).toLocaleTimeString(),
                   platform: release.platform,
                 })
-              : t('raccoon.aliasLab.checkStableHelp')
+              : status
+                ? t('raccoon.lab.platformLabel', { platform: status.platform })
+                : t('raccoon.lab.readingManifest')
           }
           control={() => (
-            <Button
-              size="xsmall"
-              mode="stroke"
-              variant="neutral"
-              disabled={busy !== null}
-              isLoading={busy === 'check'}
-              onClick={() =>
-                void run('check', async () => {
-                  setRelease(
-                    parseRelease(
-                      await nativeApi.call('aliasmode_kernel_check_latest', { engine }),
-                    ),
-                  )
-                })
-              }
-            >
-              {release ? t('raccoon.shell.recheck') : t('extensions.checkUpdates')}
-            </Button>
-          )}
-          below={
-            release ? (
-              <div className="flex items-center gap-2">
-                <code className="text-text-strong-950">{release.version}</code>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <SegmentControl
+                semantics="tabs"
+                fit
+                size="xsmall"
+                aria-label={t('raccoon.aliasLab.engineTabsLabel')}
+                value={engine}
+                onChange={(value) => {
+                  setEngine(value as Engine)
+                  setRelease(null)
+                  setError(null)
+                }}
+                items={[
+                  { value: 'chromium', label: 'Chromium' },
+                  { value: 'firefox', label: 'Firefox' },
+                ]}
+              />
+              <Button
+                size="xsmall"
+                mode="stroke"
+                variant="neutral"
+                disabled={busy !== null}
+                isLoading={busy === 'check'}
+                onClick={() =>
+                  void run('check', async () => {
+                    setRelease(
+                      parseRelease(
+                        await nativeApi.call('aliasmode_kernel_check_latest', { engine }),
+                      ),
+                    )
+                  })
+                }
+              >
+                {release ? t('raccoon.shell.recheck') : t('extensions.checkUpdates')}
+              </Button>
+              {release && (
                 <Button
-                  size="3xsmall"
+                  size="xsmall"
                   disabled={busy !== null}
+                  isLoading={busy === 'download'}
                   onClick={() =>
                     void run('download', async () => {
                       await nativeApi.call('aliasmode_kernel_download', {
@@ -259,47 +295,65 @@ export function AliasModeLab({
                 >
                   {t('raccoon.aliasLab.downloadVersion')}
                 </Button>
+              )}
+              <Button
+                size="xsmall"
+                mode="ghost"
+                variant="neutral"
+                disabled={busy !== null}
+                isLoading={busy === 'status'}
+                onClick={() =>
+                  void run('status', async () => {
+                    await readStatus()
+                  })
+                }
+              >
+                {t('raccoon.aliasLab.refreshStatus')}
+              </Button>
+            </div>
+          )}
+          below={
+            downloading || errorText ? (
+              <div className="flex flex-col gap-1.5" aria-live="polite">
+                {downloading &&
+                  (status?.download.percent === null ? (
+                    <progress
+                      aria-label={t('raccoon.aliasLab.downloadProgressLabel')}
+                      className="h-[6px] w-full accent-primary-base"
+                    />
+                  ) : (
+                    <ProgressBar
+                      aria-label={t('raccoon.aliasLab.downloadProgressLabel')}
+                      value={status!.download.percent!}
+                      showValue
+                    />
+                  ))}
+                {errorText && (
+                  <p role="alert" className="m-0 text-help text-error-text">
+                    {errorText}
+                  </p>
+                )}
               </div>
             ) : undefined
           }
         />
-        {downloading && (
-          <SettingRow
-            id={`native-aliasmode-download-progress-${engine}`}
-            title={t('raccoon.aliasLab.downloadProgressTitle')}
-            help={status?.download.phase}
-            below={
-              status?.download.percent === null ? (
-                <progress
-                  aria-label={t('raccoon.aliasLab.downloadProgressLabel')}
-                  className="h-[6px] w-full accent-primary-base"
-                />
-              ) : (
-                <ProgressBar
-                  aria-label={t('raccoon.aliasLab.downloadProgressLabel')}
-                  value={status!.download.percent!}
-                  showValue
-                />
-              )
-            }
-          />
-        )}
-        {status?.download.error && (
-          <p role="alert" className="m-0 text-help text-error-text">
-            {status.download.error}
-          </p>
-        )}
-        {error && (
-          <p role="alert" className="m-0 text-help text-error-text">
-            {error}
-          </p>
-        )}
         {status?.installed.map((kernel) => (
           <SettingRow
             key={kernel.version}
             id={`native-aliasmode-kernel-${engine}-${kernel.version}`}
-            title={kernel.version}
-            help={t('raccoon.lab.installed')}
+            title={
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <span className="font-mono text-ui text-text-strong-950">
+                  {kernel.version}
+                </span>
+                <Badge size="small" shape="pill" color="success">
+                  {t('raccoon.lab.installed')}
+                </Badge>
+                <Badge size="small" color="gray">
+                  {status.platform}
+                </Badge>
+              </span>
+            }
             control={() => (
               <Button
                 size="xsmall"
@@ -325,13 +379,6 @@ export function AliasModeLab({
             id={`native-aliasmode-kernel-empty-${engine}`}
             title={t('raccoon.lab.noEngineInstalledTitle')}
             help={t('raccoon.aliasLab.noEngineInstalledHelp')}
-          />
-        )}
-        {engine === 'firefox' && (
-          <SettingRow
-            id="native-aliasmode-firefox-automation"
-            title={t('raccoon.aliasLab.automationTitle')}
-            help={t('raccoon.aliasLab.firefoxNoCdp')}
           />
         )}
       </SettingsGroup>

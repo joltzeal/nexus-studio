@@ -490,7 +490,7 @@ export function NativeApplication() {
     <div
       data-shell
       className={cn(
-        'relative grid h-full grid-cols-[auto_minmax(0,1fr)] gap-panel overflow-hidden bg-bg-canvas',
+        'relative isolate grid h-full grid-cols-[auto_minmax(0,1fr)] gap-panel overflow-hidden bg-bg-canvas',
         shellPadClass(),
       )}
       onMouseDown={(event) => {
@@ -563,7 +563,7 @@ export function NativeApplication() {
       />
       <main
         data-section={section}
-        className="page-ground flex min-w-0 flex-col overflow-hidden rounded-panel bg-bg-page"
+        className="page-ground relative isolate flex min-w-0 flex-col overflow-hidden rounded-panel bg-bg-page"
       >
         {(salesAgentMounted || isSalesAgentActive) && (
           <Suspense fallback={null}>

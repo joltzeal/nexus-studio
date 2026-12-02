@@ -1,6 +1,7 @@
 import { useNav } from '../shared/model/navigation'
 import { useEffect, useRef, useState } from 'react'
 import {
+  Badge,
   Button,
   DialogModal,
   Input,
@@ -55,7 +56,7 @@ import {
 } from './BitBrowserGuide'
 import { toast } from '../shared/model/toast'
 import { useLabUnlock } from './app-meta'
-import { useKernelUpdate } from './kernel-updates'
+import { kernelUpdates, useKernelUpdate } from './kernel-updates'
 
 type SettingsTab =
   | 'general'
@@ -70,7 +71,7 @@ type SettingsTab =
   | 'about'
   | 'laboratory'
   | 'appearance'
-type KernelAction = 'cancel' | 'delete'
+type KernelAction = 'check' | 'cancel' | 'delete'
 
 function getSettingsTabs(t: T): { value: SettingsTab; label: string }[] {
   return [
@@ -592,6 +593,7 @@ export function NativeSettingsPage() {
     setKernelError(null)
     setDeleteError(null)
     try {
+      if (action === 'check') await kernelUpdates.checkNow('shardbrowser')
       if (action === 'cancel') await nativeApi.call('shardbrowser_kernel_cancel')
       if (action === 'delete') {
         await nativeApi.call('shardbrowser_kernel_delete', { version: deleteVersion })
@@ -626,7 +628,6 @@ export function NativeSettingsPage() {
   const labTabMeta = {
     cloakbrowser: {
       name: 'CloakBrowser',
-      enableTitle: t('raccoon.cloakLab.enableTitle'),
       savedEnabled: savedCloakEnabled,
       draftEnabled: cloakEnabled,
       setDraft: (value: boolean) => {
@@ -636,7 +637,6 @@ export function NativeSettingsPage() {
     },
     aliasmode: {
       name: 'AliasMode',
-      enableTitle: t('raccoon.aliasLab.enableTitle'),
       savedEnabled: savedAliasEnabled,
       draftEnabled: aliasEnabled,
       setDraft: (value: boolean) => {
@@ -646,7 +646,6 @@ export function NativeSettingsPage() {
     },
     shardbrowser: {
       name: 'ShardBrowser',
-      enableTitle: t('raccoon.settings.enableShardBrowserTitle'),
       savedEnabled,
       draftEnabled: enabled,
       setDraft: (value: boolean) => {
@@ -656,7 +655,6 @@ export function NativeSettingsPage() {
     },
     camoufox: {
       name: 'Camoufox',
-      enableTitle: t('raccoon.camoufoxLab.enableTitle'),
       savedEnabled: savedCamoufoxEnabled,
       draftEnabled: camoufoxEnabled,
       setDraft: (value: boolean) => {
@@ -901,174 +899,288 @@ export function NativeSettingsPage() {
             {tab === 'laboratory' && (
               <>
                 <LaboratoryGate disabled={saving} />
-                <Tabs
-                  idBase="native-laboratory"
-                  aria-label={t('raccoon.settings.labBrowsersLabel')}
-                  value={labTab}
-                  onChange={(value) => setLabTab(value as typeof labTab)}
-                  items={[
-                    { value: 'cloakbrowser', label: 'CloakBrowser' },
-                    { value: 'aliasmode', label: 'AliasMode' },
-                    { value: 'shardbrowser', label: 'ShardBrowser' },
-                    { value: 'camoufox', label: 'Camoufox' },
-                  ]}
-                />
+                <section className="flex flex-col gap-2.5 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="m-0 text-section-title text-text-strong-950">
+                      {t('raccoon.settings.labBrowsersLabel')}
+                    </h3>
+                    <Badge
+                      size="small"
+                      shape="pill"
+                      color={
+                        [
+                          savedCloakEnabled,
+                          savedAliasEnabled,
+                          savedEnabled,
+                          savedCamoufoxEnabled,
+                        ].some(Boolean)
+                          ? 'primary'
+                          : 'gray'
+                      }
+                    >
+                      {t('raccoon.lab.enabledPlatformsCount', {
+                        count: [
+                          savedCloakEnabled,
+                          savedAliasEnabled,
+                          savedEnabled,
+                          savedCamoufoxEnabled,
+                        ].filter(Boolean).length,
+                        total: 4,
+                      })}
+                    </Badge>
+                  </div>
+                  <Tabs
+                    idBase="native-laboratory"
+                    variant="pill"
+                    className="w-fit max-w-full overflow-x-auto"
+                    aria-label={t('raccoon.settings.labBrowsersLabel')}
+                    value={labTab}
+                    onChange={(value) => setLabTab(value as typeof labTab)}
+                    items={[
+                      {
+                        value: 'cloakbrowser',
+                        label: 'CloakBrowser',
+                        badge:
+                          cloakEnabled !== savedCloakEnabled ? (
+                            <Badge size="small" shape="pill" color="warning">
+                              {t('raccoon.lab.pendingSave')}
+                            </Badge>
+                          ) : savedCloakEnabled ? (
+                            <Badge size="small" shape="pill" color="success" dot>
+                              {t('raccoon.lab.enabled')}
+                            </Badge>
+                          ) : undefined,
+                      },
+                      {
+                        value: 'aliasmode',
+                        label: 'AliasMode',
+                        badge:
+                          aliasEnabled !== savedAliasEnabled ? (
+                            <Badge size="small" shape="pill" color="warning">
+                              {t('raccoon.lab.pendingSave')}
+                            </Badge>
+                          ) : savedAliasEnabled ? (
+                            <Badge size="small" shape="pill" color="success" dot>
+                              {t('raccoon.lab.enabled')}
+                            </Badge>
+                          ) : undefined,
+                      },
+                      {
+                        value: 'shardbrowser',
+                        label: 'ShardBrowser',
+                        badge:
+                          enabled !== savedEnabled ? (
+                            <Badge size="small" shape="pill" color="warning">
+                              {t('raccoon.lab.pendingSave')}
+                            </Badge>
+                          ) : savedEnabled ? (
+                            <Badge size="small" shape="pill" color="success" dot>
+                              {t('raccoon.lab.enabled')}
+                            </Badge>
+                          ) : undefined,
+                      },
+                      {
+                        value: 'camoufox',
+                        label: 'Camoufox',
+                        badge:
+                          camoufoxEnabled !== savedCamoufoxEnabled ? (
+                            <Badge size="small" shape="pill" color="warning">
+                              {t('raccoon.lab.pendingSave')}
+                            </Badge>
+                          ) : savedCamoufoxEnabled ? (
+                            <Badge size="small" shape="pill" color="success" dot>
+                              {t('raccoon.lab.enabled')}
+                            </Badge>
+                          ) : undefined,
+                      },
+                    ]}
+                  />
+                </section>
                 {!labLicensed ? (
                   <TabPanel
                     tabsId="native-laboratory"
                     value={labTab}
                     className="flex min-w-0 flex-col gap-3.5"
                   >
-                    <SettingsGroup title={labTabMeta.name}>
+                    <SettingsGroup>
                       <SettingRow
                         id={`native-lab-locked-${labTab}`}
-                        title={t('raccoon.labGate.groupTitle')}
+                        title={
+                          <span className="inline-flex flex-wrap items-center gap-2">
+                            <span>{labTabMeta.name}</span>
+                            <Badge size="small" shape="pill" color="warning">
+                              {t('raccoon.labGate.stateInactive')}
+                            </Badge>
+                          </span>
+                        }
                         help={t('raccoon.labGate.lockedBrowserHelp', {
                           name: labTabMeta.name,
                         })}
+                        control={
+                          labTabMeta.savedEnabled
+                            ? ({ labelId, helpId }) => (
+                                <Switch
+                                  aria-labelledby={labelId}
+                                  aria-describedby={helpId}
+                                  checked={labTabMeta.draftEnabled}
+                                  disabled={saving || state.loading}
+                                  onChange={(value) => labTabMeta.setDraft(value)}
+                                />
+                              )
+                            : undefined
+                        }
                       />
-                      {labTabMeta.savedEnabled && (
-                        <SettingRow
-                          id={`native-lab-locked-disable-${labTab}`}
-                          title={labTabMeta.enableTitle}
-                          help={t('raccoon.labGate.disableWhileLockedHelp')}
-                          control={({ labelId, helpId }) => (
-                            <Switch
-                              aria-labelledby={labelId}
-                              aria-describedby={helpId}
-                              checked={labTabMeta.draftEnabled}
-                              disabled={saving || state.loading}
-                              onChange={(value) => labTabMeta.setDraft(value)}
-                            />
-                          )}
-                        />
-                      )}
                     </SettingsGroup>
                   </TabPanel>
                 ) : (
                   <>
                     {labTab === 'cloakbrowser' && (
-                  <TabPanel
-                    tabsId="native-laboratory"
-                    value="cloakbrowser"
-                    className="flex min-w-0 flex-col gap-3.5"
-                  >
-                    <CloakBrowserLab
-                      connection={cloakConnection}
-                      savedEnabled={savedCloakEnabled}
-                      enabled={cloakEnabled}
-                      saving={saving}
-                      probe={
-                        state.connectionId === cloakConnection?.id ? state.probe : null
-                      }
-                      onToggle={(value) => {
-                        setDraftCloakEnabled(value)
-                        setSaveError(null)
-                      }}
-                      onBlockChange={setDeleteBlocked}
-                    />
-                  </TabPanel>
-                )}
-                {labTab === 'aliasmode' && (
-                  <TabPanel
-                    tabsId="native-laboratory"
-                    value="aliasmode"
-                    className="flex min-w-0 flex-col gap-3.5"
-                  >
-                    <AliasModeLab
-                      connectionEnabled={savedAliasEnabled}
-                      enabled={aliasEnabled}
-                      saving={saving}
-                      probe={
-                        state.connectionId === aliasConnection?.id ? state.probe : null
-                      }
-                      onToggle={(value) => {
-                        setDraftAliasEnabled(value)
-                        setSaveError(null)
-                      }}
-                    />
-                  </TabPanel>
-                )}
-                {labTab === 'camoufox' && (
-                  <TabPanel
-                    tabsId="native-laboratory"
-                    value="camoufox"
-                    className="flex min-w-0 flex-col gap-3.5"
-                  >
-                    <CamoufoxLab
-                      connection={camoufoxConnection}
-                      savedEnabled={savedCamoufoxEnabled}
-                      enabled={camoufoxEnabled}
-                      saving={saving}
-                      probe={
-                        state.connectionId === camoufoxConnection?.id ? state.probe : null
-                      }
-                      onToggle={(value) => {
-                        setDraftCamoufoxEnabled(value)
-                        setSaveError(null)
-                      }}
-                      onBlockChange={setCamoufoxBlocked}
-                    />
-                  </TabPanel>
-                )}
-                {labTab === 'shardbrowser' && (
-                  <TabPanel
-                    tabsId="native-laboratory"
-                    value="shardbrowser"
-                    className="flex min-w-0 flex-col gap-3.5"
-                  >
-                    <SettingsGroup title="ShardBrowser">
-                      <SettingRow
-                        id="native-shardbrowser-enable"
-                        title={t('raccoon.settings.enableShardBrowserTitle')}
-                        help={t('raccoon.settings.enableShardBrowserHelp')}
-                        control={({ labelId, helpId }) => (
-                          <Switch
-                            aria-labelledby={labelId}
-                            aria-describedby={helpId}
-                            checked={enabled}
-                            disabled={saving || kernelAction !== null || state.loading}
-                            onChange={(value) => {
-                              setDraftEnabled(value)
-                              setSaveError(null)
-                            }}
+                      <TabPanel
+                        tabsId="native-laboratory"
+                        value="cloakbrowser"
+                        className="flex min-w-0 flex-col gap-3.5"
+                      >
+                        <CloakBrowserLab
+                          connection={cloakConnection}
+                          savedEnabled={savedCloakEnabled}
+                          enabled={cloakEnabled}
+                          saving={saving}
+                          probe={
+                            state.connectionId === cloakConnection?.id ? state.probe : null
+                          }
+                          onToggle={(value) => {
+                            setDraftCloakEnabled(value)
+                            setSaveError(null)
+                          }}
+                          onBlockChange={setDeleteBlocked}
+                        />
+                      </TabPanel>
+                    )}
+                    {labTab === 'aliasmode' && (
+                      <TabPanel
+                        tabsId="native-laboratory"
+                        value="aliasmode"
+                        className="flex min-w-0 flex-col gap-3.5"
+                      >
+                        <AliasModeLab
+                          connectionEnabled={savedAliasEnabled}
+                          enabled={aliasEnabled}
+                          saving={saving}
+                          probe={
+                            state.connectionId === aliasConnection?.id ? state.probe : null
+                          }
+                          onToggle={(value) => {
+                            setDraftAliasEnabled(value)
+                            setSaveError(null)
+                          }}
+                        />
+                      </TabPanel>
+                    )}
+                    {labTab === 'camoufox' && (
+                      <TabPanel
+                        tabsId="native-laboratory"
+                        value="camoufox"
+                        className="flex min-w-0 flex-col gap-3.5"
+                      >
+                        <CamoufoxLab
+                          connection={camoufoxConnection}
+                          savedEnabled={savedCamoufoxEnabled}
+                          enabled={camoufoxEnabled}
+                          saving={saving}
+                          probe={
+                            state.connectionId === camoufoxConnection?.id
+                              ? state.probe
+                              : null
+                          }
+                          onToggle={(value) => {
+                            setDraftCamoufoxEnabled(value)
+                            setSaveError(null)
+                          }}
+                          onBlockChange={setCamoufoxBlocked}
+                        />
+                      </TabPanel>
+                    )}
+                    {labTab === 'shardbrowser' && (
+                      <TabPanel
+                        tabsId="native-laboratory"
+                        value="shardbrowser"
+                        className="flex min-w-0 flex-col gap-3.5"
+                      >
+                        <SettingsGroup>
+                          <SettingRow
+                            id="native-shardbrowser-enable"
+                            title={
+                              <span className="inline-flex flex-wrap items-center gap-2">
+                                <span>ShardBrowser</span>
+                                <Badge size="small" color="gray">
+                                  Chromium
+                                </Badge>
+                                <Badge
+                                  size="small"
+                                  shape="pill"
+                                  color={savedEnabled ? 'success' : 'gray'}
+                                  dot={savedEnabled}
+                                >
+                                  {savedEnabled
+                                    ? t('raccoon.lab.enabled')
+                                    : t('raccoon.lab.disabled')}
+                                </Badge>
+                                {enabled !== savedEnabled && (
+                                  <Badge size="small" shape="pill" color="warning">
+                                    {t('raccoon.lab.pendingSave')}
+                                  </Badge>
+                                )}
+                                {savedEnabled &&
+                                  state.probe &&
+                                  state.connectionId === connection?.id && (
+                                    <Badge
+                                      size="small"
+                                      shape="pill"
+                                      color={
+                                        state.probe.connected ? 'information' : 'error'
+                                      }
+                                    >
+                                      {state.probe.connected
+                                        ? t('raccoon.lab.probeReachable')
+                                        : t('raccoon.lab.probeUnreachable')}
+                                    </Badge>
+                                  )}
+                              </span>
+                            }
+                            help={t('raccoon.settings.enableShardBrowserHelp')}
+                            control={({ labelId, helpId }) => (
+                              <Switch
+                                aria-labelledby={labelId}
+                                aria-describedby={helpId}
+                                checked={enabled}
+                                disabled={saving || kernelAction !== null || state.loading}
+                                onChange={(value) => {
+                                  setDraftEnabled(value)
+                                  setSaveError(null)
+                                }}
+                              />
+                            )}
+                            below={
+                              state.error ||
+                              (savedEnabled &&
+                                state.probe &&
+                                state.connectionId === connection?.id &&
+                                !state.probe.connected &&
+                                state.probe.message) ? (
+                                <p role="status" className="m-0 text-help text-error-text">
+                                  {state.error ?? state.probe?.message}
+                                </p>
+                              ) : undefined
+                            }
                           />
-                        )}
-                      />
-                      <SettingRow
-                        id="native-shardbrowser-connection"
-                        title={t('raccoon.lab.savedConnectionStatus')}
-                        help={
-                          state.error ??
-                          (savedEnabled
-                            ? t('raccoon.lab.enabled')
-                            : t('raccoon.lab.disabled'))
-                        }
-                        below={
-                          savedEnabled &&
-                          state.probe &&
-                          state.connectionId === connection?.id ? (
-                            <p className="m-0 text-help text-text-sub-600" role="status">
-                              {state.probe.connected
-                                ? t('raccoon.lab.probeReachable')
-                                : t('raccoon.lab.probeUnreachable')}
-                              {state.probe.message ? ` / ${state.probe.message}` : ''}
-                            </p>
-                          ) : undefined
-                        }
-                      />
-                    </SettingsGroup>
-                    <SettingsGroup
-                      title={t('raccoon.lab.localEngineTitle')}
-                      help={t('raccoon.settings.shardLocalEngineHelp')}
-                    >
-                      <SettingRow
-                        id="native-shardbrowser-kernel-status"
-                        title={t('raccoon.lab.autoUpdateTitle')}
-                        help={shardUpdateStatus}
-                        control={
-                          downloading || updateDownloading
-                            ? () => (
+                        </SettingsGroup>
+                        <SettingsGroup title={t('raccoon.lab.localEngineTitle')}>
+                          <SettingRow
+                            id="native-shardbrowser-kernel-status"
+                            title={t('raccoon.lab.autoUpdateTitle')}
+                            help={shardUpdateStatus}
+                            control={() =>
+                              downloading || updateDownloading ? (
                                 <Button
                                   size="xsmall"
                                   variant="error"
@@ -1081,176 +1193,199 @@ export function NativeSettingsPage() {
                                     ? t('raccoon.settings.phaseCancelling')
                                     : t('raccoon.settings.cancelDownload')}
                                 </Button>
-                              )
-                            : undefined
-                        }
-                        below={
-                          <div className="flex flex-col gap-1.5" aria-live="polite">
-                            {downloading || updateDownloading ? (
-                              <>
-                                <p
-                                  role="status"
-                                  className="m-0 text-help text-text-sub-600"
+                              ) : (
+                                <Button
+                                  size="xsmall"
+                                  variant="neutral"
+                                  mode="stroke"
+                                  disabled={saving || kernelBusy}
+                                  isLoading={
+                                    kernelAction === 'check' ||
+                                    shardUpdate.phase === 'checking'
+                                  }
+                                  onClick={() => void runKernelAction('check')}
                                 >
-                                  {download && downloading
-                                    ? download.queued
-                                      ? t('raccoon.settings.foregroundQueueSwitch')
-                                      : phaseLabels[download.phase]
-                                    : t('raccoon.lab.preparingBgDownload')}
-                                  {download?.label && downloading
-                                    ? ` / ${download.label}`
-                                    : ''}
-                                </p>
-                                {download?.phase === 'downloading' &&
-                                download.percent !== null ? (
-                                  <ProgressBar
-                                    aria-label={t(
-                                      'raccoon.settings.engineDownloadProgressLabel',
-                                    )}
-                                    value={download.percent}
-                                    showValue
-                                  />
-                                ) : (
-                                  <progress
-                                    aria-label={t(
-                                      'raccoon.settings.enginePrepareProgressLabel',
-                                    )}
-                                    className="h-[6px] w-full accent-primary-base"
-                                  />
-                                )}
-                                {download?.phase === 'downloading' && (
-                                  <p className="m-0 text-help tabular-nums text-text-sub-600">
-                                    {(download.receivedBytes / 1024 / 1024).toFixed(1)}{' '}
-                                    MiB
-                                    {download.totalBytes !== null
-                                      ? ` / ${(download.totalBytes / 1024 / 1024).toFixed(1)} MiB`
-                                      : ` / ${t('raccoon.lab.unknownTotalSize')}`}
-                                  </p>
-                                )}
-                              </>
-                            ) : download?.phase === 'cancelled' ? (
-                              <p
-                                role="status"
-                                className="m-0 text-help text-text-sub-600"
-                              >
-                                {t('raccoon.settings.downloadCanceledNote')}
-                              </p>
-                            ) : null}
-                            {statusError && (
-                              <p role="alert" className="m-0 text-help text-error-text">
-                                {statusError}
-                              </p>
-                            )}
-                            {kernelError && (
-                              <p role="alert" className="m-0 text-help text-error-text">
-                                {kernelError}
-                              </p>
-                            )}
-                            {!kernelError && shardUpdate.error && (
-                              <p role="alert" className="m-0 text-help text-error-text">
-                                {shardUpdate.error}
-                              </p>
-                            )}
-                            {!kernelError && !shardUpdate.error && download?.error && (
-                              <p role="alert" className="m-0 text-help text-error-text">
-                                {download.error}
-                              </p>
-                            )}
-                          </div>
-                        }
-                      />
-                      {state.kernels?.installed.map((kernel) => (
-                        <SettingRow
-                          key={kernel.version}
-                          id={`native-kernel-${kernel.version}`}
-                          title={kernel.version}
-                          help={t('raccoon.lab.installed')}
-                          control={() => (
-                            <Button
-                              size="xsmall"
-                              variant="error"
-                              mode="ghost"
-                              aria-label={t('raccoon.settings.deleteEngineAria', {
-                                version: kernel.version,
-                              })}
-                              disabled={kernelBusy || saving || statusError !== null}
-                              onClick={() => {
-                                setDeleteError(null)
-                                setDeleteVersion(kernel.version)
-                              }}
-                            >
-                              {t('commands.delete')}
-                            </Button>
+                                  {t('raccoon.camoufoxLab.checkLatest')}
+                                </Button>
+                              )
+                            }
+                            below={
+                              downloading ||
+                              updateDownloading ||
+                              download?.phase === 'cancelled' ||
+                              statusError ||
+                              kernelError ||
+                              shardUpdate.error ||
+                              download?.error ? (
+                                <div className="flex flex-col gap-1.5" aria-live="polite">
+                                  {downloading || updateDownloading ? (
+                                    <>
+                                      <p
+                                        role="status"
+                                        className="m-0 text-help text-text-sub-600"
+                                      >
+                                        {download && downloading
+                                          ? download.queued
+                                            ? t('raccoon.settings.foregroundQueueSwitch')
+                                            : phaseLabels[download.phase]
+                                          : t('raccoon.lab.preparingBgDownload')}
+                                        {download?.label && downloading
+                                          ? ` / ${download.label}`
+                                          : ''}
+                                      </p>
+                                      {download?.phase === 'downloading' &&
+                                      download.percent !== null ? (
+                                        <ProgressBar
+                                          aria-label={t(
+                                            'raccoon.settings.engineDownloadProgressLabel',
+                                          )}
+                                          value={download.percent}
+                                          showValue
+                                        />
+                                      ) : (
+                                        <progress
+                                          aria-label={t(
+                                            'raccoon.settings.enginePrepareProgressLabel',
+                                          )}
+                                          className="h-[6px] w-full accent-primary-base"
+                                        />
+                                      )}
+                                      {download?.phase === 'downloading' && (
+                                        <p className="m-0 text-help tabular-nums text-text-sub-600">
+                                          {(download.receivedBytes / 1024 / 1024).toFixed(
+                                            1,
+                                          )}{' '}
+                                          MiB
+                                          {download.totalBytes !== null
+                                            ? ` / ${(download.totalBytes / 1024 / 1024).toFixed(1)} MiB`
+                                            : ` / ${t('raccoon.lab.unknownTotalSize')}`}
+                                        </p>
+                                      )}
+                                    </>
+                                  ) : download?.phase === 'cancelled' ? (
+                                    <p
+                                      role="status"
+                                      className="m-0 text-help text-text-sub-600"
+                                    >
+                                      {t('raccoon.settings.downloadCanceledNote')}
+                                    </p>
+                                  ) : null}
+                                  {(statusError ??
+                                    kernelError ??
+                                    shardUpdate.error ??
+                                    download?.error) && (
+                                    <p
+                                      role="alert"
+                                      className="m-0 text-help text-error-text"
+                                    >
+                                      {statusError ??
+                                        kernelError ??
+                                        shardUpdate.error ??
+                                        download?.error}
+                                    </p>
+                                  )}
+                                </div>
+                              ) : undefined
+                            }
+                          />
+                          {state.kernels?.installed.map((kernel) => (
+                            <SettingRow
+                              key={kernel.version}
+                              id={`native-kernel-${kernel.version}`}
+                              title={
+                                <span className="inline-flex flex-wrap items-center gap-2">
+                                  <span className="font-mono text-ui text-text-strong-950">
+                                    {kernel.version}
+                                  </span>
+                                  <Badge size="small" shape="pill" color="success">
+                                    {t('raccoon.lab.installed')}
+                                  </Badge>
+                                  <Badge size="small" color="gray">
+                                    {state.kernels?.platform}
+                                  </Badge>
+                                </span>
+                              }
+                              control={() => (
+                                <Button
+                                  size="xsmall"
+                                  variant="error"
+                                  mode="ghost"
+                                  aria-label={t('raccoon.settings.deleteEngineAria', {
+                                    version: kernel.version,
+                                  })}
+                                  disabled={kernelBusy || saving || statusError !== null}
+                                  onClick={() => {
+                                    setDeleteError(null)
+                                    setDeleteVersion(kernel.version)
+                                  }}
+                                >
+                                  {t('commands.delete')}
+                                </Button>
+                              )}
+                            />
+                          ))}
+                          {state.kernels?.installed.length === 0 && (
+                            <SettingRow
+                              id="native-kernels-empty"
+                              title={t('raccoon.lab.noEngineInstalledTitle')}
+                              help={t('raccoon.settings.shardNoEngineHelp')}
+                            />
                           )}
-                        />
-                      ))}
-                      {state.kernels?.installed.length === 0 && (
-                        <SettingRow
-                          id="native-kernels-empty"
-                          title={t('raccoon.lab.noEngineInstalledTitle')}
-                          help={t('raccoon.settings.shardNoEngineHelp')}
-                        />
-                      )}
-                    </SettingsGroup>
-                    <SettingsGroup
-                      title={t('raccoon.settings.officialFpLibTitle')}
-                      help={t('raccoon.settings.officialFpLibHelp')}
-                    >
-                      <SettingRow
-                        id="native-shardbrowser-fingerprints"
-                        title={t('raccoon.settings.deviceFingerprintsTitle')}
-                        help={
-                          fingerprintError
-                            ? t('raccoon.settings.fpSyncFailedRetry')
-                            : !fingerprintLibrary
-                              ? t('raccoon.settings.readingLocalFpLib')
-                              : [
-                                    'checking',
-                                    'preparing',
-                                    'downloading',
-                                    'extracting',
-                                    'verifying',
-                                  ].includes(fingerprintLibrary.phase)
-                                ? t('raccoon.settings.syncingOfficialFpLib')
-                                : fingerprintLibrary.officialCount > 0
-                                  ? t('raccoon.settings.fpCountsWithOfficial', {
-                                      official: fingerprintLibrary.officialCount,
-                                      engine: fingerprintLibrary.kernelCount,
-                                      custom: fingerprintLibrary.customCount,
+                        </SettingsGroup>
+                        <SettingsGroup title={t('raccoon.settings.officialFpLibTitle')}>
+                          <SettingRow
+                            id="native-shardbrowser-fingerprints"
+                            title={
+                              <span className="inline-flex flex-wrap items-center gap-2">
+                                <span>
+                                  {t('raccoon.settings.deviceFingerprintsTitle')}
+                                </span>
+                                {fingerprintLibrary && (
+                                  <Badge size="small" shape="pill" color="gray">
+                                    {t('raccoon.settings.fpTotalBadge', {
                                       total: fingerprintLibrary.totalCount,
-                                    })
-                                  : t('raccoon.settings.fpCountsPendingOfficial', {
-                                      engine: fingerprintLibrary.kernelCount,
-                                      custom: fingerprintLibrary.customCount,
-                                      total: fingerprintLibrary.totalCount,
-                                    })
-                        }
-                        below={
-                          fingerprintError ? (
-                            <p role="alert" className="m-0 text-help text-error-text">
-                              {fingerprintError}
-                            </p>
-                          ) : fingerprintLibrary?.error ? (
-                            <p role="alert" className="m-0 text-help text-error-text">
-                              {fingerprintLibrary.error}
-                            </p>
-                          ) : fingerprintLibrary?.etag ? (
-                            <p className="m-0 text-help text-text-sub-600">
-                              {fingerprintLibrary.checkedAt
-                                ? t('raccoon.settings.fpEtagUpdated', {
-                                    etag: fingerprintLibrary.etag.slice(0, 12),
-                                    when: new Date(
-                                      fingerprintLibrary.checkedAt,
-                                    ).toLocaleString(),
-                                  })
-                                : `ETag ${fingerprintLibrary.etag.slice(0, 12)}`}
-                            </p>
-                          ) : undefined
-                        }
-                      />
-                    </SettingsGroup>
-                  </TabPanel>
-                )}
+                                    })}
+                                  </Badge>
+                                )}
+                              </span>
+                            }
+                            help={
+                              fingerprintError
+                                ? t('raccoon.settings.fpSyncFailedRetry')
+                                : !fingerprintLibrary
+                                  ? t('raccoon.settings.readingLocalFpLib')
+                                  : [
+                                        'checking',
+                                        'preparing',
+                                        'downloading',
+                                        'extracting',
+                                        'verifying',
+                                      ].includes(fingerprintLibrary.phase)
+                                    ? t('raccoon.settings.syncingOfficialFpLib')
+                                    : fingerprintLibrary.officialCount > 0
+                                      ? t('raccoon.settings.fpCountsWithOfficial', {
+                                          official: fingerprintLibrary.officialCount,
+                                          engine: fingerprintLibrary.kernelCount,
+                                          custom: fingerprintLibrary.customCount,
+                                          total: fingerprintLibrary.totalCount,
+                                        })
+                                      : t('raccoon.settings.fpCountsPendingOfficial', {
+                                          engine: fingerprintLibrary.kernelCount,
+                                          custom: fingerprintLibrary.customCount,
+                                          total: fingerprintLibrary.totalCount,
+                                        })
+                            }
+                            below={
+                              fingerprintError || fingerprintLibrary?.error ? (
+                                <p role="alert" className="m-0 text-help text-error-text">
+                                  {fingerprintError ?? fingerprintLibrary?.error}
+                                </p>
+                              ) : undefined
+                            }
+                          />
+                        </SettingsGroup>
+                      </TabPanel>
+                    )}
                   </>
                 )}
               </>

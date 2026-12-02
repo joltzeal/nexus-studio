@@ -77,6 +77,7 @@ Workspace 状态通过 `browser_workspace_poll` 周期同步并监听 `raccoon:/
 | [55 · 插件与插件仓库规范](55-plugin-and-marketplace-standard.md)    | 插件 manifest、签名目录、市场授权和发布步骤                         |
 | [56 · 账号池与实体引用](56-generic-account-pool-plugin.md)          | 零硬编码动态平台/字段引擎、跨插件统一实体暴露与 ShardX 共享引用组件 |
 | [57 · 虚拟卡插件](57-virtual-cards-plugin.md)                       | 全明文虚拟卡与账单地址管理、卡 BIN 筛选、无侧栏单字段直拷与智能导入 |
+| [58 · 同步与协作服务端](58-sync-server.md)                          | 自托管零证书 TLS 1.3 双空间同步服务端、多工作区/插件通用存储与 CAS  |
 
 ## 多浏览器重构
 

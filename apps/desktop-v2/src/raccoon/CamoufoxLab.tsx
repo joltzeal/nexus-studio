@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  Badge,
   Button,
   DialogModal,
   ProgressBar,
@@ -15,7 +16,6 @@ import { kernelUpdates, useKernelUpdate } from './kernel-updates'
 type ActionKind = 'check' | 'download' | 'cancel' | 'delete'
 
 export function CamoufoxLab({
-  connection,
   savedEnabled,
   enabled,
   saving,
@@ -179,12 +179,54 @@ export function CamoufoxLab({
     setDeleteError(null)
   }
 
+  const activeError =
+    statusError ?? kernelError ?? update.error ?? download?.error ?? null
+  const showProgressArea =
+    downloading ||
+    updateDownloading ||
+    download?.phase === 'cancelled' ||
+    Boolean(activeError)
+
   return (
     <>
-      <SettingsGroup title="Camoufox">
+      <SettingsGroup>
         <SettingRow
           id="native-camoufox-enable"
-          title={t('raccoon.camoufoxLab.enableTitle')}
+          title={
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <span>Camoufox</span>
+              <Badge size="small" color="gray">
+                Firefox
+              </Badge>
+              <Badge size="small" color="gray">
+                {t('raccoon.aliasLab.firefoxNoCdpBadge')}
+              </Badge>
+              <Badge
+                size="small"
+                shape="pill"
+                color={savedEnabled ? 'success' : 'gray'}
+                dot={savedEnabled}
+              >
+                {savedEnabled ? t('raccoon.lab.enabled') : t('raccoon.lab.disabled')}
+              </Badge>
+              {enabled !== savedEnabled && (
+                <Badge size="small" shape="pill" color="warning">
+                  {t('raccoon.lab.pendingSave')}
+                </Badge>
+              )}
+              {savedEnabled && probe && (
+                <Badge
+                  size="small"
+                  shape="pill"
+                  color={probe.connected ? 'information' : 'error'}
+                >
+                  {probe.connected
+                    ? t('raccoon.lab.probeReachable')
+                    : t('raccoon.lab.probeUnreachable')}
+                </Badge>
+              )}
+            </span>
+          }
           help={t('raccoon.camoufoxLab.enableHelp')}
           control={({ labelId, helpId }) => (
             <Switch
@@ -198,35 +240,17 @@ export function CamoufoxLab({
               }}
             />
           )}
-        />
-        <SettingRow
-          id="native-camoufox-connection"
-          title={t('raccoon.lab.savedConnectionStatus')}
-          help={
-            state.error ??
-            (!connection
-              ? t('raccoon.cloakLab.connectionNotCreated')
-              : savedEnabled
-                ? t('raccoon.lab.enabled')
-                : t('raccoon.lab.disabled'))
-          }
           below={
-            savedEnabled && probe ? (
-              <p className="m-0 text-help text-text-sub-600" role="status">
-                {probe.connected
-                  ? t('raccoon.lab.probeReachable')
-                  : t('raccoon.lab.probeUnreachable')}
-                {probe.message ? ` / ${probe.message}` : ''}
+            state.error || (savedEnabled && probe && !probe.connected && probe.message) ? (
+              <p role="status" className="m-0 text-help text-error-text">
+                {state.error ?? probe?.message}
               </p>
             ) : undefined
           }
         />
       </SettingsGroup>
 
-      <SettingsGroup
-        title={t('raccoon.lab.localEngineTitle')}
-        help={t('raccoon.camoufoxLab.localEngineHelp')}
-      >
+      <SettingsGroup title={t('raccoon.lab.localEngineTitle')}>
         <SettingRow
           id="native-camoufox-kernel-status"
           title={t('raccoon.lab.autoUpdateTitle')}
@@ -246,7 +270,7 @@ export function CamoufoxLab({
                   : t('raccoon.settings.cancelDownload')}
               </Button>
             ) : (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <Button
                   size="xsmall"
                   variant="neutral"
@@ -269,72 +293,70 @@ export function CamoufoxLab({
             )
           }
           below={
-            <div className="flex flex-col gap-1.5" aria-live="polite">
-              {downloading || updateDownloading ? (
-                <>
-                  <p role="status" className="m-0 text-help text-text-sub-600">
-                    {download && downloading
-                      ? download.queued
-                        ? t('raccoon.settings.foregroundQueueSwitch')
-                        : phaseLabels[download.phase]
-                      : t('raccoon.lab.preparingBgDownload')}
-                    {download?.label && downloading ? ` / ${download.label}` : ''}
-                  </p>
-                  {download?.phase === 'downloading' && download.percent !== null ? (
-                    <ProgressBar
-                      aria-label={t('raccoon.settings.engineDownloadProgressLabel')}
-                      value={download.percent}
-                      showValue
-                    />
-                  ) : (
-                    <progress
-                      aria-label={t('raccoon.settings.enginePrepareProgressLabel')}
-                      className="h-[6px] w-full accent-primary-base"
-                    />
-                  )}
-                  {download?.phase === 'downloading' && (
-                    <p className="m-0 text-help tabular-nums text-text-sub-600">
-                      {(download.receivedBytes / 1024 / 1024).toFixed(1)} MiB
-                      {download.totalBytes !== null
-                        ? ` / ${(download.totalBytes / 1024 / 1024).toFixed(1)} MiB`
-                        : ` / ${t('raccoon.lab.unknownTotalSize')}`}
+            showProgressArea ? (
+              <div className="flex flex-col gap-1.5" aria-live="polite">
+                {downloading || updateDownloading ? (
+                  <>
+                    <p role="status" className="m-0 text-help text-text-sub-600">
+                      {download && downloading
+                        ? download.queued
+                          ? t('raccoon.settings.foregroundQueueSwitch')
+                          : phaseLabels[download.phase]
+                        : t('raccoon.lab.preparingBgDownload')}
+                      {download?.label && downloading ? ` / ${download.label}` : ''}
                     </p>
-                  )}
-                </>
-              ) : download?.phase === 'cancelled' ? (
-                <p role="status" className="m-0 text-help text-text-sub-600">
-                  {t('raccoon.settings.downloadCanceledNote')}
-                </p>
-              ) : null}
-              {statusError && (
-                <p role="alert" className="m-0 text-help text-error-text">
-                  {statusError}
-                </p>
-              )}
-              {kernelError && (
-                <p role="alert" className="m-0 text-help text-error-text">
-                  {kernelError}
-                </p>
-              )}
-              {!kernelError && update.error && (
-                <p role="alert" className="m-0 text-help text-error-text">
-                  {update.error}
-                </p>
-              )}
-              {!kernelError && !update.error && download?.error && (
-                <p role="alert" className="m-0 text-help text-error-text">
-                  {download.error}
-                </p>
-              )}
-            </div>
+                    {download?.phase === 'downloading' && download.percent !== null ? (
+                      <ProgressBar
+                        aria-label={t('raccoon.settings.engineDownloadProgressLabel')}
+                        value={download.percent}
+                        showValue
+                      />
+                    ) : (
+                      <progress
+                        aria-label={t('raccoon.settings.enginePrepareProgressLabel')}
+                        className="h-[6px] w-full accent-primary-base"
+                      />
+                    )}
+                    {download?.phase === 'downloading' && (
+                      <p className="m-0 text-help tabular-nums text-text-sub-600">
+                        {(download.receivedBytes / 1024 / 1024).toFixed(1)} MiB
+                        {download.totalBytes !== null
+                          ? ` / ${(download.totalBytes / 1024 / 1024).toFixed(1)} MiB`
+                          : ` / ${t('raccoon.lab.unknownTotalSize')}`}
+                      </p>
+                    )}
+                  </>
+                ) : download?.phase === 'cancelled' ? (
+                  <p role="status" className="m-0 text-help text-text-sub-600">
+                    {t('raccoon.settings.downloadCanceledNote')}
+                  </p>
+                ) : null}
+                {activeError && (
+                  <p role="alert" className="m-0 text-help text-error-text">
+                    {activeError}
+                  </p>
+                )}
+              </div>
+            ) : undefined
           }
         />
         {kernels?.installed.map((kernel) => (
           <SettingRow
             key={kernel.version}
             id={`native-camoufox-kernel-${kernel.version}`}
-            title={kernel.version}
-            help={t('raccoon.lab.installed')}
+            title={
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <span className="font-mono text-ui text-text-strong-950">
+                  {kernel.version}
+                </span>
+                <Badge size="small" shape="pill" color="success">
+                  {t('raccoon.lab.installed')}
+                </Badge>
+                <Badge size="small" color="gray">
+                  {kernels.platform}
+                </Badge>
+              </span>
+            }
             control={() => (
               <Button
                 size="xsmall"
@@ -361,17 +383,6 @@ export function CamoufoxLab({
             help={t('raccoon.camoufoxLab.noEngineHelp')}
           />
         )}
-      </SettingsGroup>
-
-      <SettingsGroup
-        title={t('raccoon.camoufoxLab.boundaryTitle')}
-        help={t('raccoon.camoufoxLab.boundaryHelp')}
-      >
-        <SettingRow
-          id="native-camoufox-engine-boundary"
-          title={t('raccoon.camoufoxLab.firefoxCapabilityTitle')}
-          help={t('raccoon.camoufoxLab.firefoxCapabilityHelp')}
-        />
       </SettingsGroup>
 
       <DialogModal

@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { resolveBuildSecret } from './lib/build-secrets.mjs'
 import { bundleEntry } from './lib/bundler.mjs'
 import { collectPluginResources } from './lib/plugin-resources.mjs'
 import {
@@ -14,6 +15,54 @@ import {
 } from './lib/market-package.mjs'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
+
+function pluginBuildDefines(pluginId) {
+  if (pluginId === 'studio.address-generator') {
+    const mapsKey = resolveBuildSecret({
+      root,
+      envNames: ['VITE_GOOGLE_MAPS_API_KEY', 'GOOGLE_MAPS_API_KEY'],
+      operatorSlot: 'vinted-helper/GOOGLE_MAPS_API_KEY',
+    })
+    if (!mapsKey && process.env.ALLOW_UNCONFIGURED_MAPS !== '1') {
+      throw new Error(
+        '打包 studio.address-generator 需要配置 VITE_GOOGLE_MAPS_API_KEY / GOOGLE_MAPS_API_KEY（或 ~/.config/raccoon/vinted-helper/GOOGLE_MAPS_API_KEY）',
+      )
+    }
+    return {
+      __RACCOON_BUILD_GOOGLE_MAPS_API_KEY__: JSON.stringify(mapsKey),
+    }
+  }
+  if (pluginId === 'studio.shared-supply') {
+    const protocolKey = resolveBuildSecret({
+      root,
+      envNames: ['RACCOON_SHARED_SUPPLY_PROTOCOL_KEY'],
+      operatorSlot: 'shared-supply/PROTOCOL_KEY',
+    })
+    if (!protocolKey) {
+      throw new Error(
+        '打包 studio.shared-supply 需要配置 RACCOON_SHARED_SUPPLY_PROTOCOL_KEY（或 ~/.config/raccoon/shared-supply/PROTOCOL_KEY）',
+      )
+    }
+    const catalogueOrigin = resolveBuildSecret({
+      root,
+      envNames: ['RACCOON_SHARED_SUPPLY_CATALOGUE_ORIGIN'],
+    })
+    const imageSearchUrl = resolveBuildSecret({
+      root,
+      envNames: ['RACCOON_SHARED_SUPPLY_IMAGE_SEARCH_URL'],
+    })
+    return {
+      __RACCOON_BUILD_SHARED_SUPPLY_KEY__: JSON.stringify(protocolKey),
+      ...(catalogueOrigin
+        ? { __RACCOON_BUILD_SHARED_SUPPLY_ORIGIN__: JSON.stringify(catalogueOrigin) }
+        : {}),
+      ...(imageSearchUrl
+        ? { __RACCOON_BUILD_SHARED_SUPPLY_IMAGE_URL__: JSON.stringify(imageSearchUrl) }
+        : {}),
+    }
+  }
+  return {}
+}
 
 /**
  * Turns a built plugin directory into a `.nexuspkg` the host can install.
@@ -34,7 +83,11 @@ async function pack(directory, { out, changelog }) {
   const input = resolve(directory, main)
   if (!existsSync(input)) throw new Error(`${input} 不存在，先构建插件`)
 
-  const code = await bundleEntry({ root, input })
+  const code = await bundleEntry({
+    root,
+    input,
+    define: pluginBuildDefines(manifest.id),
+  })
   const key = deriveKey(manifest.id, manifest.version)
   const payload = encryptPayload(code, key)
 

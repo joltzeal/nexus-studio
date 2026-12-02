@@ -114,19 +114,30 @@
    opaque `bg-tile` data rows, and `pointer-events: none` preserves title-bar
    window dragging on `[data-shell]`). */
 :root {
-  --shell-grid-minor: color-mix(in oklch, var(--text-strong-950) 2.2%, transparent);
-  --shell-grid-major: color-mix(in oklch, var(--text-strong-950) 3.6%, transparent);
-  --sidebar-grid-line: color-mix(in oklch, var(--text-strong-950) 2%, transparent);
-  --shell-panel-rim: inset 0 0 0 1px color-mix(in oklch, var(--text-strong-950) 4%, transparent);
+  --shell-grid-minor: color-mix(in oklch, var(--text-strong-950) 3%, transparent);
+  --shell-grid-major: color-mix(in oklch, var(--text-strong-950) 5.2%, transparent);
+  --sidebar-grid-line: color-mix(in oklch, var(--text-strong-950) 3%, transparent);
+  --shell-panel-rim: inset 0 0 0 1px color-mix(in oklch, var(--text-strong-950) 4.5%, transparent);
 }
 
 [data-theme="dark"] {
-  --shell-grid-minor: color-mix(in oklch, var(--text-strong-950) 1.8%, transparent);
-  --shell-grid-major: color-mix(in oklch, var(--text-strong-950) 3%, transparent);
-  --sidebar-grid-line: color-mix(in oklch, var(--text-strong-950) 1.6%, transparent);
+  --shell-grid-minor: color-mix(in oklch, var(--text-strong-950) 2.6%, transparent);
+  --shell-grid-major: color-mix(in oklch, var(--text-strong-950) 4.6%, transparent);
+  --sidebar-grid-line: color-mix(in oklch, var(--text-strong-950) 2.4%, transparent);
   --shell-panel-rim:
-    inset 0 1px 0 color-mix(in oklch, var(--text-strong-950) 3.8%, transparent),
-    inset 0 0 0 1px color-mix(in oklch, var(--text-strong-950) 2.6%, transparent);
+    inset 0 1px 0 color-mix(in oklch, var(--text-strong-950) 4.2%, transparent),
+    inset 0 0 0 1px color-mix(in oklch, var(--text-strong-950) 3%, transparent);
+}
+
+[data-shell],
+[data-region="sidebar"],
+.page-ground {
+  position: relative;
+  isolation: isolate;
+}
+
+[data-region="sidebar"] {
+  overflow: hidden;
 }
 
 [data-region="sidebar"],
@@ -141,6 +152,7 @@
   position: absolute;
   inset: 0;
   z-index: -1;
+  border-radius: inherit;
   pointer-events: none;
 }
 
@@ -159,16 +171,16 @@
     linear-gradient(to bottom, var(--shell-grid-minor) 1px, transparent 1px);
   background-size: 60px 60px, 60px 60px, 12px 12px, 12px 12px;
   -webkit-mask-image: radial-gradient(
-    125% 88% at 50% 0%,
+    130% 95% at 50% 0%,
     var(--color-static-black) 0%,
-    color-mix(in oklch, var(--color-static-black) 42%, transparent) 58%,
-    transparent 100%
+    color-mix(in oklch, var(--color-static-black) 56%, transparent) 62%,
+    color-mix(in oklch, var(--color-static-black) 16%, transparent) 100%
   );
   mask-image: radial-gradient(
-    125% 88% at 50% 0%,
+    130% 95% at 50% 0%,
     var(--color-static-black) 0%,
-    color-mix(in oklch, var(--color-static-black) 42%, transparent) 58%,
-    transparent 100%
+    color-mix(in oklch, var(--color-static-black) 56%, transparent) 62%,
+    color-mix(in oklch, var(--color-static-black) 16%, transparent) 100%
   );
 }
 
@@ -179,17 +191,17 @@
   background-size: 10px 10px;
   -webkit-mask-image: linear-gradient(
     to bottom,
-    color-mix(in oklch, var(--color-static-black) 82%, transparent) 0%,
-    color-mix(in oklch, var(--color-static-black) 10%, transparent) 32%,
-    color-mix(in oklch, var(--color-static-black) 10%, transparent) 72%,
-    color-mix(in oklch, var(--color-static-black) 78%, transparent) 100%
+    color-mix(in oklch, var(--color-static-black) 90%, transparent) 0%,
+    color-mix(in oklch, var(--color-static-black) 28%, transparent) 32%,
+    color-mix(in oklch, var(--color-static-black) 28%, transparent) 72%,
+    color-mix(in oklch, var(--color-static-black) 86%, transparent) 100%
   );
   mask-image: linear-gradient(
     to bottom,
-    color-mix(in oklch, var(--color-static-black) 82%, transparent) 0%,
-    color-mix(in oklch, var(--color-static-black) 10%, transparent) 32%,
-    color-mix(in oklch, var(--color-static-black) 10%, transparent) 72%,
-    color-mix(in oklch, var(--color-static-black) 78%, transparent) 100%
+    color-mix(in oklch, var(--color-static-black) 90%, transparent) 0%,
+    color-mix(in oklch, var(--color-static-black) 28%, transparent) 32%,
+    color-mix(in oklch, var(--color-static-black) 28%, transparent) 72%,
+    color-mix(in oklch, var(--color-static-black) 86%, transparent) 100%
   );
 }
 

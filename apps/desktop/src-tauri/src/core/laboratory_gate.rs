@@ -22,6 +22,20 @@ pub const LAB_GATE_KEY_ID: &str = "lab-2026-12-01";
 pub const LAB_GATE_PUBLIC_KEY: &str = "XgdHZyjjNixmOP0Vf5ZVVXyJ+Tp5TeVNHXprfjnDElM=";
 pub const LAB_GATE_SCOPE: &str = "raccoon.laboratory";
 
+fn lab_gate_base_url() -> &'static str {
+    match option_env!("RACCOON_LAB_GATE_BASE_URL") {
+        Some(value) if !value.trim().is_empty() => value.trim(),
+        _ => LAB_GATE_BASE_URL,
+    }
+}
+
+fn lab_gate_public_key() -> &'static str {
+    match option_env!("RACCOON_LAB_GATE_PUBLIC_KEY") {
+        Some(value) if !value.trim().is_empty() => value.trim(),
+        _ => LAB_GATE_PUBLIC_KEY,
+    }
+}
+
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024;
 const REFRESH_RETRY_INITIAL: Duration = Duration::from_secs(30);
 const REFRESH_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
@@ -443,7 +457,7 @@ impl LaboratoryGate {
             let public = STANDARD.encode(pair.public_key().as_ref());
             return verify_signed_payload(lease, device, at, "test-lab-key", &public);
         }
-        verify_signed_payload(lease, device, at, LAB_GATE_KEY_ID, LAB_GATE_PUBLIC_KEY)
+        verify_signed_payload(lease, device, at, LAB_GATE_KEY_ID, lab_gate_public_key())
     }
 
     fn verify_unexpired(
@@ -478,7 +492,7 @@ impl LaboratoryGate {
         input: serde_json::Value,
         device: &LabDevice,
     ) -> Result<SignedPassLease, LaboratoryGateError> {
-        let base_url = LAB_GATE_BASE_URL.trim_end_matches('/');
+        let base_url = lab_gate_base_url().trim_end_matches('/');
         let body = serde_json::to_string(&input).map_err(|_| LaboratoryGateError::Storage)?;
         let pair = Ed25519KeyPair::from_pkcs8(&device.private_key)
             .map_err(|_| LaboratoryGateError::Storage)?;

@@ -58,6 +58,10 @@ import type {
 } from '../../raccoon/plugins/types'
 
 type PluginTab = 'installed' | 'market'
+
+const DEFAULT_OFFICIAL_MARKET_URL =
+  (import.meta.env.VITE_OFFICIAL_MARKET_URL as string | undefined)?.trim() ||
+  'https://market.ca-cqt.cfd/catalog-v2.json'
 type PageStatus = 'loading' | 'ready' | 'error'
 
 type PluginRow = {
@@ -370,7 +374,7 @@ export function PluginsPage({
   }
 
   function openStore() {
-    setStoreDraft(market?.storeUrl || 'https://market.ca-cqt.cfd/catalog-v2.json')
+    setStoreDraft(market?.storeUrl || DEFAULT_OFFICIAL_MARKET_URL)
     setStoreError(null)
     setStoreOpen(true)
   }
@@ -1285,7 +1289,7 @@ export function PluginsPage({
           <Input
             label={t('raccoon.plugins.storeUrlInputLabel')}
             technical
-            placeholder="https://market.ca-cqt.cfd/catalog-v2.json"
+            placeholder={DEFAULT_OFFICIAL_MARKET_URL}
             value={storeDraft}
             disabled={busy === 'store'}
             error={storeError ?? undefined}

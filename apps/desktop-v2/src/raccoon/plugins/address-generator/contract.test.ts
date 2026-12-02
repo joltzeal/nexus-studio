@@ -96,3 +96,22 @@ test('a save response for a different address cannot be reported as success', as
   )
   await assert.rejects(api.save(profile))
 })
+test('config RPC normalizes plugin-supplied map keys and rejects inconsistent flags', async () => {
+  const api = createAddressApi(async (_id, _capability, method, _input, parse) => {
+    assert.equal(method, 'address.config.get')
+    return parse({
+      hasApiKey: true,
+      apiKey: '"AIzaPluginInjectedBrowserKey1234"',
+      storageDurable: true,
+    })
+  })
+  assert.deepEqual(await api.config(), {
+    hasApiKey: true,
+    apiKey: 'AIzaPluginInjectedBrowserKey1234',
+    storageDurable: true,
+  })
+  const broken = createAddressApi(async (_id, _capability, _method, _input, parse) =>
+    parse({ hasApiKey: true, apiKey: null, storageDurable: true }),
+  )
+  await assert.rejects(broken.config())
+})

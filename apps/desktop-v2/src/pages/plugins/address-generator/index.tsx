@@ -69,6 +69,7 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
     state.plugins.find((item) => item.id === 'studio.vinted-accounts'),
   )
   const compatible = isNativeRaccoon() && supportsAddressPage(plugin)
+  const canReadConfig = supportsAddressFeature(plugin, 'config')
   const canSave = supportsAddressFeature(plugin, 'saved')
   const canLink =
     canSave &&
@@ -81,6 +82,7 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
       accounts.methods.includes(method),
     )
   const [catalog, setCatalog] = useState<Catalog | null>(null)
+  const [pluginMapsKey, setPluginMapsKey] = useState<string | null>(null)
   const [durable, setDurable] = useState(true)
   const [cityId, setCityId] = useState('')
   const [tab, setTab] = useState('map')
@@ -109,12 +111,18 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
     let alive = true
     setLoading(true)
     setError(null)
-    void addressApi
-      .catalog()
+    const configPromise = canReadConfig
+      ? addressApi.config().catch(() => null)
+      : Promise.resolve(null)
+    void Promise.all([addressApi.catalog(), configPromise])
       .then(
-        (nextCatalog) => {
+        ([nextCatalog, nextConfig]) => {
           if (!alive) return
           setCatalog(nextCatalog)
+          if (nextConfig) {
+            setPluginMapsKey(nextConfig.apiKey)
+            setDurable(nextConfig.storageDurable)
+          }
           setCityId((current) =>
             nextCatalog.cities.some((city) => city.id === current)
               ? current
@@ -132,7 +140,7 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
     return () => {
       alive = false
     }
-  }, [compatible, loadEpoch])
+  }, [compatible, canReadConfig, loadEpoch])
 
   useEffect(() => {
     if (!compatible || !canSave || tab !== 'saved') return
@@ -191,6 +199,7 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
     })
   }
 
+  const effectiveMapsKey = pluginMapsKey ?? googleMapsKey
   const city = catalog?.cities.find((item) => item.id === cityId)
   const profile = picked?.profile ?? null
   const savedRows = saved?.items ?? []
@@ -393,16 +402,16 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
                         .map((entry) => ({ value: entry.id, label: entry.name }))}
                     />
                   </PluginFilterRow>
-                  {!googleMapsKey ? (
+                  {!effectiveMapsKey ? (
                     <EmptyState
                       title="当前应用尚未配置地图服务"
-                      hint="请联系应用维护者提供已配置地图的版本。已保存地址仍可查看、复制和导出。"
+                      hint="请更新至最新版 VInted helper 或使用已注入地图密钥的发行包。已保存地址仍可查看、复制和导出。"
                     />
                   ) : (
                     city && (
                       <div className="flex min-h-0 flex-1 flex-col gap-panel overflow-auto lg:flex-row">
                         <MapCanvas
-                          apiKey={googleMapsKey}
+                          apiKey={effectiveMapsKey}
                           city={city}
                           busy={busy}
                           prepare={addressApi.profile}

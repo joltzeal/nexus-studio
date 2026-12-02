@@ -8,6 +8,10 @@ test('build key accepts only a configured browser key and does not require plugi
   assert.equal(mapsBuildKey(''), null)
   assert.equal(mapsBuildKey('fixture browser key'), null)
   assert.equal(mapsBuildKey('  fixture-browser-key  '), 'fixture-browser-key')
+  assert.equal(
+    mapsBuildKey('VITE_GOOGLE_MAPS_API_KEY="fixture-quoted-browser-key"'),
+    'fixture-quoted-browser-key',
+  )
 })
 test('every profile field has a separate copy value including firstname and lastname', () => {
   const profile: Profile = {

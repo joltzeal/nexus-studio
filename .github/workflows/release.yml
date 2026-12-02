@@ -10,11 +10,10 @@ permissions:
 
 env:
   RELEASE_NOTES: |
-    - 插件商店与双门禁域名升级：全量迁移官方 R2 插件仓库至新账户并绑定自定义域名（`market.ca-cqt.cfd`、`gate.ca-cqt.cfd`、`lab.ca-cqt.cfd`），替代中国大陆易受阻断的 `r2.dev` / `workers.dev` 域名；既有商店地址、设备密钥与已激活租约平滑兼容迁移。
-    - 移除「设置 -> 其他」中的应用网络代理设置：应用请求（插件下载、门禁核验、内核下载与更新检查）收敛为直连并自动清理历史遗留的本地代理记录，消除 PAC 与失效本地端口导致的下载/激活报错；Node 插件进程保留 65 分钟长流式超时策略。
-    - 应用内自动更新升级：新增跨进程原子已验签更新包缓存（`updater-cache`，重启即刻恢复安装态、升级后自动清理）、10 秒首检加每分钟后台轮询，并在「设置 -> 关于」及侧边栏底部补齐手动检查更新、失败重试与安装重启入口。
-    - 优化插件中心与插件商店表格排版：固定操作列、能力列与版本列轨道宽度，将商店「说明」与「大小」拆分为独立对齐列，消除跨行错位。
-    - 跨工作区复制与账号体验增强：开放 `CloakBrowser ↔ ShardBrowser` 双向跨工作区 Profile 复制（支持可选便携 Cookie 迁移），支持 Profile 右侧面板直接预览复制账号池 2FA 动态验证码，并修复 Windows Clippy 构建门禁。
+    - 全局壳层与侧边栏精密网格背景修复：补齐原生桌面端 `NativeApplication` 与侧边栏容器的 `isolation: isolate` 层叠隔离与圆角裁剪，微调浅色/深色蒙版色阶至 8-bit 显示器阈值之上，使外框、侧栏与页面精密微网格稳定呈现且保持克制质感。
+    - 实验室面板排版优化与激活码脱敏：精简实验室通行证与 CloakBrowser / AliasMode / Camoufox / ShardBrowser 内核面板结构，CloakBrowser 已保存激活码改为状态胶囊展示且不再在界面明文回显密钥。
+    - VInted helper 地图配置兜底与编译期环境变量收敛：支持构建期 Google Maps API Key 规范化注入及页面初始化 `address.config.get` 运行时读取回退，同时支持通过编译期环境变量覆盖商店盐值与官方目录/门禁地址。
+    - 同步基础设施就绪：新增自托管同步服务端源码（`apps/sync-server`、`packages/sync-wire`、`packages/sync-model`）与插件同步 SDK 契约（`@nexus/plugin-sdk/sync`）。
     - 插件包独立发布至 R2，应用安装包不内置插件。
 
     安装包包含 macOS（Apple Silicon / Intel）与 Windows x64，尚未公证或代码签名；更新包继续使用固定签名公钥校验。
@@ -103,6 +102,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
+          VITE_GOOGLE_MAPS_API_KEY: ${{ secrets.VITE_GOOGLE_MAPS_API_KEY }}
+          RACCOON_MARKET_SALT: ${{ secrets.RACCOON_MARKET_SALT }}
         with:
           projectPath: apps/desktop
           tauriScript: pnpm exec tauri
