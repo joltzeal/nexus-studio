@@ -137,6 +137,21 @@ export async function nativeProfileSetPin(id: string, pinned: boolean): Promise<
   return value
 }
 
+export async function nativeProfileSetColor(
+  id: string,
+  color: string | null,
+): Promise<string | null> {
+  const { connectionId } = activeProfile(id)
+  const value = await nativeApi.call('browser_window_set_color', {
+    connectionId,
+    id,
+    color: color && color.trim() ? color.trim() : null,
+  })
+  if (value !== null && typeof value !== 'string')
+    throw new Error('Profile 颜色返回格式无效')
+  return value
+}
+
 export async function nativeBitBrowserClearCookies(profileId: string): Promise<void> {
   const connectionId = bitProfileContext(profileId)
   await nativeApi.call('browser_bitbrowser_clear_cookies', {

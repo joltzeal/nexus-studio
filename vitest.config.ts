@@ -154,6 +154,7 @@ export default defineConfig({
             'apps/desktop-v2/src/raccoon/profile-copy/*.test.tsx',
             'apps/desktop-v2/src/raccoon/plugins/configuration.test.ts',
             'apps/desktop-v2/src/features/manage-profiles/ui/ProxyChoiceList.test.tsx',
+            'apps/desktop-v2/src/widgets/ProfileTable/ProfileContextMenu.test.tsx',
             'apps/desktop-v2/src/pages/plugins/PluginConfigurationDialog.test.tsx',
             'apps/desktop-v2/src/pages/plugins/PluginUploadField.test.tsx',
             'apps/desktop-v2/src/pages/plugins/products/**/*.test.tsx',

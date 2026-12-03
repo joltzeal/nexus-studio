@@ -1,7 +1,14 @@
 import { invoke } from "../../../shared/api/invoke";
 import { isNativeRaccoon } from "../../../raccoon/runtime";
 import { nativeExtensionApi } from "../../../raccoon/shardbrowser-library-api";
-import type { ExtensionEntry, ExtensionImport, ExtensionUpdate, LinkResult, UpdateResult } from "./types";
+import type {
+  ExtensionEntry,
+  ExtensionFolderApplyResult,
+  ExtensionImport,
+  ExtensionUpdate,
+  LinkResult,
+  UpdateResult,
+} from "./types";
 
 export const extensionList = () => isNativeRaccoon() ? nativeExtensionApi.list() : invoke<ExtensionEntry[]>("extension_list");
 /** Takes .crx, .zip or unpacked folders; returns what went in and each file refused.
@@ -12,6 +19,14 @@ export const extensionImport = (paths: string[], separate = false) =>
 export const extensionImportUrl = (url: string, separate = false) =>
   isNativeRaccoon() ? nativeExtensionApi.importUrl(url, separate) : invoke<ExtensionEntry>("extension_import_url", { url, separate });
 export const extensionDelete = (id: string) => isNativeRaccoon() ? nativeExtensionApi.remove(id) : invoke("extension_delete", { id });
+export const extensionSetAutoAdd = (id: string, autoAdd: boolean) =>
+  isNativeRaccoon()
+    ? nativeExtensionApi.setAutoAdd(id, autoAdd)
+    : invoke<ExtensionEntry>("extension_set_auto_add", { id, autoAdd });
+export const extensionSetFolders = (id: string, folderIds: string[], applyExisting = true) =>
+  isNativeRaccoon()
+    ? nativeExtensionApi.setFolders(id, folderIds, applyExisting)
+    : invoke<ExtensionFolderApplyResult>("extension_set_folders", { id, folderIds, applyExisting });
 
 // ---- Updates from the Web Store ----
 

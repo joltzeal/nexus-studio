@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useOnRightsMoved } from "../../entities/space";
-import { Checkbox, clientScale, cn, layoutRect, layoutToPointer, useContextMenu, useInputModality, useLatched, useVirtualList, type ContextMenuApi, type MenuItem } from "@proxyshard/shardx-ui-kit";
+import { Checkbox, clientScale, cn, layoutRect, layoutToPointer, useInputModality, useLatched, useVirtualList, type MenuItem } from "@proxyshard/shardx-ui-kit";
+import { useProfileContextMenu, type ProfileContextMenuApi } from "./ProfileContextMenu";
 import { ListStateCenter, LoadError, LoadingRows } from "../../shared/ui/ListStates";
 import { ProfileListEmpty } from "./ProfileListEmpty";
 import { useLang, useT } from "../../shared/i18n";
@@ -62,7 +63,7 @@ export function ProfileTable({ loading }: { loading: boolean }) {
   const peekId = useProfileUi((s) => s.peekId);
   const { list: visible, indexById } = useVisible();
   const proxyMap = useProxyMap();
-  const ctx = useContextMenu();
+  const ctx = useProfileContextMenu();
   // A row's menu built from rights that moved since closes (a new permission, told live).
   useOnRightsMoved(ctx.close);
 
@@ -411,7 +412,7 @@ const ProfileRows = memo(function ProfileRows({ visible, loading, scrollRef, end
   now: number;
   activeIndex: number;
   peekId: string | null;
-  onMenu: ContextMenuApi["open"];
+  onMenu: ProfileContextMenuApi["open"];
 }) {
   const { range, totalHeight, offsetOf, scrollToIndex } = useVirtualList({
     count: visible.length, rowHeight: ROW_HEIGHT, scrollRef, headerHeight: HEADER_HEIGHT, bottomInset: endRoom,

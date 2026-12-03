@@ -19,15 +19,23 @@ import {
   swallowFollowUpClick,
   Tooltip,
   useLongPress,
-  type ContextMenuApi,
 } from '@proxyshard/shardx-ui-kit'
 import {
+  CopyIcon,
   PasswordIcon,
   PinIconApp,
   SyncConflictIcon,
   SyncedIcon,
 } from '../../shared/icons'
 import { poolDefaultChoice, poolProxyEndpoint } from '../../raccoon/profile-proxy'
+import {
+  canCopyProfileProxyUrl,
+  copyProfileProxyUrl,
+} from '../../raccoon/copy-profile-proxy-url'
+import {
+  groupedProfileRowMenu,
+  type ProfileContextMenuApi,
+} from './ProfileContextMenu'
 import { PoolProxyCell } from '../../features/manage-profiles/ui/PoolProxyCell'
 import { ProxyFlag } from '../../shared/ui/ProxyFlag'
 import { StatusPill } from '../../shared/ui/StatusPill'
@@ -66,7 +74,7 @@ import { toast } from '../../shared/model/toast'
 import { fitTagChips, TAGS_RESERVE, textWidth } from '../../shared/lib/measureText'
 import { TagChip } from '../../shared/ui/TagChip'
 import { FolderChip } from '../../shared/ui/FolderChip'
-import { menuItemsFor, profileRowSubject } from '../../features/commands'
+import { profileRowSubject } from '../../features/commands'
 import { command } from '../../shared/commands'
 import { isNativeRaccoon } from '../../raccoon/runtime'
 import { TeamCopyMark } from '../../raccoon/team-sync/TeamCopyMark'
@@ -124,7 +132,7 @@ export const ProfileRow = memo(function ProfileRow({
   /** Opens the row menu: at the pointer on a right-click, under ⋮ on a
    *  click. While it is open the row carries `data-menu-open`, which keeps
    *  its actions in view (RowHoverActions) without rendering the list (PERF-11). */
-  onMenu: ContextMenuApi['open']
+  onMenu: ProfileContextMenuApi['open']
 }) {
   const t = useT()
   // Brings this profile's browser window forward. The browser raises itself:
@@ -286,7 +294,7 @@ export const ProfileRow = memo(function ProfileRow({
     const subject = profileRowSubject(p.id)
     const heading =
       subject.ids.length > 1 ? t('commands.nProfiles', { n: subject.ids.length }) : p.name
-    onMenu(e, menuItemsFor('rowMenu', 'profiles', subject), { heading })
+    onMenu(e, groupedProfileRowMenu(subject), { heading })
   }
 
   // A team profile without Edit is read-only here: no cell edits it.
@@ -297,11 +305,35 @@ export const ProfileRow = memo(function ProfileRow({
     isNativeRaccoon() &&
     nativeCommandReason(command('profile.edit'), { ids: [p.id] }) !== null
   const canFocusWindow = !isNativeRaccoon() || p.providerId === 'shardbrowser'
+  const canCopyProxy = !missing && !hidden && canCopyProfileProxyUrl(p, proxy)
   // Each editable cell's edit button (owner feature 2026-09-26): it opens
   // that field's own editor at the cell. "Add" when the cell is empty.
   const editOf = (id: ProfileColumnId, lead = false): ReactNode => {
-    if (!canEdit) return null
     const tabIndex = active ? 0 : -1
+    if (id === 'proxy') {
+      const editableProxy = canEdit && !locked && !nativeFieldsBlocked
+      if (!editableProxy && !canCopyProxy) return null
+      return (
+        <CellEditButton
+          lead={lead}
+          tone={tone}
+          decorated={built}
+          tabIndex={tabIndex}
+          secondary={
+            canCopyProxy
+              ? {
+                  icon: <CopyIcon className="size-3.5" />,
+                  label: t('cellEdit.copyProxyUrl', { name: p.name }),
+                  onClick: () => void copyProfileProxyUrl(p, proxy),
+                }
+              : undefined
+          }
+          label={editableProxy ? t('cellEdit.editProxy', { name: p.name }) : undefined}
+          onEdit={editableProxy ? () => ui().startEdit(p.id, 'proxy') : undefined}
+        />
+      )
+    }
+    if (!canEdit) return null
     switch (id) {
       case 'folder':
         return (
@@ -337,18 +369,6 @@ export const ProfileRow = memo(function ProfileRow({
               ui().setActive(p.id)
               ui().setTagPicker({ profileIds: [p.id], from: 'list' })
             }}
-          />
-        )
-      case 'proxy':
-        if (locked || nativeFieldsBlocked) return null
-        return (
-          <CellEditButton
-            lead={lead}
-            tone={tone}
-            decorated={built}
-            tabIndex={tabIndex}
-            label={t('cellEdit.editProxy', { name: p.name })}
-            onEdit={() => ui().startEdit(p.id, 'proxy')}
           />
         )
       case 'notes':

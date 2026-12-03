@@ -55,6 +55,8 @@ import { nativeProfileSeal } from '../../../raccoon/profile-lock-api'
 import type { FingerprintEntry } from '../../../entities/fingerprint'
 import { proxyBulkParse, proxySave } from '../../../entities/proxy'
 import { clean, useTags } from '../../../entities/tag'
+import { useExtensions } from '../../../entities/extension'
+import { workspace } from '../../../raccoon/store'
 import {
   ADSPOWER_FORM_TABS,
   ALIAS_FORM_TABS,
@@ -530,6 +532,19 @@ const draftOf = (form: ProfileForm): ProfileFormDraft => ({
   bit: null,
 })
 
+function folderExtensionIds(folderName: string, includeAutoAdd: boolean): string[] {
+  const folderKey = isNativeRaccoon()
+    ? (workspace.state.folders.find((f) => f.name === folderName)?.id ?? '')
+    : folderName
+  const out: string[] = []
+  for (const ext of useExtensions.getState().items) {
+    const byAuto = includeAutoAdd && ext.auto_add === true
+    const byFolder = !!folderKey && !!ext.folder_ids?.includes(folderKey)
+    if (byAuto || byFolder) out.push(ext.id)
+  }
+  return out
+}
+
 /** The form's opened state, as both draft and what it compares with. */
 const show = (draft: ProfileFormDraft) =>
   set({
@@ -606,6 +621,9 @@ async function loadCreate(
     /* the template's own values */
   }
   const host = await hostScreen()
+  if (useExtensions.getState().status === 'idle') {
+    await useExtensions.getState().init().catch(() => {})
+  }
   let nativeDefaults: Partial<ProfileForm> = {}
   if (isNativeRaccoon()) {
     try {
@@ -645,6 +663,14 @@ async function loadCreate(
     ...screenFor(fp, host),
   }
   const currentFolder = useProfileUi.getState().folder
+  const initialFolder = setup?.folder ?? (currentFolder !== 'all' ? currentFolder : '')
+  const autoExtensions = folderExtensionIds(initialFolder, true)
+  const mergedExtensions = [
+    ...new Set([
+      ...(preset?.extensions ?? base.extensions ?? []),
+      ...autoExtensions,
+    ]),
+  ]
   const knownTags = new Set(useTags.getState().tags.map((tag) => tag.id))
   show({
     form: {
@@ -655,10 +681,11 @@ async function loadCreate(
       proxy_id: proxyId,
       ...nativeDefaults,
       ...preset,
+      extensions: mergedExtensions,
       gpu_preset_id: fp.id,
     },
     // The Folder the list shows; none from All profiles.
-    folder: setup?.folder ?? (currentFolder !== 'all' ? currentFolder : ''),
+    folder: initialFolder,
     tagIds: (setup?.tagIds ?? []).filter((id) => knownTags.has(id)),
     newTags: [],
     newProxyLine: '',
@@ -934,9 +961,26 @@ export function setFieldInvalid(field: string, bad: boolean): void {
 
 /** Changes the parts that live elsewhere: Folder, tags, new tag names, the new proxy line. */
 export function patchDraft(changes: Partial<Omit<ProfileFormDraft, 'form'>>): void {
-  const d = get().draft
-  if (!d || get().status === 'saving') return
-  set({ draft: { ...d, ...changes } })
+  const s = get()
+  const d = s.draft
+  if (!d || s.status === 'saving') return
+  let nextForm = d.form
+  if (
+    s.mode === 'create' &&
+    (!s.provider || s.provider === 'shardbrowser') &&
+    changes.folder !== undefined &&
+    changes.folder !== d.folder &&
+    changes.folder !== ''
+  ) {
+    const bound = folderExtensionIds(changes.folder, false)
+    if (bound.length > 0) {
+      nextForm = {
+        ...d.form,
+        extensions: [...new Set([...d.form.extensions, ...bound])],
+      }
+    }
+  }
+  set({ draft: { ...d, ...changes, form: nextForm } })
 }
 
 /** The form's tags with a name typed in: the tag of that name if there is one

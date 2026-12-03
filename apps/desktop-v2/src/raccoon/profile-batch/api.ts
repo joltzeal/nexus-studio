@@ -18,7 +18,9 @@ import {
   type ProfileBatchPorts,
 } from './controller'
 import type { FingerprintEntry } from '../../entities/fingerprint/model/types'
+import type { ExtensionEntry } from '../../entities/extension/model/types'
 import { loadNativeProfileDefaults, type WorkbenchSettings } from '../settings-api'
+import { nativeExtensionApi } from '../shardbrowser-library-api'
 
 export type ProfileBatchContext = {
   connection: BrowserConnection
@@ -30,6 +32,7 @@ export type ProfileBatchContext = {
   kernels: string[]
   aliasKernels: { chromium: string[]; firefox: string[] }
   fingerprints: FingerprintEntry[]
+  extensions?: ExtensionEntry[]
   licenseConfigured: boolean
   warning: string | null
   defaults: WorkbenchSettings['profileDefaults']
@@ -104,17 +107,20 @@ export const profileBatchApi = {
     let kernels: string[] = []
     const aliasKernels = { chromium: [] as string[], firefox: [] as string[] }
     let entries: FingerprintEntry[] = []
+    let extensions: ExtensionEntry[] = []
     let licenseConfigured = false
     let warning: string | null = null
     if (connection.providerId === 'shardbrowser') {
-      const [status, library] = await Promise.all([
+      const [status, library, extRows] = await Promise.all([
         nativeApi.call('shardbrowser_kernel_status'),
         nativeApi.call('shardbrowser_fingerprint_list', { connectionId }),
+        nativeExtensionApi.list().catch(() => []),
       ])
       kernels = (status as { installed: { version: string }[] }).installed.map(
         (kernel) => kernel.version,
       )
       entries = fingerprints(library)
+      extensions = extRows
     }
     if (connection.providerId === 'camoufox') {
       const status = await nativeApi.call('camoufox_kernel_status')
@@ -174,6 +180,7 @@ export const profileBatchApi = {
       kernels,
       aliasKernels,
       fingerprints: entries,
+      extensions,
       licenseConfigured,
       warning,
       defaults,

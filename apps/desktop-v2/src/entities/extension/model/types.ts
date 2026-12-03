@@ -17,6 +17,17 @@ export type ExtensionEntry = {
   added_at: string;
   /** Absent: not linked to the Web Store yet. */
   source?: ExtensionSource;
+  /** Automatically added to every newly created ShardBrowser profile. */
+  auto_add?: boolean;
+  /** Folder IDs (or names in preview) whose profiles automatically include this extension. */
+  folder_ids?: string[];
+};
+
+export type ExtensionFolderApplyResult = {
+  entry: ExtensionEntry;
+  updatedProfiles: number;
+  skippedRunning: number;
+  skippedLocked: number;
 };
 
 /** What `extension_import` came to: each file refused, with why (extensions.rs `Imported`). */

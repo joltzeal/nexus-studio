@@ -587,6 +587,21 @@ pub async fn browser_window_set_pin(
         .map_err(|_| BrowserError::new("task_interrupted", "Profile 置顶任务中断"))?
 }
 
+#[tauri::command]
+pub async fn browser_window_set_color(
+    state: State<'_, Arc<WindowService>>,
+    connection_id: String,
+    id: String,
+    color: Option<String>,
+) -> BrowserResult<Option<String>> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.set_color(&connection_id, &id, color.as_deref())
+    })
+    .await
+    .map_err(|_| BrowserError::new("task_interrupted", "Profile 颜色保存任务中断"))?
+}
+
 async fn focus(info: CdpInfo) -> BrowserResult<()> {
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};

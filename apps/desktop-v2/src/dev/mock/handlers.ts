@@ -1033,6 +1033,34 @@ export const handlers: Record<string, Handler> = {
     ctx.state.extensions.push(e); changed(ctx, "extensions"); return e;
   },
   extension_delete: ({ id }, ctx) => { const gone = ctx.state.extensions.find((e) => e.id === id); if (gone?.source?.kind === "builtin") throw new Error("内置扩展不可移除"); if (gone && teamInUse(ctx.state)) intoTeamTrash(ctx, "extension", gone.id, gone.name, gone); ctx.state.extensions = ctx.state.extensions.filter((e) => e.id !== id); delete ctx.state.extUpdates?.[id]; for (const p of Object.values(ctx.state.profiles)) p._meta.extensions = p._meta.extensions.filter((x) => x !== id); changed(ctx, "extensions"); return null; },
+  extension_set_auto_add: ({ id, autoAdd }, ctx) => {
+    const target = ctx.state.extensions.find((e) => e.id === id);
+    if (!target) throw new Error("extension not found");
+    target.auto_add = Boolean(autoAdd);
+    changed(ctx, "extensions");
+    return { ...target };
+  },
+  extension_set_folders: ({ id, folderIds, applyExisting = true }, ctx) => {
+    const target = ctx.state.extensions.find((e) => e.id === id);
+    if (!target) throw new Error("extension not found");
+    const nextFolders = [...new Set(((folderIds as string[]) ?? []).filter(Boolean))];
+    target.folder_ids = nextFolders;
+    let updatedProfiles = 0;
+    const skippedRunning = 0;
+    const skippedLocked = 0;
+    if (applyExisting && nextFolders.length > 0) {
+      const set = new Set(nextFolders);
+      for (const p of Object.values(ctx.state.profiles)) {
+        if (p._meta.folder && set.has(p._meta.folder) && !p._meta.extensions.includes(target.id)) {
+          p._meta.extensions = [...p._meta.extensions, target.id];
+          updatedProfiles += 1;
+        }
+      }
+      if (updatedProfiles > 0) changed(ctx, "profiles");
+    }
+    changed(ctx, "extensions");
+    return { entry: { ...target }, updatedProfiles, skippedRunning, skippedLocked };
+  },
   ...extUpdateHandlers,
   bookmark_list: (_a, { state }) => state.bookmarks,
   // As bookmarks.rs cleaned(): trimmed, the address made whole (a bookmarklet as written), an untitled one named by its address.

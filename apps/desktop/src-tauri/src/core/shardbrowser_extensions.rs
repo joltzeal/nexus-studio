@@ -102,6 +102,19 @@ pub struct ExtensionEntry {
     pub added_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<ExtensionSource>,
+    #[serde(default)]
+    pub auto_add: bool,
+    #[serde(default)]
+    pub folder_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionFolderApplyResult {
+    pub entry: ExtensionEntry,
+    pub updated_profiles: usize,
+    pub skipped_running: usize,
+    pub skipped_locked: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -289,6 +302,10 @@ struct StoredExtension {
     added_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<ExtensionSource>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    auto_add: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    folder_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -558,17 +575,22 @@ fn ensure_builtin_extension_unlocked(
         )
         .optional()
         .map_err(storage)?;
-    let needs_row = match existing {
-        None => true,
-        Some(raw) => serde_json::from_str::<StoredExtension>(&raw)
-            .map(|stored| stored.source != Some(ExtensionSource::Builtin))
-            .unwrap_or(true),
-    };
+    let existing_stored = existing
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<StoredExtension>(raw).ok());
+    let needs_row = existing_stored
+        .as_ref()
+        .is_none_or(|stored| stored.source != Some(ExtensionSource::Builtin));
     if needs_row {
         let stored = StoredExtension {
             v: RECORD_VERSION,
-            added_at: stamp(),
+            added_at: existing_stored
+                .as_ref()
+                .map(|s| s.added_at.clone())
+                .unwrap_or_else(stamp),
             source: Some(ExtensionSource::Builtin),
+            auto_add: existing_stored.as_ref().is_some_and(|s| s.auto_add),
+            folder_ids: existing_stored.map(|s| s.folder_ids).unwrap_or_default(),
         };
         db.execute(
             "INSERT INTO shardbrowser_extensions(connection_id,id,record_json)
@@ -1063,11 +1085,159 @@ fn read_live(library: &Path, id: &str, stored: StoredExtension) -> BrowserResult
         size_bytes: validate_tree(&directory).map_err(storage)?,
         added_at: stored.added_at,
         source: stored.source,
+        auto_add: stored.auto_add,
+        folder_ids: stored.folder_ids,
     };
     Ok(LiveExtension {
         entry,
         root,
         manifest,
+    })
+}
+
+fn valid_folder_ids(db: &Connection, connection_id: &str) -> BrowserResult<BTreeSet<String>> {
+    let mut stmt = db
+        .prepare("SELECT id FROM groups WHERE connection_id=?1")
+        .map_err(storage)?;
+    let rows = stmt
+        .query_map([connection_id], |row| row.get::<_, String>(0))
+        .map_err(storage)?;
+    let mut set = BTreeSet::new();
+    for row in rows {
+        set.insert(row.map_err(storage)?);
+    }
+    Ok(set)
+}
+
+pub(crate) fn merge_extensions_into_shard_config(config: &mut Value, extra_ids: &[String]) -> bool {
+    if extra_ids.is_empty() {
+        return false;
+    }
+    let Some(object) = config.as_object_mut() else {
+        return false;
+    };
+    let meta = object.entry("_meta").or_insert_with(|| json!({}));
+    let Some(meta_obj) = meta.as_object_mut() else {
+        return false;
+    };
+    let extensions = meta_obj.entry("extensions").or_insert_with(|| json!([]));
+    if !extensions.is_array() {
+        *extensions = json!([]);
+    }
+    let Some(list) = extensions.as_array_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for extra in extra_ids {
+        if list.len() >= 256 {
+            break;
+        }
+        if !list
+            .iter()
+            .any(|existing| existing.as_str() == Some(extra.as_str()))
+        {
+            list.push(Value::String(extra.clone()));
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(crate) fn auto_extensions_for_profile(
+    service: &WindowService,
+    connection_id: &str,
+    group_id: Option<&str>,
+    include_auto_add: bool,
+) -> BrowserResult<Vec<String>> {
+    if connection_id != SHARDBROWSER_CONNECTION_ID {
+        return Ok(Vec::new());
+    }
+    let db = open_database(&service.store.database_path()).map_err(storage)?;
+    let known_folders = valid_folder_ids(&db, connection_id)?;
+    let mut query = db
+        .prepare(
+            "SELECT id,record_json FROM shardbrowser_extensions
+             WHERE connection_id=?1 ORDER BY id",
+        )
+        .map_err(storage)?;
+    let rows = query
+        .query_map([connection_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(storage)?;
+    let mut matched = Vec::new();
+    for row in rows {
+        let (id, record) = row.map_err(storage)?;
+        let Ok(stored) = serde_json::from_str::<StoredExtension>(&record) else {
+            continue;
+        };
+        let by_auto = include_auto_add && stored.auto_add;
+        let by_folder = group_id.is_some_and(|gid| {
+            known_folders.contains(gid) && stored.folder_ids.iter().any(|item| item == gid)
+        });
+        if by_auto || by_folder {
+            matched.push(id);
+        }
+    }
+    Ok(matched)
+}
+
+pub(crate) fn apply_folder_extensions_on_move(
+    service: &WindowService,
+    connection_id: &str,
+    folder_id: &str,
+    moved_ids: &[String],
+) -> BrowserResult<()> {
+    if connection_id != SHARDBROWSER_CONNECTION_ID || moved_ids.is_empty() {
+        return Ok(());
+    }
+    let extra_ids = auto_extensions_for_profile(service, connection_id, Some(folder_id), false)?;
+    if extra_ids.is_empty() {
+        return Ok(());
+    }
+    let connection = connection(service, connection_id)?;
+    service.shard.with_extension_library_lock(|| {
+        let mut db = open_database(&service.store.database_path()).map_err(storage)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        for profile_id in moved_ids {
+            let body: Option<String> = tx
+                .query_row(
+                    "SELECT record_json FROM profile_records
+                     WHERE id=?1 AND connection_id=?2 AND provider_id='shardbrowser'",
+                    params![profile_id, connection_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(storage)?;
+            let Some(body) = body else {
+                continue;
+            };
+            let mut record: WindowRecord = serde_json::from_str(&body).map_err(storage)?;
+            if record.protected {
+                continue;
+            }
+            if service
+                .shard
+                .extension_profile_state_locked(&connection, &record)
+                .unwrap_or(WindowState::Unknown)
+                != WindowState::Stopped
+            {
+                continue;
+            }
+            let Some(config) = record.settings.shardbrowser.as_mut() else {
+                continue;
+            };
+            if merge_extensions_into_shard_config(config, &extra_ids) {
+                tx.execute(
+                    "UPDATE profile_records SET record_json=?2 WHERE id=?1",
+                    params![profile_id, serde_json::to_string(&record).map_err(storage)?],
+                )
+                .map_err(storage)?;
+            }
+        }
+        tx.commit().map_err(storage)
     })
 }
 
@@ -1080,6 +1250,7 @@ pub(crate) fn list_internal(
     service.shard.with_extension_library_lock(|| {
         ensure_builtin_extension_unlocked(&library, &db, connection_id)
     })?;
+    let known_folders = valid_folder_ids(&db, connection_id)?;
     let mut query = db
         .prepare(
             "SELECT id,record_json FROM shardbrowser_extensions
@@ -1094,7 +1265,10 @@ pub(crate) fn list_internal(
     let mut entries = Vec::new();
     for row in rows {
         let (id, record) = row.map_err(storage)?;
-        let stored: StoredExtension = serde_json::from_str(&record).map_err(storage)?;
+        let mut stored: StoredExtension = serde_json::from_str(&record).map_err(storage)?;
+        stored
+            .folder_ids
+            .retain(|folder_id| known_folders.contains(folder_id));
         entries.push(read_live(&library, &id, stored)?.entry);
     }
     entries.sort_by(|left, right| {
@@ -1326,6 +1500,8 @@ pub(crate) fn install_from_path(
         v: RECORD_VERSION,
         added_at: stamp(),
         source: source_ref,
+        auto_add: false,
+        folder_ids: Vec::new(),
     };
     let db = open_database(&service.store.database_path()).map_err(storage)?;
     let inserted = db.execute(
@@ -2845,6 +3021,8 @@ pub(crate) async fn import_url_internal(
         v: RECORD_VERSION,
         added_at: stamp(),
         source: Some(source),
+        auto_add: false,
+        folder_ids: Vec::new(),
     };
     let db = open_database(&service.store.database_path()).map_err(storage)?;
     if let Err(error) = db.execute(
@@ -3864,4 +4042,202 @@ pub async fn shardbrowser_extension_update_skip(
     })?;
     emit_changed(&app, "extension-updates");
     Ok(())
+}
+
+fn set_auto_add_internal(
+    service: &WindowService,
+    connection_id: &str,
+    id: &str,
+    auto_add: bool,
+) -> BrowserResult<ExtensionEntry> {
+    if !valid_id(id) {
+        return Err(invalid("扩展标识无效"));
+    }
+    let library = library_dir(service, connection_id)?;
+    connection(service, connection_id)?;
+    service.shard.with_extension_library_lock(|| {
+        let db = open_database(&service.store.database_path()).map_err(storage)?;
+        ensure_builtin_extension_unlocked(&library, &db, connection_id)?;
+        let known_folders = valid_folder_ids(&db, connection_id)?;
+        let mut stored = stored_extension(&db, connection_id, id)?;
+        stored.auto_add = auto_add;
+        stored
+            .folder_ids
+            .retain(|folder_id| known_folders.contains(folder_id));
+        db.execute(
+            "UPDATE shardbrowser_extensions SET record_json=?3
+             WHERE connection_id=?1 AND id=?2",
+            params![
+                connection_id,
+                id,
+                serde_json::to_string(&stored).map_err(storage)?
+            ],
+        )
+        .map_err(storage)?;
+        read_live(&library, id, stored).map(|live| live.entry)
+    })
+}
+
+fn set_folders_internal(
+    service: &WindowService,
+    connection_id: &str,
+    id: &str,
+    folder_ids: Vec<String>,
+    apply_existing: bool,
+) -> BrowserResult<ExtensionFolderApplyResult> {
+    if !valid_id(id) {
+        return Err(invalid("扩展标识无效"));
+    }
+    let library = library_dir(service, connection_id)?;
+    let connection = connection(service, connection_id)?;
+    service.shard.with_extension_library_lock(|| {
+        let mut db = open_database(&service.store.database_path()).map_err(storage)?;
+        ensure_builtin_extension_unlocked(&library, &db, connection_id)?;
+        let known_folders = valid_folder_ids(&db, connection_id)?;
+        let mut deduped = Vec::new();
+        let mut seen = BTreeSet::new();
+        for raw in folder_ids {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !known_folders.contains(trimmed) {
+                return Err(BrowserError::new(
+                    "invalid_config",
+                    "所选文件夹不存在或不属于当前 Workspace",
+                ));
+            }
+            if seen.insert(trimmed.to_owned()) {
+                deduped.push(trimmed.to_owned());
+            }
+        }
+        let mut stored = stored_extension(&db, connection_id, id)?;
+        stored.folder_ids = deduped.clone();
+        let mut updated_profiles = 0usize;
+        let mut skipped_running = 0usize;
+        let mut skipped_locked = 0usize;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        tx.execute(
+            "UPDATE shardbrowser_extensions SET record_json=?3
+             WHERE connection_id=?1 AND id=?2",
+            params![
+                connection_id,
+                id,
+                serde_json::to_string(&stored).map_err(storage)?
+            ],
+        )
+        .map_err(storage)?;
+        if apply_existing && !seen.is_empty() {
+            let rows = {
+                let mut query = tx
+                    .prepare(
+                        "SELECT id,group_id,record_json FROM profile_records
+                         WHERE connection_id=?1 AND provider_id='shardbrowser'",
+                    )
+                    .map_err(storage)?;
+                let mapped = query
+                    .query_map([connection_id], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })
+                    .map_err(storage)?;
+                mapped.collect::<Result<Vec<_>, _>>().map_err(storage)?
+            };
+            let single = [id.to_owned()];
+            for (profile_id, group_id, body) in rows {
+                if !group_id.as_deref().is_some_and(|gid| seen.contains(gid)) {
+                    continue;
+                }
+                let mut record: WindowRecord = serde_json::from_str(&body).map_err(storage)?;
+                if service.operations.window_pending(&profile_id)?
+                    || service
+                        .shard
+                        .extension_profile_state_locked(&connection, &record)
+                        .unwrap_or(WindowState::Unknown)
+                        != WindowState::Stopped
+                {
+                    skipped_running += 1;
+                    continue;
+                }
+                if record.protected {
+                    skipped_locked += 1;
+                    continue;
+                }
+                let Some(config) = record.settings.shardbrowser.as_mut() else {
+                    continue;
+                };
+                if merge_extensions_into_shard_config(config, &single) {
+                    tx.execute(
+                        "UPDATE profile_records SET record_json=?2 WHERE id=?1",
+                        params![profile_id, serde_json::to_string(&record).map_err(storage)?],
+                    )
+                    .map_err(storage)?;
+                    updated_profiles += 1;
+                }
+            }
+        }
+        tx.commit().map_err(storage)?;
+        let entry = read_live(&library, id, stored)?.entry;
+        Ok(ExtensionFolderApplyResult {
+            entry,
+            updated_profiles,
+            skipped_running,
+            skipped_locked,
+        })
+    })
+}
+
+#[tauri::command]
+pub async fn shardbrowser_extension_set_auto_add(
+    app: AppHandle,
+    state: State<'_, Arc<WindowService>>,
+    connection_id: Option<String>,
+    id: String,
+    auto_add: bool,
+) -> BrowserResult<ExtensionEntry> {
+    let connection_id = command_connection_id(connection_id)?;
+    let state = Arc::clone(&state);
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        set_auto_add_internal(&state, &connection_id, &id, auto_add)
+    })
+    .await
+    .map_err(interrupted)??;
+    emit_changed(&app, "extensions");
+    Ok(entry)
+}
+
+#[tauri::command]
+pub async fn shardbrowser_extension_set_folders(
+    app: AppHandle,
+    state: State<'_, Arc<WindowService>>,
+    connection_id: Option<String>,
+    id: String,
+    folder_ids: Vec<String>,
+    apply_existing: Option<bool>,
+) -> BrowserResult<ExtensionFolderApplyResult> {
+    let connection_id = command_connection_id(connection_id)?;
+    let service = Arc::clone(&state);
+    let notify_connection = connection_id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        set_folders_internal(
+            &service,
+            &connection_id,
+            &id,
+            folder_ids,
+            apply_existing.unwrap_or(true),
+        )
+    })
+    .await
+    .map_err(interrupted)??;
+    emit_changed(&app, "extensions");
+    if result.updated_profiles > 0 {
+        state.notify_workspace_changed(&notify_connection);
+        emit_changed(&app, "profiles");
+    }
+    Ok(result)
 }

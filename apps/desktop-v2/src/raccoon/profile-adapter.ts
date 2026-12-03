@@ -16,6 +16,8 @@ import {
   pinNativeProfile,
   regenerateNativeProfiles,
 } from './profile-actions'
+import { nativeProfileSetColor } from './profile-cookies-api'
+import { forgetForm } from '../entities/profile/lib/formCache'
 import { useFingerprint } from '../entities/fingerprint/lib/useFingerprint'
 import { setNativeTagConnection } from './tag-api'
 import { useTags } from '../entities/tag'
@@ -800,7 +802,21 @@ export function connectProfileTable(workspace: NativeWorkspace) {
     renameProfile: (id, name) => edit(id, { name }),
     setNotes: async (id, note) => {
       const profile = workspace.state.profiles.find((item) => item.id === id)
-      return profile ? edit(id, { settings: { ...profile.settings, note } }) : false
+      if (!profile) return false
+      const ok = await edit(id, { settings: { ...profile.settings, note } })
+      if (ok) forgetForm(id)
+      return ok
+    },
+    setColor: async (id, color) => {
+      try {
+        await nativeProfileSetColor(id, color || null)
+        forgetForm(id)
+        await workspace.refresh()
+        return true
+      } catch (error) {
+        toast.fail({ title: t('raccoon.profileAdapter.saveFailed'), detail: error })
+        return false
+      }
     },
     moveMany: async (ids, name, opts) => {
       if (ids.length === 0) return true

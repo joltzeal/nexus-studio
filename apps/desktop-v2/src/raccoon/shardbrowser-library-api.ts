@@ -2,6 +2,7 @@ import type { Bookmark } from "../entities/bookmark/model/types";
 import type {
   ExtensionEntry,
   ExtensionFlag,
+  ExtensionFolderApplyResult,
   ExtensionImport,
   ExtensionSource,
   ExtensionUpdate,
@@ -91,6 +92,8 @@ function extension(value: unknown): ExtensionEntry {
     path: text(item.path, "扩展路径"),
     size_bytes: integer(item.size_bytes, "扩展大小"),
     added_at: text(item.added_at, "扩展添加时间"),
+    auto_add: typeof item.auto_add === "boolean" ? item.auto_add : false,
+    folder_ids: item.folder_ids !== undefined ? stringList(item.folder_ids, "扩展关联文件夹") : [],
   };
   if (item.source !== undefined) parsed.source = source(item.source);
   return parsed;
@@ -276,4 +279,16 @@ export const nativeExtensionApi = {
   linkSource: (id: string, link: string, confirmed: boolean) => scoped("shardbrowser_extension_link_source", { id, link, confirmed }, linkResult),
   cancelUpdate: (id: string) => scoped("shardbrowser_extension_update_cancel", { id }, nothing),
   skipUpdate: (id: string, version: string) => scoped("shardbrowser_extension_update_skip", { id, version }, nothing),
+  setAutoAdd: (id: string, autoAdd: boolean) =>
+    scoped("shardbrowser_extension_set_auto_add", { id, autoAdd }, extension),
+  setFolders: (id: string, folderIds: string[], applyExisting = true) =>
+    scoped("shardbrowser_extension_set_folders", { id, folderIds, applyExisting }, (value): ExtensionFolderApplyResult => {
+      const item = row(value, "扩展文件夹分配结果");
+      return {
+        entry: extension(item.entry),
+        updatedProfiles: integer(item.updatedProfiles, "已更新配置数"),
+        skippedRunning: integer(item.skippedRunning, "跳过运行中配置数"),
+        skippedLocked: integer(item.skippedLocked, "跳过密码保护配置数"),
+      };
+    }),
 };

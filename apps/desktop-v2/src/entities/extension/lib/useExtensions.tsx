@@ -6,15 +6,29 @@ import { deferDelete, isPendingDelete } from "../../../shared/lib/deferDelete";
 import { onSpaceMoved } from "../../../shared/api/invoke";
 import { storeBus } from "../../../shared/lib/storeBus";
 import { t } from "../../../shared/i18n";
-import { extensionDelete, extensionImport, extensionImportUrl, extensionList } from "../model/api";
+import {
+  extensionDelete,
+  extensionImport,
+  extensionImportUrl,
+  extensionList,
+  extensionSetAutoAdd,
+  extensionSetFolders,
+} from "../model/api";
 import { confirmModal } from "../../../shared/model/confirm";
 import { inTeam, teamRefusal } from "../../space";
 import { extensionLinkAllowed, normalizeExtensionLink } from "../model/link";
 import { extensionName } from "../model/name";
 import { parseAlreadyInLibrary } from "../model/updates";
 import { explainError } from "../../../shared/lib/errors";
-import type { AlreadyInLibrary, ExtensionEntry, ExtensionImport } from "../model/types";
+import type {
+  AlreadyInLibrary,
+  ExtensionEntry,
+  ExtensionFolderApplyResult,
+  ExtensionImport,
+} from "../model/types";
 import { useExtensionUpdates } from "./useExtensionUpdates";
+import { isNativeRaccoon } from "../../../raccoon/runtime";
+import { workspace } from "../../../raccoon/store";
 
 // An extension removed behind its Undo toast stays out of every read until the toast goes.
 const living = (items: ExtensionEntry[]) => items.filter((x) => !isPendingDelete(`extension:${x.id}`));
@@ -78,6 +92,12 @@ export type ExtensionStore = {
   importFiles: () => Promise<void>;
   importFolder: () => Promise<void>;
   remove: (e: ExtensionEntry) => Promise<void>;
+  setAutoAdd: (e: ExtensionEntry, autoAdd: boolean) => Promise<boolean>;
+  setFolders: (
+    e: ExtensionEntry,
+    folderIds: string[],
+    applyExisting?: boolean,
+  ) => Promise<ExtensionFolderApplyResult | null>;
 };
 
 export const useExtensions = create<ExtensionStore>((set, get) => ({
@@ -206,6 +226,71 @@ export const useExtensions = create<ExtensionStore>((set, get) => ({
       restore: () => void get().reload(),
       commit: async () => { await extensionDelete(e.id); await get().reload(); },
     });
+  },
+
+  setAutoAdd: async (e, autoAdd) => {
+    const name = extensionName(e);
+    const prev = get().items;
+    set({
+      items: prev.map((item) => (item.id === e.id ? { ...item, auto_add: autoAdd } : item)),
+    });
+    try {
+      const updated = await extensionSetAutoAdd(e.id, autoAdd);
+      set({
+        items: get().items.map((item) => (item.id === e.id ? updated : item)),
+      });
+      toast.saved(
+        autoAdd
+          ? t("extensions.autoAddEnabledToast", { name })
+          : t("extensions.autoAddDisabledToast", { name }),
+      );
+      return true;
+    } catch (err) {
+      set({ items: prev });
+      toast.fail({ title: t("extensions.autoAddFailed", { name }), detail: err });
+      return false;
+    }
+  },
+
+  setFolders: async (e, folderIds, applyExisting = true) => {
+    const name = extensionName(e);
+    try {
+      const result = await extensionSetFolders(e.id, folderIds, applyExisting);
+      set({
+        items: get().items.map((item) => (item.id === e.id ? result.entry : item)),
+      });
+      if (isNativeRaccoon() && result.updatedProfiles > 0) {
+        await workspace.refresh().catch(() => {});
+      }
+      const skipped = result.skippedRunning + result.skippedLocked;
+      if (folderIds.length === 0) {
+        toast.saved(t("extensions.foldersClearedToast", { name }));
+      } else if (skipped > 0) {
+        toast.warn({
+          title: t("extensions.foldersSavedToast", {
+            name,
+            folders: folderIds.length,
+            updated: result.updatedProfiles,
+          }),
+          detail: t("extensions.foldersSkippedDetail", {
+            running: result.skippedRunning,
+            locked: result.skippedLocked,
+          }),
+        });
+      } else {
+        toast.saved(
+          t("extensions.foldersSavedToast", {
+            name,
+            folders: folderIds.length,
+            updated: result.updatedProfiles,
+          }),
+        );
+      }
+      return result;
+    } catch (err) {
+      toast.fail({ title: t("extensions.foldersSaveFailed", { name }), detail: err });
+      return null;
+    }
   },
 }));
 

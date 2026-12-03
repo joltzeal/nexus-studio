@@ -242,7 +242,7 @@ pub struct WindowService {
     automation_runtime: RuntimePaths,
     pub(crate) registry: ProviderRegistry,
     pub(crate) connections: ConnectionStore,
-    operations: OperationStore,
+    pub(crate) operations: OperationStore,
     observations: SessionStore,
     plugin_host: Option<Arc<PluginHost>>,
     laboratory_gate: Option<Arc<LaboratoryGate>>,
@@ -348,7 +348,7 @@ impl WindowService {
         let _ = self.app_handle.set(handle);
     }
 
-    fn notify_workspace_changed(&self, connection_id: &str) {
+    pub(crate) fn notify_workspace_changed(&self, connection_id: &str) {
         if let Some(handle) = self.app_handle.get() {
             use tauri::Emitter;
             let _ = handle.emit(
@@ -590,6 +590,71 @@ impl WindowService {
             }
             self.store
                 .set_pin(id, connection_id, pinned)
+                .map_err(pin_store_error)
+        })
+    }
+
+    pub fn set_color(
+        &self,
+        connection_id: &str,
+        id: &str,
+        color: Option<&str>,
+    ) -> BrowserResult<Option<String>> {
+        uuid::Uuid::parse_str(id)
+            .map_err(|_| BrowserError::new("invalid_config", "Profile 标识无效"))?;
+        let normalized = match color {
+            Some(raw) => normalize_color_input(raw)?,
+            None => None,
+        };
+        self.with_profile_access(id, || {
+            self.connections.get(connection_id)?;
+            let stored = self
+                .store
+                .get(id)
+                .map_err(|_| BrowserError::new("profile_missing", "Profile 不存在"))?;
+            if stored.binding.connection_id != connection_id {
+                return Err(BrowserError::new(
+                    "scope_mismatch",
+                    "Profile 不属于当前 Workspace",
+                ));
+            }
+            if stored.protected
+                && let Some(mut unlocked) = self.unlocked(id)?
+            {
+                unlocked.record.color = normalized.clone();
+                if let Some(meta) = unlocked
+                    .record
+                    .settings
+                    .shardbrowser
+                    .as_mut()
+                    .and_then(Value::as_object_mut)
+                    .and_then(|obj| obj.get_mut("_meta"))
+                    .and_then(Value::as_object_mut)
+                {
+                    if let Some(ref hex) = normalized {
+                        meta.insert("color".into(), Value::String(hex.clone()));
+                    } else {
+                        meta.remove("color");
+                    }
+                }
+                let sealed = super::profile_vault::seal_record(
+                    &unlocked.record,
+                    &unlocked.key,
+                    &unlocked.password,
+                )?;
+                let saved = self
+                    .store
+                    .set_color_with_secret(id, connection_id, normalized.as_deref(), Some(&sealed))
+                    .map_err(pin_store_error)?;
+                if let Ok(mut cache) = self.unlocked_profiles.lock()
+                    && let Some(cached) = cache.get_mut(id)
+                {
+                    cached.record = unlocked.record;
+                }
+                return Ok(saved);
+            }
+            self.store
+                .set_color(id, connection_id, normalized.as_deref())
                 .map_err(pin_store_error)
         })
     }
@@ -3346,6 +3411,24 @@ impl WindowService {
         };
         if connection.provider_id == BrowserProviderId::ShardBrowser {
             sync_shardbrowser_meta_fields(&mut settings.shardbrowser, color.as_deref(), pinned);
+            let has_explicit_extensions = settings
+                .shardbrowser
+                .as_ref()
+                .and_then(|value| value.pointer("/_meta/extensions"))
+                .is_some();
+            if source != "profile" || !has_explicit_extensions {
+                let auto_ids = super::shardbrowser_extensions::auto_extensions_for_profile(
+                    self,
+                    &connection.id,
+                    input.group_id.as_deref(),
+                    true,
+                )?;
+                if let Some(config) = settings.shardbrowser.as_mut() {
+                    super::shardbrowser_extensions::merge_extensions_into_shard_config(
+                        config, &auto_ids,
+                    );
+                }
+            }
         }
         if settings.fingerprint_seed.is_some() && !builtin
             || input.kernel_version.is_some() && !owns_kernel
@@ -4147,6 +4230,16 @@ impl WindowService {
                     input.group_id.as_deref(),
                 )
                 .map_err(failure)?;
+            if connection.provider_id == BrowserProviderId::ShardBrowser
+                && let Some(folder_id) = input.group_id.as_deref()
+            {
+                super::shardbrowser_extensions::apply_folder_extensions_on_move(
+                    self,
+                    &input.connection_id,
+                    folder_id,
+                    &input.ids,
+                )?;
+            }
             input
         };
         self.notify_workspace_changed(&result.connection_id);

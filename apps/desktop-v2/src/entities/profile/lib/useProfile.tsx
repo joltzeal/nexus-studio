@@ -333,6 +333,8 @@ export type ProfileStore = {
   renameProfile: (id: string, name: string) => Promise<boolean>;
   /** Replaces a profile's notes; false when it failed. */
   setNotes: (id: string, notes: string) => Promise<boolean>;
+  /** Replaces a profile's accent color ("" for Automatic); false when it failed. */
+  setColor: (id: string, color: string) => Promise<boolean>;
   /** Binds a proxy, or none for a direct connection; false when it failed. */
   bindProxy: (id: string, proxyId: string | null) => Promise<boolean>;
   /** Rows the backend answered for a change made elsewhere (sync); pending edits stay on top. */
@@ -412,7 +414,7 @@ export type ProfileStore = {
  *  every other field stays as it is. Returns the row as the backend saved it. */
 async function patchStored(
   id: string,
-  patch: (stored: { name: string; notes: string }) => void,
+  patch: (stored: { name: string; notes: string; _meta?: Record<string, unknown> }) => void,
 ): Promise<ProfileMeta> {
   const stored = await profileGet(id);
   patch(stored);
@@ -1111,6 +1113,22 @@ export const useProfile = create<ProfileStore>((set, get) => ({
         }),
       (was) => t("useProfile.notesFailed", { name: was }),
       (p) => profileRefusal(p, "edit") ?? lockedRefusal(p),
+    ),
+  setColor: (id, color) =>
+    patchRow(
+      set,
+      get,
+      id,
+      { color: color || null },
+      (real) =>
+        patchStored(real, (s) => {
+          const meta = s._meta && typeof s._meta === "object" ? { ...s._meta } : {};
+          if (color) meta.color = color;
+          else delete meta.color;
+          s._meta = meta;
+        }),
+      (was) => t("useProfile.renameFailed", { name: was }),
+      (p) => profileRefusal(p, "edit"),
     ),
   bindProxy: (id, proxyId) =>
     patchRow(

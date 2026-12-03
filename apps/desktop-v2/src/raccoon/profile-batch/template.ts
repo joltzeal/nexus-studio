@@ -133,6 +133,16 @@ export function buildBatchTemplate(
       form.do_not_track = context.defaults.doNotTrack
       form.maximized = context.defaults.maximized
     }
+    const autoExtIds = (context.extensions ?? [])
+      .filter(
+        (ext) =>
+          ext.auto_add === true ||
+          (!!fields.groupId && !!ext.folder_ids?.includes(fields.groupId)),
+      )
+      .map((ext) => ext.id)
+    if (autoExtIds.length > 0) {
+      form.extensions = [...new Set([...form.extensions, ...autoExtIds])]
+    }
     const stored = toStored(
       form,
       fingerprint ?? {

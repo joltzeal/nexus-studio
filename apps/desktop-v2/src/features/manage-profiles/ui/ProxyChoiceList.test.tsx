@@ -162,10 +162,15 @@ it('keeps native entries at the top level and loads the pool only after drilling
   )
   expect(container.textContent).not.toContain('直连')
   expect(proxyPoolApi.list).not.toHaveBeenCalled()
-  expect(container.querySelector('button')?.textContent).toBe('代理池')
+  const input = container.querySelector<HTMLInputElement>('input')!
+  const poolBtn = container.querySelector('button')!
+  expect(poolBtn.textContent).toBe('代理池')
+  // Search input is always positioned above the Proxy Pool entry row.
+  expect(
+    input.compareDocumentPosition(poolBtn) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy()
   await click('[role="option"]', '香港办公')
   expect(onChange).toHaveBeenCalledWith('native')
-  const input = container.querySelector<HTMLInputElement>('input')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
       input,
@@ -176,7 +181,8 @@ it('keeps native entries at the top level and loads the pool only after drilling
   await click('button', '代理池')
   expect(proxyPoolApi.list).toHaveBeenCalledTimes(2)
   expect(container.textContent).toContain('欧洲组')
-  expect(container.textContent).toContain(':1080')
+  expect(container.textContent).toContain('proxy.example.test:1080')
+  expect(container.textContent).toContain('88分')
   expect(container.textContent).not.toContain('风险 12/100')
   await click('[role="option"]', '伦敦节点')
   expect(onChange).toHaveBeenCalledTimes(1)
@@ -378,6 +384,13 @@ it('drills down through 代理池 -> Decodo -> Subscribe -> proxylist and steps 
   await click('button', '代理池')
   await vi.waitFor(() => expect(container.textContent).toContain('Decodo'))
   expect(container.textContent).not.toContain('isp.decodo.com')
+  const poolSearch = container.querySelector<HTMLInputElement>('[aria-label="搜索代理池"]')!
+  const decodoBtn = [...container.querySelectorAll('button')].find((b) =>
+    b.textContent?.includes('Decodo'),
+  )!
+  expect(
+    poolSearch.compareDocumentPosition(decodoBtn) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy()
 
   await click('button', 'Decodo')
   await vi.waitFor(() => expect(container.textContent).toContain('Decodo ISP / Office'))
@@ -385,6 +398,7 @@ it('drills down through 代理池 -> Decodo -> Subscribe -> proxylist and steps 
 
   await click('button', 'Decodo ISP / Office')
   await vi.waitFor(() => expect(container.textContent).toContain('isp.decodo.com'))
+  expect(container.textContent).toContain('US / Palo Alto / Comcast Cable')
   await click('[role="option"]', 'isp.decodo.com')
   expect(onChange).toHaveBeenCalledWith(poolProxyChoice(110))
 
@@ -478,8 +492,8 @@ it('explicitly labels proxies used by other profiles or the current profile', as
   )
   await click('button', '代理池')
   await vi.waitFor(() => {
-    expect(container.textContent).toContain('已占用 / 英国一号店')
-    expect(container.textContent).toContain('2 个配置在用')
+    expect(container.textContent).toContain('占用 1 个配置')
+    expect(container.textContent).toContain('占用 2 个配置')
     expect(container.textContent).toContain('当前')
   })
 })

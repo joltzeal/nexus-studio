@@ -1,30 +1,35 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Popover, Tooltip } from "@proxyshard/shardx-ui-kit";
 import { ACCENT_HEX, AUTO_LANG, AUTO_TZ, LABEL_COLORS, LOCALES, OS_OPTIONS, osIdFor } from "../../../shared/constants";
 import { AlertIcon } from "../../../shared/icons";
 import { HOST_OS } from "../../../shared/lib/utils";
+import { useDialogLife } from "../../../shared/lib/useDialogLife";
 import { CountryFlag } from "../../../shared/ui/CountryFlag";
 import { FolderChip } from "../../../shared/ui/FolderChip";
-import { MULTICOLOR } from "../../../shared/ui/AccentRadios";
+import { AccentRadios, MULTICOLOR } from "../../../shared/ui/AccentRadios";
 import { labelNames } from "../../../shared/ui/ColorRadios";
 import { PropertyButton, PropertyRow, PropertyValue as Value } from "../../../shared/ui/peek";
 import { ProtocolPill } from "../../../shared/ui/ProtocolPill";
 import { TagChip } from "../../../shared/ui/TagChip";
 import { useT } from "../../../shared/i18n";
-import { isProtected, openElsewhere, proxyHidden, proxyMissing, useFolderLook, useProfile, type ProfileForm, type ProfileMeta, type ProfileRight } from "../../../entities/profile";
+import { toast } from "../../../shared/model/toast";
+import { isProtected, may, openElsewhere, proxyHidden, proxyMissing, useFolderLook, useProfile, type ProfileForm, type ProfileMeta, type ProfileRight } from "../../../entities/profile";
 import { rightName } from "../../../entities/space";
 import { useExtensions } from "../../../entities/extension";
 import { useProfileTags } from "../../../entities/tag";
 import { useSync } from "../../../entities/sync";
+import { FolderCellMenu, InlineText } from "../../../features/manage-profiles";
 import { useScreenChoice } from "../../../features/manage-profiles/ui/fields";
+import { TagPicker } from "../../../features/manage-tags";
 import { openProfileForm, type ProfileFormTab } from "../../../features/profile-form";
 import { command } from "../../../features/commands";
 import { isNativeRaccoon } from "../../../raccoon/runtime";
 import { nativeCommandReason } from "../../../raccoon/command-policy";
 import { useWorkspace } from "../../../raccoon/store";
 
-/// Peek's Profile and Fingerprint sections as rows of label and value: what
-/// the profile has, read. Nothing here changes it; a section's Edit, and the
-/// Proxy and Extensions values, open the profile form on their tab.
+/// Peek's Profile and Fingerprint sections as rows of label and value.
+/// Folder, Tags, Color and Notes edit directly in place using the same inline
+/// pickers as list rows; Proxy and Extensions open the profile form on their tab.
 
 /** A value that opens the form on `tab`, named "<label> <value>" ("Proxy DC Tokyo"). */
 function Link({ labelId, id, tab, empty, children }: { labelId: string; id: string; tab: ProfileFormTab; empty?: boolean; children: ReactNode }) {
@@ -40,16 +45,20 @@ function Link({ labelId, id, tab, empty, children }: { labelId: string; id: stri
 }
 
 export function ProfileDetails({ profile, showExtensions = true }: { profile: ProfileMeta; showExtensions?: boolean }) {
+  useWorkspace();
+  const canEdit = may(profile, "edit");
+  const editCmd = command("profile.edit");
+  const editBlocked = isNativeRaccoon() && editCmd ? nativeCommandReason(editCmd, { ids: [profile.id] }) : null;
   return (
     // 2 px between 32 px rows: their text sits 14 px apart (owner, "more air").
     <div className="flex flex-col gap-[2px]">
-      <FolderDetail folder={profile.folder} />
-      <TagsDetail profileId={profile.id} />
-      <ColorDetail color={profile.color ?? ""} />
+      <FolderDetail profile={profile} canEdit={canEdit} />
+      <TagsDetail profileId={profile.id} canEdit={canEdit} />
+      <ColorDetail profile={profile} canEdit={canEdit} />
       {isProtected(profile) && <PasswordDetail />}
       <ProxyDetail profile={profile} />
       {showExtensions && <ExtensionsDetail profile={profile} />}
-      <NotesDetail notes={profile.notes} locked={isProtected(profile)} />
+      <NotesDetail profile={profile} locked={isProtected(profile)} canEdit={canEdit} blocked={editBlocked} />
       {profile.sync && <SyncDetail profile={profile} />}
       {profile.rights && <AccessDetail profile={profile} />}
       {openElsewhere(profile) && <OpenOnDetail profile={profile} />}
@@ -57,50 +66,141 @@ export function ProfileDetails({ profile, showExtensions = true }: { profile: Pr
   );
 }
 
-function FolderDetail({ folder }: { folder: string }) {
+function FolderDetail({ profile, canEdit }: { profile: ProfileMeta; canEdit: boolean }) {
   const t = useT();
-  const look = useFolderLook(folder);
+  const look = useFolderLook(profile.folder);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => { setOpen(false); }, [profile.id]);
+  const content = profile.folder ? <FolderChip name={profile.folder} color={look.color} /> : <span className="truncate">{t("peek.noFolder")}</span>;
   return (
     <PropertyRow id="folder" label={t("peek.folder")}>
-      {() => (
-        <Value empty={!folder}>
-          {folder ? <FolderChip name={folder} color={look.color} /> : <span className="truncate">{t("peek.noFolder")}</span>}
-        </Value>
-      )}
+      {(labelId) =>
+        canEdit ? (
+          <>
+            <PropertyButton
+              ref={anchor}
+              labelledBy={labelId}
+              empty={!profile.folder}
+              popup="menu"
+              expanded={open}
+              onClick={() => setOpen((prev) => !prev)}
+            >
+              {content}
+            </PropertyButton>
+            {open && <FolderCellMenu profile={profile} anchorRef={anchor} onClose={() => setOpen(false)} />}
+          </>
+        ) : (
+          <Value empty={!profile.folder}>{content}</Value>
+        )
+      }
     </PropertyRow>
   );
 }
 
-function TagsDetail({ profileId }: { profileId: string }) {
+function TagsDetail({ profileId, canEdit }: { profileId: string; canEdit: boolean }) {
   const t = useT();
   const tags = useProfileTags(profileId);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const life = useDialogLife(open);
+  useEffect(() => { setOpen(false); }, [profileId]);
+  const content = tags.length === 0 ? <span className="truncate">{t("peek.noTags")}</span> : tags.map((tag) => <TagChip key={tag.id} tag={tag} />);
   return (
     <PropertyRow id="tags" label={t("peek.tags")}>
-      {() => (
-        <Value empty={tags.length === 0} wrap>
-          {tags.length === 0 ? <span className="truncate">{t("peek.noTags")}</span> : tags.map((tag) => <TagChip key={tag.id} tag={tag} />)}
-        </Value>
-      )}
+      {(labelId) =>
+        canEdit ? (
+          <>
+            <PropertyButton
+              ref={anchor}
+              labelledBy={labelId}
+              empty={tags.length === 0}
+              wrap
+              popup="dialog"
+              expanded={open}
+              onClick={() => setOpen((prev) => !prev)}
+            >
+              {content}
+            </PropertyButton>
+            {life && (
+              <TagPicker
+                open={open}
+                profileIds={[profileId]}
+                anchorRef={anchor}
+                triggerRef={anchor}
+                onClose={() => setOpen(false)}
+              />
+            )}
+          </>
+        ) : (
+          <Value empty={tags.length === 0} wrap>{content}</Value>
+        )
+      }
     </PropertyRow>
   );
 }
 
 /** "" is Automatic (derived from the name). */
-function ColorDetail({ color }: { color: string }) {
+function ColorDetail({ profile, canEdit }: { profile: ProfileMeta; canEdit: boolean }) {
   const t = useT();
+  const color = profile.color ?? "";
   const names = labelNames(t);
   const known = LABEL_COLORS.find((c) => ACCENT_HEX[c.id].toLowerCase() === color.toLowerCase());
   const name = !color ? t("colorSwatches.autoTitle") : known ? names[known.id] : t("accent.custom");
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => { setOpen(false); }, [profile.id]);
+  const content = (
+    <>
+      <span className="flex size-3.5 shrink-0 items-center justify-center">
+        <span aria-hidden="true" className="size-[10px] rounded-full ring-1 ring-inset ring-stroke-image forced-content" style={{ background: color || MULTICOLOR }} />
+      </span>
+      <span className="truncate">{name}</span>
+    </>
+  );
   return (
     <PropertyRow id="color" label={t("inlineEditor.colorLabel")}>
-      {() => (
-        <Value>
-          <span className="flex size-3.5 shrink-0 items-center justify-center">
-            <span aria-hidden="true" className="size-[10px] rounded-full ring-1 ring-inset ring-stroke-image forced-content" style={{ background: color || MULTICOLOR }} />
-          </span>
-          <span className="truncate">{name}</span>
-        </Value>
-      )}
+      {(labelId) =>
+        canEdit ? (
+          <>
+            <PropertyButton
+              ref={anchor}
+              labelledBy={labelId}
+              popup="dialog"
+              expanded={open}
+              onClick={() => setOpen((prev) => !prev)}
+            >
+              {content}
+            </PropertyButton>
+            <Popover
+              open={open}
+              onOpenChange={setOpen}
+              anchorRef={anchor}
+              triggerRef={anchor}
+              align="start"
+              aria-label={t("inlineEditor.colorLabel")}
+              className="p-2.5"
+            >
+              <AccentRadios
+                label={t("inlineEditor.colorLabel")}
+                value={color}
+                onChange={(next) => {
+                  setOpen(false);
+                  if (next.toLowerCase() === color.toLowerCase()) return;
+                  void useProfile
+                    .getState()
+                    .setColor(profile.id, next)
+                    .then((ok) => {
+                      if (ok) toast.saved(t("cellEdit.saved", { name: profile.name }));
+                    });
+                }}
+              />
+            </Popover>
+          </>
+        ) : (
+          <Value>{content}</Value>
+        )
+      }
     </PropertyRow>
   );
 }
@@ -184,8 +284,23 @@ function ExtensionsDetail({ profile }: { profile: ProfileMeta }) {
   );
 }
 
-function NotesDetail({ notes, locked }: { notes: string | null; locked: boolean }) {
+function NotesDetail({
+  profile,
+  locked,
+  canEdit,
+  blocked,
+}: {
+  profile: ProfileMeta;
+  locked: boolean;
+  canEdit: boolean;
+  blocked: string | null;
+}) {
   const t = useT();
+  const notes = profile.notes;
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    setEditing(false);
+  }, [profile.id]);
   if (locked) {
     return (
       <PropertyRow id="notes" label={t("peek.notes")}>
@@ -193,14 +308,50 @@ function NotesDetail({ notes, locked }: { notes: string | null; locked: boolean 
       </PropertyRow>
     );
   }
+  const editable = canEdit && !blocked;
   return (
     <PropertyRow id="notes" label={t("peek.notes")}>
-      {() => (
-        <Value empty={!notes} wrap>
-          {/* Copyable (WIG-04); its line breaks stay. */}
-          {notes ? <span data-selectable className="min-w-0 whitespace-pre-wrap break-words">{notes}</span> : <span className="truncate">{t("peek.noNotes")}</span>}
-        </Value>
-      )}
+      {(labelId) =>
+        editing && editable ? (
+          <InlineText
+            value={notes ?? ""}
+            label={t("peek.notes")}
+            subject={profile.name}
+            onCommit={async (next) => {
+              setEditing(false);
+              const ok = await useProfile.getState().setNotes(profile.id, next);
+              if (ok) toast.saved(t("cellEdit.saved", { name: profile.name }));
+              return ok;
+            }}
+            onCancel={() => setEditing(false)}
+          />
+        ) : editable ? (
+          <PropertyButton
+            labelledBy={labelId}
+            empty={!notes}
+            wrap
+            onClick={() => setEditing(true)}
+          >
+            {notes ? (
+              <span className="min-w-0 whitespace-pre-wrap break-words">{notes}</span>
+            ) : (
+              <span className="truncate">{t("peek.noNotes")}</span>
+            )}
+          </PropertyButton>
+        ) : (
+          <Tooltip content={blocked ?? undefined}>
+            <Value empty={!notes} wrap>
+              {notes ? (
+                <span data-selectable className="min-w-0 whitespace-pre-wrap break-words">
+                  {notes}
+                </span>
+              ) : (
+                <span className="truncate">{t("peek.noNotes")}</span>
+              )}
+            </Value>
+          </Tooltip>
+        )
+      }
     </PropertyRow>
   );
 }

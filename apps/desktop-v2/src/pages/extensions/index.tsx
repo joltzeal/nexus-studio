@@ -1,33 +1,55 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Badge, Button, DataList, DialogModal, EmptyState, Input, Tooltip, useLatched, type MenuItem } from "@proxyshard/shardx-ui-kit";
+import { Badge, Button, Checkbox, DataList, DialogModal, EmptyState, Input, Switch, Tooltip, useLatched, type MenuItem } from "@proxyshard/shardx-ui-kit";
 import { PageBody, PageHeader } from "../../widgets/PageHeader";
 import { AddExtensionMenu, LinkStoreDialog, UpdateConfirmDialog, UpdateStatus, stopAndUpdate } from "../../features/manage-extensions";
 import { useStoreChanged } from "../../shared/hooks/useStoreChanged";
 import { useHeldLoading } from "../../shared/hooks/useHeldLoading";
 import { useArrivedIds } from "../../shared/hooks/useArrivedIds";
-import { AddIcon, CloseIcon, DownloadIcon, ExternalLinkIcon, GlobeIcon, NavExtensionsIcon, RefreshIcon, SearchIcon, StopIcon, UndoIcon } from "../../shared/icons";
+import { AddIcon, CloseIcon, DownloadIcon, ExternalLinkIcon, FolderIcon, GlobeIcon, NavExtensionsIcon, RefreshIcon, SearchIcon, StopIcon, UndoIcon } from "../../shared/icons";
+import { FolderChip } from "../../shared/ui/FolderChip";
 import { LoadError, LoadingCards } from "../../shared/ui/ListStates";
 import { rowActionIcons } from "../../shared/ui/rowActionIcons";
 import {
   canUpdate, extensionKey, extensionLinkAllowed, extensionName, goneFromStore, iconSrc, installCounts, isStoreLink, normalizeExtensionLink, storeIdOf,
   useExtensionUpdates, useExtensions, versionAtLeast, type ExtensionEntry, type ExtensionUpdate,
 } from "../../entities/extension";
+import { useFolderMeta, useFolders, useProfile } from "../../entities/profile";
 import { useGpuCompat } from "../../shared/model/gpuCompat";
 import { teamRefusal, useRightsChange } from "../../entities/space";
 import { fmtBytes } from "../../shared/lib/format";
+import { hasOwn } from "../../shared/lib/utils";
 import { useDialogLife } from "../../shared/lib/useDialogLife";
 import { useT } from "../../shared/i18n";
 import { useScrollMemory } from "../../shared/model/scrollMemory";
 import { refocusPageFilter } from "../../shared/lib/focus";
 import { showMeAround } from "../../features/tour";
+import { isNativeRaccoon } from "../../raccoon/runtime";
+import { useWorkspace } from "../../raccoon/store";
 
 /** `copies`: how many times it is installed, by Web Store item or else name and version (1 when once).
  *  `update`: where its Web Store update stands, when it has a record. */
-function ExtensionCard({ e, copies, update, linking }: { e: ExtensionEntry; copies: number; update?: ExtensionUpdate; linking: boolean }) {
+function ExtensionCard({
+  e,
+  copies,
+  update,
+  linking,
+  disabledAuto,
+  onToggleAutoAdd,
+  onOpenFolders,
+}: {
+  e: ExtensionEntry;
+  copies: number;
+  update?: ExtensionUpdate;
+  linking: boolean;
+  disabledAuto: boolean;
+  onToggleAutoAdd: (entry: ExtensionEntry, next: boolean) => void;
+  onOpenFolders: (entry: ExtensionEntry) => void;
+}) {
   const t = useT();
   const src = iconSrc(e.icon);
   const name = extensionName(e);
   const builtin = e.source?.kind === "builtin";
+  const folderCount = e.folder_ids?.length ?? 0;
   return (
     // Content on its own element: an article. The grid item around it is the
     // tile (the kit DataList's) and what takes focus; Remove is in its menu (CRAFT-03).
@@ -48,11 +70,16 @@ function ExtensionCard({ e, copies, update, linking }: { e: ExtensionEntry; copi
         <div className="min-w-0 flex-1 pe-5">
           {/* The whole name on hover, only when it is cut. */}
           <Tooltip content={name} whenTruncated><h2 className="m-0 truncate text-secondary font-medium text-text-strong-950">{name}</h2></Tooltip>
-          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-secondary text-text-soft-400">
+          <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5 text-secondary text-text-soft-400">
             <span className="truncate">{e.version ? `v${e.version}, ${fmtBytes(e.size_bytes)}` : fmtBytes(e.size_bytes)}</span>
             {builtin && (
               <Badge size="small" color="information" className="shrink-0">
                 {t("extensions.builtinBadge")}
+              </Badge>
+            )}
+            {e.auto_add && (
+              <Badge size="small" color="success" className="shrink-0">
+                {t("extensions.autoAddBadge")}
               </Badge>
             )}
             {/* The same extension twice: each card says so and keeps its own Remove. */}
@@ -70,7 +97,152 @@ function ExtensionCard({ e, copies, update, linking }: { e: ExtensionEntry; copi
       <p className="m-0 line-clamp-2 min-h-[2.4em] break-words text-secondary text-text-sub-600">
         {e.description || <span className="text-text-soft-400">{t("extensions.noDescription")}</span>}
       </p>
+      <div
+        className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-stroke-soft-200 pt-2"
+        onClick={(ev) => ev.stopPropagation()}
+        onKeyDown={(ev) => ev.stopPropagation()}
+      >
+        <Tooltip content={t("extensions.autoAddHint")} delay={500}>
+          <span>
+            <Switch
+              label={t("extensions.autoAddSwitch")}
+              checked={!!e.auto_add}
+              disabled={disabledAuto}
+              onChange={(next) => onToggleAutoAdd(e, next)}
+            />
+          </span>
+        </Tooltip>
+        <Button
+          variant="neutral"
+          mode={folderCount > 0 ? "lighter" : "ghost"}
+          size="3xsmall"
+          disabled={disabledAuto}
+          leftIcon={<FolderIcon className="size-3.5" />}
+          onClick={() => onOpenFolders(e)}
+        >
+          {folderCount > 0 ? t("extensions.foldersBoundBtn", { n: folderCount }) : t("extensions.addByFolderBtn")}
+        </Button>
+      </div>
     </article>
+  );
+}
+
+function ExtensionFoldersDialog({
+  entry,
+  open,
+  onClose,
+}: {
+  entry: ExtensionEntry;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const ws = useWorkspace();
+  const previewFolders = useFolders();
+  const folderMetaByName = useFolderMeta((s) => s.byName);
+  const previewProfiles = useProfile((s) => s.profiles);
+  const setFolders = useExtensions((s) => s.setFolders);
+
+  const folders = useMemo(() => {
+    if (isNativeRaccoon()) {
+      return ws.folders.map((f) => ({
+        id: f.id,
+        name: f.name,
+        color: f.color ?? null,
+        count: f.windowCount,
+      }));
+    }
+    return previewFolders.map((name) => ({
+      id: name,
+      name,
+      color: hasOwn(folderMetaByName, name) ? folderMetaByName[name].color : null,
+      count: previewProfiles.filter((p) => p.folder === name).length,
+    }));
+  }, [ws.folders, previewFolders, folderMetaByName, previewProfiles]);
+
+  const initialIds = useMemo(() => entry.folder_ids ?? [], [entry.folder_ids]);
+  const [selected, setSelected] = useState<string[]>(initialIds);
+  const [applyExisting, setApplyExisting] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setSelected(entry.folder_ids ?? []);
+      setApplyExisting(true);
+    }
+  }, [open, entry]);
+
+  const dirty = useMemo(() => {
+    if (selected.length !== initialIds.length) return true;
+    const set = new Set(initialIds);
+    return selected.some((id) => !set.has(id));
+  }, [selected, initialIds]);
+
+  const toggle = (id: string, checked: boolean) => {
+    setSelected((prev) => (checked ? [...new Set([...prev, id])] : prev.filter((item) => item !== id)));
+  };
+
+  return (
+    <DialogModal
+      open={open}
+      onClose={onClose}
+      dirty={dirty}
+      title={t("extensions.foldersDialogTitle", { name: extensionName(entry) })}
+      confirmLabel={saving ? t("extensions.saving") : t("extensions.foldersSave")}
+      onConfirm={async () => {
+        setSaving(true);
+        try {
+          const res = await setFolders(entry, selected, applyExisting);
+          if (res) onClose();
+        } finally {
+          setSaving(false);
+        }
+      }}
+      isLoading={saving}
+      isDisabled={saving || (folders.length === 0 && initialIds.length === 0)}
+      cancelLabel={t("extensions.cancel")}
+      onCancel={onClose}
+    >
+      <div className="flex w-full flex-col gap-3 py-4">
+        <p className="m-0 text-secondary text-text-sub-600">{t("extensions.foldersDialogHelp")}</p>
+        {folders.length === 0 ? (
+          <div className="rounded-control border border-stroke-soft-200 bg-bg-on-tile px-3 py-4 text-center text-secondary text-text-soft-400">
+            {t("extensions.noFoldersHint")}
+          </div>
+        ) : (
+          <div className="flex max-h-[240px] flex-col gap-1 overflow-y-auto rounded-control border border-stroke-soft-200 p-1.5">
+            {folders.map((folder) => {
+              const checked = selected.includes(folder.id);
+              return (
+                <div
+                  key={folder.id}
+                  className="flex items-center justify-between gap-2 rounded-control px-2 py-1 hover:bg-bg-hover"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <Checkbox
+                      checked={checked}
+                      aria-label={folder.name}
+                      onChange={(ev) => toggle(folder.id, ev.target.checked)}
+                    />
+                    <FolderChip name={folder.name} color={folder.color} />
+                  </div>
+                  <span className="shrink-0 text-secondary text-text-soft-400">
+                    {t("extensions.folderProfileCount", { n: folder.count })}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {folders.length > 0 && selected.length > 0 && (
+          <Checkbox
+            label={t("extensions.applyExistingLabel")}
+            checked={applyExisting}
+            onChange={(ev) => setApplyExisting(ev.target.checked)}
+          />
+        )}
+      </div>
+    </DialogModal>
   );
 }
 
@@ -233,9 +405,18 @@ export function ExtensionsPage() {
   const counts = useMemo(() => installCounts(items), [items]);
 
   const remove = useExtensions((s) => s.remove);
+  const setAutoAdd = useExtensions((s) => s.setAutoAdd);
+  const [folderForId, setFolderForId] = useState<string | null>(null);
+  const folderFor = useMemo(
+    () => (folderForId ? items.find((item) => item.id === folderForId) ?? null : null),
+    [folderForId, items],
+  );
+  const folderLatched = useLatched(folderFor);
+  const folderLife = useDialogLife(folderFor !== null);
   // A team's rules: adding and removing each need their right in the team.
   useRightsChange();
   const noCreate = teamRefusal("create");
+  const noEdit = teamRefusal("edit");
   const noDelete = teamRefusal("delete");
   const loading = useHeldLoading(status === "idle" || status === "loading");
   // Nothing to count or filter yet (LAYOUT-20).
@@ -304,7 +485,17 @@ export function ExtensionsPage() {
           error={<LoadError what={t("listStates.extensions")} error={loadError} onRetry={() => void init()} />}
           empty={emptyState}
           arrived={arrived}
-          renderCard={(e) => <ExtensionCard e={e} copies={counts.get(extensionKey(e)) ?? 1} update={updates[e.id]} linking={!!linking[e.id]} />}
+          renderCard={(e) => (
+            <ExtensionCard
+              e={e}
+              copies={counts.get(extensionKey(e)) ?? 1}
+              update={updates[e.id]}
+              linking={!!linking[e.id]}
+              disabledAuto={!!noEdit}
+              onToggleAutoAdd={(entry, next) => void setAutoAdd(entry, next)}
+              onOpenFolders={(entry) => setFolderForId(entry.id)}
+            />
+          )}
           onDelete={(ids) => {
             for (const id of ids) {
               const e = items.find((x) => x.id === id);
@@ -319,7 +510,26 @@ export function ExtensionsPage() {
             const noRemove = builtin
               ? t("extensions.builtinProtected")
               : noDelete ?? (swapping ? t("extensions.removeWhileUpdating") : null);
+            const autoItems: MenuItem[] = [
+              {
+                type: "checkbox",
+                label: t("extensions.autoAddMenu"),
+                checked: !!e.auto_add,
+                disabled: !!noEdit,
+                hint: noEdit ?? undefined,
+                onSelect: () => void setAutoAdd(e, !e.auto_add),
+              },
+              {
+                label: t("extensions.addByFolderMenu"),
+                icon: <FolderIcon className="size-3.5" />,
+                disabled: !!noEdit,
+                hint: noEdit ?? undefined,
+                onSelect: () => setFolderForId(e.id),
+              },
+            ];
             return [
+              ...autoItems,
+              { type: "separator" as const },
               ...first,
               ...(first.length > 0 ? [{ type: "separator" as const }] : []),
               { label: t("extensions.removeItem"), icon: rowActionIcons.trash({ className: "size-3.5" }), danger: true, disabled: !!noRemove, hint: noRemove ?? undefined, onSelect: () => void remove(e) },
@@ -331,6 +541,14 @@ export function ExtensionsPage() {
       {linkLife.mounted && <LinkDialog key={linkLife.session} open={linkOpen} onClose={() => setLinkOpen(false)} />}
       {linkStoreLife.mounted && linkStoreFor && (
         <LinkStoreDialog key={linkStoreLife.session} entry={linkStoreFor} open={linkFor !== null} onClose={() => useExtensionUpdates.getState().setLinkFor(null)} />
+      )}
+      {folderLife.mounted && folderLatched && (
+        <ExtensionFoldersDialog
+          key={folderLife.session}
+          entry={folderLatched}
+          open={folderFor !== null}
+          onClose={() => setFolderForId(null)}
+        />
       )}
       <UpdateConfirmDialog />
     </>

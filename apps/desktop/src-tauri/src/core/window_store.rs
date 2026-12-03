@@ -950,6 +950,90 @@ impl WindowStore {
         Ok(pinned)
     }
 
+    pub(crate) fn set_color(
+        &self,
+        id: &str,
+        connection_id: &str,
+        color: Option<&str>,
+    ) -> Result<Option<String>, StoreError> {
+        self.set_color_with_secret(id, connection_id, color, None)
+    }
+
+    pub(crate) fn set_color_with_secret(
+        &self,
+        id: &str,
+        connection_id: &str,
+        color: Option<&str>,
+        sealed: Option<&str>,
+    ) -> Result<Option<String>, StoreError> {
+        Uuid::parse_str(id).map_err(|_| StoreError::InvalidWindowId)?;
+        let mut db = open_database(&self.database_path()).map_err(|_| StoreError::Io)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| StoreError::Io)?;
+        let text: String = tx
+            .query_row(
+                "SELECT record_json FROM profile_records WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|_| StoreError::CorruptWindow)?;
+        let mut record: WindowRecord =
+            serde_json::from_str(&text).map_err(|_| StoreError::CorruptWindow)?;
+        self.validate_record(id, &record)?;
+        if record.binding.connection_id != connection_id {
+            return Err(StoreError::ScopeMismatch);
+        }
+        if sealed.is_some() && !record.protected {
+            return Err(StoreError::ImmutableBinding);
+        }
+        let normalized = color.map(str::to_owned);
+        record.color = normalized.clone();
+        if let Some(config) = record.settings.shardbrowser.as_mut() {
+            let object = config.as_object_mut().ok_or(StoreError::InvalidSettings)?;
+            if object.contains_key("_meta")
+                || (!record.protected
+                    && record.binding.provider_id == BrowserProviderId::ShardBrowser)
+            {
+                let metadata = object
+                    .entry("_meta")
+                    .or_insert_with(|| serde_json::json!({}));
+                let meta_obj = metadata
+                    .as_object_mut()
+                    .ok_or(StoreError::InvalidSettings)?;
+                if let Some(ref hex) = normalized {
+                    meta_obj.insert("color".into(), Value::String(hex.clone()));
+                } else {
+                    meta_obj.remove("color");
+                }
+            }
+        }
+        self.validate_record(id, &record)?;
+        let next_json = serde_json::to_string(&record).map_err(|_| StoreError::Io)?;
+        let changed = tx
+            .execute(
+                "UPDATE profile_records SET record_json=?2 WHERE id=?1",
+                params![id, next_json],
+            )
+            .map_err(|_| StoreError::Io)?;
+        if changed != 1 {
+            return Err(StoreError::CorruptWindow);
+        }
+        if let Some(sealed) = sealed {
+            let secret_changed = tx
+                .execute(
+                    "UPDATE profile_secrets SET sealed_json=?2,updated_at=?3 WHERE profile_id=?1",
+                    params![id, sealed, now_seconds()],
+                )
+                .map_err(|_| StoreError::Io)?;
+            if secret_changed != 1 {
+                return Err(StoreError::CorruptWindow);
+            }
+        }
+        tx.commit().map_err(|_| StoreError::Io)?;
+        Ok(normalized)
+    }
+
     pub fn delete(&self, id: &str) -> Result<(), StoreError> {
         self.get(id)?;
         open_database(&self.database_path())
