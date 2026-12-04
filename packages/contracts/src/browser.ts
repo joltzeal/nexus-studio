@@ -325,12 +325,7 @@ export const AliasModeFingerprintSchema = z
       .refine((value) => value === 'auto' || /^[0-9a-f:.]+$/i.test(value))
       .optional(),
     webrtcUdp: z.enum(['direct', 'block']).optional(),
-    closedLoopbackPorts: z
-      .string()
-      .min(1)
-      .max(256)
-      .refine(validPortList)
-      .optional(),
+    closedLoopbackPorts: z.string().min(1).max(256).refine(validPortList).optional(),
     extensionPaths: z
       .array(
         z

@@ -189,8 +189,9 @@ export function VintedAccountsPage({
         setOpenedId(account.id)
       })
       .catch((cause) => {
-        if (scope.current(token))
-          setError(cause instanceof Error ? cause.message : '关联账号读取失败')
+        if (scope.current(token)) {
+          toast.fail({ title: '关联账号读取失败', detail: cause })
+        }
       })
   })
 
@@ -231,8 +232,10 @@ export function VintedAccountsPage({
         setDurable(result.storageDurable)
         setLoadedOnce(true)
       } catch (cause) {
-        if (scope.current(token) && seq === generation.current)
+        if (scope.current(token) && seq === generation.current) {
           setError(cause instanceof Error ? cause.message : '账号列表读取失败')
+          toast.fail({ title: '账号列表读取失败', detail: cause })
+        }
         if (propagate) throw cause
       } finally {
         if (scope.current(token) && seq === generation.current) setBusy(false)
@@ -544,8 +547,9 @@ export function VintedAccountsPage({
       )
       await refresh()
     } catch (cause) {
-      if (scope.current(token))
-        setError(cause instanceof Error ? cause.message : '账号删除失败')
+      if (scope.current(token)) {
+        toast.fail({ title: '账号删除失败', detail: cause })
+      }
     } finally {
       task.release()
       if (scope.current(token)) setBusy(false)
@@ -599,8 +603,9 @@ export function VintedAccountsPage({
       toast.saved(number ? 'SIM8 号码已关联' : '手机号已解除')
       await refresh()
     } catch (cause) {
-      if (scope.current(token))
-        setError(cause instanceof Error ? cause.message : '手机号关联更新失败')
+      if (scope.current(token)) {
+        toast.fail({ title: '手机号关联更新失败', detail: cause })
+      }
     } finally {
       task.release()
       if (scope.current(token)) setBusy(false)
@@ -611,7 +616,6 @@ export function VintedAccountsPage({
     if (!task.acquire()) return
     const token = scope.begin()
     setBusy(true)
-    setError(null)
     try {
       const result = await accountsApi.readOtp(account.id, channel, account.updatedAt)
       if (!scope.current(token)) return
@@ -627,8 +631,9 @@ export function VintedAccountsPage({
         )
       }
     } catch (cause) {
-      if (scope.current(token))
-        setError(cause instanceof Error ? cause.message : '验证码读取失败')
+      if (scope.current(token)) {
+        toast.fail({ title: '验证码读取失败', detail: cause })
+      }
     } finally {
       task.release()
       if (scope.current(token)) setBusy(false)
@@ -649,8 +654,9 @@ export function VintedAccountsPage({
         throw new Error('关联邮箱已变化或暂停，请重新关联。')
       setReader(current)
     } catch (cause) {
-      if (scope.current(token))
-        setError(cause instanceof Error ? cause.message : '关联邮箱读取失败')
+      if (scope.current(token)) {
+        toast.fail({ title: '关联邮箱读取失败', detail: cause })
+      }
     } finally {
       task.release()
       if (scope.current(token)) setBusy(false)
@@ -723,15 +729,20 @@ export function VintedAccountsPage({
     try {
       const result = await accountsApi.importAccounts(filename, content)
       if (!scope.current(token)) return
-      toast.ok(
-        `处理 ${result.total} 行：新增 ${result.inserted}，更新 ${result.updated}，跳过 ${result.skipped}`,
-      )
+      const summary = `处理 ${result.total} 行：新增 ${result.inserted}，更新 ${result.updated}，跳过 ${result.skipped}`
       setImporting(false)
       await refresh()
-      if (result.errors.length)
-        setError(
-          result.errors.map((entry) => `第 ${entry.row} 行：${entry.message}`).join('；'),
-        )
+      if (result.errors.length > 0) {
+        toast.warn({
+          title: summary,
+          detail: result.errors
+            .slice(0, 5)
+            .map((entry) => `第 ${entry.row} 行：${entry.message}`)
+            .join('；'),
+        })
+      } else {
+        toast.ok(summary)
+      }
     } catch (cause) {
       if (scope.current(token))
         setError(cause instanceof Error ? cause.message : '账号导入失败')
@@ -762,11 +773,13 @@ export function VintedAccountsPage({
           await accountsApi.saveAddress(row.id, null, row.address?.id ?? null)
           if (scope.current(token)) {
             setConfirmation(null)
+            toast.ok('已解除地址关系')
             await refresh()
           }
         } catch (cause) {
-          if (scope.current(token))
-            setError(cause instanceof Error ? cause.message : '地址解除失败')
+          if (scope.current(token)) {
+            toast.fail({ title: '地址解除失败', detail: cause })
+          }
         } finally {
           task.release()
           if (scope.current(token)) setBusy(false)
@@ -916,24 +929,6 @@ export function VintedAccountsPage({
         }
         notice={
           <>
-            {error && (
-              <Alert
-                status="error"
-                variant="lighter"
-                className="mb-2"
-                onClose={() => setError(null)}
-              >
-                {error}
-                <Button
-                  size="xsmall"
-                  mode="ghost"
-                  variant="neutral"
-                  onClick={() => void refresh()}
-                >
-                  重试
-                </Button>
-              </Alert>
-            )}
             {!durable && (
               <Alert status="warning" variant="lighter" className="mb-2">
                 账号池插件存储当前未持久化。
@@ -1032,8 +1027,21 @@ export function VintedAccountsPage({
                 selectedCount: (n) => t('bulkActionsBar.selectedCount', { n }),
                 selectionCleared: '已取消选择',
               }}
-              status={!loadedOnce && busy ? 'loading' : 'ready'}
+              status={
+                !loadedOnce && busy
+                  ? 'loading'
+                  : !loadedOnce && error
+                    ? 'error'
+                    : 'ready'
+              }
               loading={<LoadingRows rowHeight={64} inGrid />}
+              error={
+                <EmptyState
+                  title="账号列表读取失败"
+                  hint={error ?? undefined}
+                  action={{ label: '重试', onClick: () => void refresh() }}
+                />
+              }
               empty={
                 <EmptyState
                   title={accounts.length ? '没有匹配账号' : '账号池为空'}

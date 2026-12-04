@@ -475,6 +475,36 @@ pub(crate) fn webview_method_capability(
     Ok(capability)
 }
 
+/// Method policy for the local loopback automation HTTP API.
+/// Keeps every WebView guard and additionally blocks bulk configuration
+/// export/import/validation so automation tokens cannot dump or overwrite
+/// plugin settings documents.
+pub(crate) fn automation_http_method_capability(
+    capability: Capability,
+    method: &str,
+) -> Result<Capability, String> {
+    if method.is_empty()
+        || method.len() > 128
+        || method.trim() != method
+        || method.chars().any(char::is_control)
+    {
+        return Err("插件方法名无效".into());
+    }
+    if matches!(
+        method,
+        "configuration.export" | "configuration.validate" | "configuration.import"
+    ) {
+        return Err("插件配置导入导出不能通过自动化 HTTP API 调用".into());
+    }
+    webview_method_capability(capability, method)
+}
+
+pub(crate) fn is_http_callable_method(capabilities: &[Capability], method: &str) -> bool {
+    capabilities
+        .iter()
+        .any(|capability| automation_http_method_capability(*capability, method).is_ok())
+}
+
 /// Creates the host and the window service, sharing one plugin host so window
 /// launches are gated by the same process that the plugin page talks to.
 pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -736,5 +766,53 @@ mod tests {
         let missing = call_failure(HostError::NotInstalled);
         assert_eq!(missing.code, "NOT_CONFIGURED");
         assert!(!missing.retryable);
+    }
+
+    #[test]
+    fn automation_http_policy_blocks_configuration_and_privileged_hooks() {
+        for (cap, method) in [
+            (Capability::EmailProvider, ""),
+            (Capability::EmailProvider, " email.accounts.list"),
+            (Capability::EmailProvider, "email\naccounts"),
+            (Capability::EmailProvider, "configuration.export"),
+            (Capability::EmailProvider, "configuration.import"),
+            (Capability::EmailProvider, "configuration.validate"),
+            (Capability::AccountPool, "ui.view.open"),
+            (Capability::AccountPool, "sync.records.list"),
+            (Capability::AccountPool, "window.detach"),
+            (Capability::ProxyProvider, "proxy.resolve"),
+            (Capability::WindowSync, "transfer.export"),
+            (Capability::SalesAgent, "salesAgent.jobs.step"),
+            (Capability::SalesAgent, "salesAgent.settings.get"),
+        ] {
+            if cap == Capability::SalesAgent && method == "salesAgent.settings.get" {
+                assert!(automation_http_method_capability(cap, method).is_ok());
+            } else {
+                assert!(
+                    automation_http_method_capability(cap, method).is_err(),
+                    "expected {method} to be rejected"
+                );
+            }
+        }
+        for (cap, method) in [
+            (Capability::EmailProvider, "email.accounts.list"),
+            (Capability::EmailProvider, "email.messages.get"),
+            (Capability::VerificationProvider, "sim8.records.list"),
+            (Capability::VerificationProvider, "sim8.sms.read"),
+            (Capability::AccountPool, "vinted.accounts.list"),
+            (Capability::AddressGenerator, "address.saved.list"),
+            (Capability::VirtualCard, "virtualCards.list"),
+            (Capability::ProxyProvider, "proxy.picker.list"),
+        ] {
+            assert!(
+                automation_http_method_capability(cap, method).is_ok(),
+                "expected {method} to be allowed"
+            );
+            assert!(is_http_callable_method(&[cap], method));
+        }
+        assert!(!is_http_callable_method(
+            &[Capability::EmailProvider],
+            "configuration.export"
+        ));
     }
 }

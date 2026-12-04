@@ -4,7 +4,9 @@ import { WindowSettingsSchema, type WindowSettings } from '@nexus/contracts/brow
 import type { ProfileForm } from '../entities/profile/model/types'
 import { forgetForm, rememberForm } from '../entities/profile/lib/formCache'
 import { fromStored, pickedPlatformVersion, toStored } from '../entities/profile'
-import { matchesOs } from '../shared/constants'
+import { matchesOs, osIdFor } from '../shared/constants'
+import { HOST_OS } from '../shared/lib/utils'
+import { useGpuCompat } from '../shared/model/gpuCompat'
 import { useProfile } from '../entities/profile/lib/useProfile'
 import { useTags, nextTagColor, clean, settleNativeTagWrites } from '../entities/tag'
 import { nativeTagApi } from './tag-api'
@@ -16,9 +18,23 @@ import {
   openPreparedProfileForm,
   patchDraft,
   patchForm,
+  screenForFingerprint,
   useProfileForm,
   type openProfileForm,
 } from '../features/profile-form/model/useProfileForm'
+import {
+  DEFAULT_BATCH_CREATE,
+  allocateUniqueSeeds,
+  parseBatchCount,
+  pickUniqueEnrichedHardware,
+  planBatchNames,
+  selectBatchFingerprints,
+} from '../features/profile-form/model/batch-create'
+import {
+  existingShardPresetIds,
+  existingWorkspaceSeeds,
+  runNativeProfileBatch,
+} from './native-form-batch'
 import { nativeApi, nativeError } from './api'
 import { nativeFingerprintApi, shardConnectionId } from './fingerprint-api'
 import { workspace } from './store'
@@ -82,7 +98,7 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
     await openCloakProfileForm(
       opts.mode === 'edit'
         ? { mode: 'edit', id: opts.id, tab: opts.tab }
-        : { mode: 'create', proxyId: opts.proxyId ?? null, tab: opts.tab },
+        : { mode: 'create', batch: opts.batch, proxyId: opts.proxyId ?? null, tab: opts.tab },
     )
     return
   }
@@ -90,7 +106,7 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
     await openBitProfileForm(
       opts.mode === 'edit'
         ? { mode: 'edit', id: opts.id, tab: opts.tab }
-        : { mode: 'create', proxyId: opts.proxyId ?? null, tab: opts.tab },
+        : { mode: 'create', batch: opts.batch, proxyId: opts.proxyId ?? null, tab: opts.tab },
     )
     return
   }
@@ -99,7 +115,7 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
       provider,
       opts.mode === 'edit'
         ? { mode: 'edit', id: opts.id, tab: opts.tab }
-        : { mode: 'create', proxyId: opts.proxyId ?? null, tab: opts.tab },
+        : { mode: 'create', batch: opts.batch, proxyId: opts.proxyId ?? null, tab: opts.tab },
     )
     return
   }
@@ -107,7 +123,7 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
     await openAliasModeProfileForm(
       opts.mode === 'edit'
         ? { mode: 'edit', id: opts.id, tab: opts.tab }
-        : { mode: 'create', proxyId: opts.proxyId ?? null, tab: opts.tab },
+        : { mode: 'create', batch: opts.batch, proxyId: opts.proxyId ?? null, tab: opts.tab },
     )
     return
   }
@@ -115,7 +131,7 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
     await openCamoufoxProfileForm(
       opts.mode === 'edit'
         ? { mode: 'edit', id: opts.id, tab: opts.tab }
-        : { mode: 'create', proxyId: opts.proxyId ?? null, tab: opts.tab },
+        : { mode: 'create', batch: opts.batch, proxyId: opts.proxyId ?? null, tab: opts.tab },
     )
     return
   }
@@ -176,6 +192,10 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
       session: useProfileForm.getState().session + 1,
       open: true,
       mode: opts.mode,
+      batch: opts.mode === 'create' && opts.batch === true,
+      batchCount: String(DEFAULT_BATCH_CREATE),
+      batchPrefix: '',
+      batchProgress: null,
       id: opts.mode === 'edit' ? opts.id : null,
       draft: null,
       saved: null,
@@ -273,7 +293,8 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
 
 export function nativeFormProblem(): string | null {
   const context = useNativeForm.getState()
-  const form = useProfileForm.getState().draft?.form
+  const formState = useProfileForm.getState()
+  const form = formState.draft?.form
   if (context.loading) return t('raccoon.formCommon.loadingShardFingerprints')
   if (context.connectionId !== workspace.state.connectionId)
     return t('raccoon.formCommon.workspaceSwitched')
@@ -282,7 +303,7 @@ export function nativeFormProblem(): string | null {
   )
   if (connection?.providerId !== 'shardbrowser')
     return t('raccoon.formCommon.shardWorkspaceOnly')
-  if (form && Array.from(form.name).length > 40)
+  if (!formState.batch && form && Array.from(form.name).length > 40)
     return t('raccoon.formCommon.nameMaxChars')
   if (form && Array.from(form.notes).length > 120)
     return t('raccoon.formCommon.notesMaxChars')
@@ -478,8 +499,151 @@ export async function saveNativeProfileForm(): Promise<boolean> {
       tagIds.push(tag.id)
     }
     const uniqueTagIds = [...new Set(tagIds)]
+    if (draft.newTags.length > 0 && current()) {
+      useProfileForm.setState((state) => ({
+        draft: state.draft
+          ? { ...state.draft, tagIds: uniqueTagIds, newTags: [] }
+          : null,
+      }))
+    }
     const normalizedColor = normalizeProfileColor(draft.form.color)
     const pinned = profile ? readProfilePinned(profile) : false
+    if (formState.mode === 'create' && formState.batch) {
+      const count = parseBatchCount(formState.batchCount)
+      if (count === null) {
+        if (current()) useProfileForm.setState({ status: 'idle', tried: true, tab: 'basics' })
+        return false
+      }
+      const fingerprints = useProfile.getState().fingerprints
+      const currentFp = fingerprints.find((row) => row.id === draft.form.gpu_preset_id)
+      const targetOs = currentFp ? osIdFor(currentFp.platform) : HOST_OS
+      const chosenFingerprints = selectBatchFingerprints(fingerprints, count, {
+        os: targetOs,
+        compatById: useGpuCompat.getState().byId,
+        existingPresetIds: existingShardPresetIds(),
+      })
+      if (chosenFingerprints.length < count) {
+        throw new Error(t('useProfile.noFingerprints'))
+      }
+      const seeds = allocateUniqueSeeds(
+        'shardbrowser',
+        count,
+        existingWorkspaceSeeds(),
+      )
+      const names = planBatchNames(
+        count,
+        formState.batchPrefix,
+        workspace.state.profiles.map((row) => row.name),
+      )
+      const kernelVersion = await ensureNativeKernel(context.kernelVersion)
+      if (workspace.state.connectionId !== context.connectionId) {
+        throw new Error('Workspace 已切换，请重新打开表单')
+      }
+      const usedHw = new Set<string>()
+      return runNativeProfileBatch({
+        session,
+        connectionId: context.connectionId!,
+        count,
+        names,
+        onOperationId: (operationId) => useNativeForm.setState({ operationId }),
+        createOne: async ({ index, name, operationId }) => {
+          const fp = chosenFingerprints[index]!
+          const templated = fromStored({
+            ...structuredClone(fp.payload ?? {}),
+            _meta: { gpu_preset_id: fp.id },
+          })
+          const picks = await pickUniqueEnrichedHardware(
+            fp.id,
+            usedHw,
+            (presetId) => nativeFingerprintApi.enrich(presetId),
+            {
+              hardware_concurrency: templated.hardware_concurrency,
+              device_memory: templated.device_memory,
+              platform_version: templated.platform_version,
+            },
+          )
+          const itemForm: ProfileForm = {
+            ...draft.form,
+            id: '',
+            rev: 0,
+            name,
+            proxy_id: binding.proxyId ?? null,
+            gpu_preset_id: fp.id,
+            real_gpu: false,
+            user_agent: templated.user_agent,
+            hardware_concurrency:
+              picks.hardware_concurrency ?? templated.hardware_concurrency,
+            device_memory: picks.device_memory ?? templated.device_memory,
+            platform_version: pickedPlatformVersion(picks.platform_version, fp.payload),
+            ...(draft.form.screen_custom ? {} : screenForFingerprint(fp, formState.host)),
+          }
+          const itemConfig: Record<string, unknown> = toStored(itemForm, fp)
+          const itemMeta = { ...(itemConfig._meta as Record<string, unknown>) }
+          delete itemMeta.raccoon_tags
+          if (!normalizedColor) delete itemMeta.color
+          itemConfig._meta = { ...itemMeta, pinned: false, raccoon_tag_ids: uniqueTagIds }
+          const itemSettings: WindowSettings = WindowSettingsSchema.parse({
+            platform: '其他',
+            note: draft.form.notes,
+            geoip: true,
+            timezone: '',
+            locale: '',
+            viewport: 'default',
+            fingerprintSeed: seeds[index]!,
+            aliasEngine: null,
+            operatingSystem: 'host',
+            cpuCores: null,
+            startUrl: context.startUrl.trim(),
+            extraLaunchArgs: context.extraLaunchArgs.trim(),
+            shardbrowserCamera:
+              draft.form.camera_source === 'inherit' ? null : draft.form.camera_source,
+            shardbrowser: itemConfig,
+          })
+          return workspace.create({
+            operationId,
+            connectionId: context.connectionId!,
+            kernelVersion,
+            name,
+            color: normalizedColor,
+            pinned: false,
+            tagIds: uniqueTagIds,
+            settings: itemSettings,
+            groupId: folder?.id ?? null,
+            ...binding,
+          })
+        },
+        afterCreate: async (created) => {
+          if (formState.password) {
+            try {
+              await nativeProfileProtect(created.id, formState.password)
+              await workspace.refresh().catch(() => {})
+            } catch (cause) {
+              toast.fail({
+                title: t('profileLock.createdOpen', { name: created.name }),
+                detail: cause,
+                subject: created.name,
+              })
+            }
+          }
+          forgetForm(created.id)
+          if (draft.cookies) {
+            try {
+              await nativeCookiesImport(created.id, draft.cookies.items)
+            } catch (cause) {
+              toast.fail({
+                title: t('useProfile.cookiesImportFailed', { name: created.name }),
+                detail: cause,
+                subject: created.name,
+              })
+            }
+          }
+        },
+        onComplete: () => {
+          settleNativeStartUrl()
+          settleNativeExtraLaunchArgs()
+        },
+      })
+    }
     const priorMetadata =
       previous &&
       typeof previous === 'object' &&

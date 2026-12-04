@@ -18,6 +18,13 @@ import {
   type CamoufoxProfileFields,
   type ProfileFormTab,
 } from '../features/profile-form/model/useProfileForm'
+import {
+  allocateUniqueSeeds,
+  parseBatchCount,
+  planBatchNames,
+  sanitizeCamoufoxFieldsForBatch,
+} from '../features/profile-form/model/batch-create'
+import { existingWorkspaceSeeds, runNativeProfileBatch } from './native-form-batch'
 import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import { nativeApi, nativeError } from './api'
@@ -174,7 +181,7 @@ function formOf(profile: BrowserWindow | null, proxyId: string | null): ProfileF
 export async function openCamoufoxProfileForm(
   opts:
     | { mode: 'edit'; id: string; tab?: ProfileFormTab }
-    | { mode: 'create'; proxyId?: string | null; tab?: ProfileFormTab },
+    | { mode: 'create'; batch?: boolean; proxyId?: string | null; tab?: ProfileFormTab },
 ) {
   cancelNativeProfileFormOpen()
   cancelCloakProfileFormOpen()
@@ -195,6 +202,7 @@ export async function openCamoufoxProfileForm(
     else
       openPreparedProfileForm({
         mode: 'create',
+        batch: opts.batch,
         proxyId: opts.proxyId,
         tab: opts.tab,
         provider: 'camoufox',
@@ -319,7 +327,7 @@ export function camoufoxFormProblem(): string | null {
     return t('raccoon.formCommon.workspaceSwitched')
   if (context.error) return context.error
   if (!state.draft) return t('raccoon.formCommon.preparingForm')
-  const problems = problemsOf(state.draft)
+  const problems = problemsOf(state.draft, { batch: state.batch })
   if (problems.name) return problems.name
   if (problems.notes) return problems.notes
   const first = problems.camoufox && Object.values(problems.camoufox)[0]
@@ -441,8 +449,67 @@ export async function saveCamoufoxProfileForm(): Promise<boolean> {
       tagIds.push(tag.id)
     }
     const uniqueTagIds = [...new Set(tagIds)]
+    if (draft.newTags.length > 0 && current()) {
+      useProfileForm.setState((cur) => ({
+        draft: cur.draft ? { ...cur.draft, tagIds: uniqueTagIds, newTags: [] } : null,
+      }))
+    }
     const normalizedColor = normalizeProfileColor(draft.form.color)
     const pinned = profile ? readProfilePinned(profile) : false
+    if (state.mode === 'create' && state.batch) {
+      const count = parseBatchCount(state.batchCount)
+      if (count === null) {
+        if (current()) useProfileForm.setState({ status: 'idle', tried: true, tab: 'basics' })
+        return false
+      }
+      const batchCamoufox = sanitizeCamoufoxFieldsForBatch(draft.camoufox)
+      const seeds = allocateUniqueSeeds('camoufox', count, existingWorkspaceSeeds())
+      const names = planBatchNames(
+        count,
+        state.batchPrefix,
+        workspace.state.profiles.map((row) => row.name),
+      )
+      const camoufoxPayload = camoufoxConfigOf(batchCamoufox)
+      const cpuCores =
+        batchCamoufox.cpuCores.trim() === '' ? null : Number(batchCamoufox.cpuCores)
+      const proxyBinding = profileProxyBinding(proxyId, null)
+      return runNativeProfileBatch({
+        session,
+        connectionId: context.connectionId!,
+        count,
+        names,
+        onOperationId: (operationId) => useCamoufoxForm.setState({ operationId }),
+        createOne: async ({ index, name, operationId }) => {
+          const itemSettings = WindowSettingsSchema.parse({
+            platform: '其他',
+            note: draft.form.notes,
+            geoip: batchCamoufox.geoip,
+            timezone: batchCamoufox.timezone.trim(),
+            locale: batchCamoufox.locale.trim(),
+            viewport: batchCamoufox.viewport,
+            fingerprintSeed: seeds[index]!,
+            aliasEngine: null,
+            operatingSystem: batchCamoufox.operatingSystem,
+            cpuCores,
+            startUrl: batchCamoufox.startUrl.trim(),
+            shardbrowser: null,
+            camoufox: camoufoxPayload,
+          })
+          return workspace.create({
+            operationId,
+            connectionId: context.connectionId!,
+            kernelVersion: resolvedKernelVersion,
+            name,
+            color: normalizedColor,
+            pinned: false,
+            tagIds: uniqueTagIds,
+            settings: itemSettings,
+            groupId: folder?.id ?? null,
+            ...proxyBinding,
+          })
+        },
+      })
+    }
     const seed = draft.camoufox.seed.trim() === '' ? null : Number(draft.camoufox.seed)
     const cpuCores =
       draft.camoufox.cpuCores.trim() === '' ? null : Number(draft.camoufox.cpuCores)

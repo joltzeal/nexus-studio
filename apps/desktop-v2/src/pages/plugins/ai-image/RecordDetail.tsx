@@ -148,7 +148,6 @@ function RecordInspector({
   const [paths, setPaths] = useState<string[]>([])
   const [compare, setCompare] = useState(false)
   const [reveal, setReveal] = useState(50)
-  const [importStatus, setImportStatus] = useState<string | null>(null)
   const changed = useRef(onChanged)
   const task = usePluginTask()
 
@@ -230,12 +229,13 @@ function RecordInspector({
 
   async function importProduct(revision: number) {
     const result = await importGenerationProduct(id)
-    if (session.isCurrent(revision))
-      setImportStatus(
-        result.alreadyImported
-          ? '该批次已在商品库中，保留现有商品资料'
-          : '整组图片及英文文案已加入商品库草稿',
-      )
+    if (session.isCurrent(revision)) {
+      if (result.alreadyImported) {
+        toast.info('该批次已在商品库中，保留现有商品资料')
+      } else {
+        toast.ok('整组图片及英文文案已加入商品库草稿')
+      }
+    }
   }
 
   const sourceUrl = record?.source ? safeSourceUrl(record.source.url) : null
@@ -561,11 +561,6 @@ function RecordInspector({
               <p className="m-0 text-secondary text-text-sub-600">
                 需要已启用、运行中且支持生图导入的商品管理插件
               </p>
-            )}
-            {importStatus && (
-              <Alert status="success" variant="lighter">
-                {importStatus}
-              </Alert>
             )}
             <p className="m-0 text-help text-text-sub-600">
               重试导入按批次核对已有商品，不覆盖手动资料；导出只复制成片，不再次调用模型。

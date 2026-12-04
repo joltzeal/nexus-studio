@@ -1247,6 +1247,29 @@ async fn call_flow(
     Ok(Flow::Next)
 }
 
+fn collect_block_redactions(
+    block: &automation::Block,
+    vars: &HashMap<String, String>,
+    secrets: &mut std::collections::HashSet<String>,
+) {
+    for name in block.secrets.iter().map(String::as_str).chain([
+        "password", "token", "secret", "proxy", "headers", "body", "text", "value",
+    ]) {
+        // `log` uses `params.text` for operator diagnostic lines; only redact it when
+        // explicitly marked secret on the block (previously recorded secrets are still
+        // scrubbed inside `Run::log`).
+        if name == "text" && block.kind == "log" && !block.secrets.iter().any(|s| s == "text") {
+            continue;
+        }
+        if let Some(value) = block.params.get(name).and_then(Value::as_str) {
+            let value = expand(value, vars);
+            if !value.is_empty() {
+                secrets.insert(value);
+            }
+        }
+    }
+}
+
 /// All recursive actions cross the same intent and reconciliation boundary.
 async fn run_block(
     bound: &mut Bound,
@@ -1256,16 +1279,7 @@ async fn run_block(
     ctx: &mut CallCtx,
 ) -> Result<Flow> {
     if let Ok(mut secrets) = run.redactions.lock() {
-        for name in block.secrets.iter().map(String::as_str).chain([
-            "password", "token", "secret", "proxy", "headers", "body", "text", "value",
-        ]) {
-            if let Some(value) = block.params.get(name).and_then(Value::as_str) {
-                let value = expand(value, vars);
-                if !value.is_empty() {
-                    secrets.insert(value);
-                }
-            }
-        }
+        collect_block_redactions(block, vars, &mut secrets);
     }
     ctx.sequence += 1;
     let key = StepKey {
@@ -4099,5 +4113,38 @@ mod tests {
         })
         .await;
         assert!(!host::is_unknown(&result.unwrap_err()));
+    }
+
+    #[test]
+    fn log_block_does_not_self_redact_while_preserving_secret_scrubbing() {
+        let run = a_run(Vec::new());
+        let mut vars = HashMap::from([
+            ("email".into(), "user@example.com".into()),
+            ("pwd".into(), "super-secret-pass".into()),
+        ]);
+        let typed = block("type", json!({ "text": "{{pwd}}" }));
+        let mut log_step = block(
+            "log",
+            json!({ "text": "registered {{email}} with {{pwd}}" }),
+        );
+        {
+            let mut secrets = run.redactions.lock().unwrap();
+            collect_block_redactions(&typed, &vars, &mut secrets);
+            collect_block_redactions(&log_step, &vars, &mut secrets);
+        }
+        run.log(expand(param(&log_step.params, "text").unwrap_or(""), &vars));
+        let line = run.state.lock().unwrap().log.last().unwrap().clone();
+        assert!(line.contains("registered user@example.com with [redacted]"));
+        assert!(!line.contains("super-secret-pass"));
+
+        log_step.secrets.push("text".into());
+        {
+            let mut secrets = run.redactions.lock().unwrap();
+            collect_block_redactions(&log_step, &vars, &mut secrets);
+        }
+        vars.insert("email".into(), "user@example.com".into());
+        run.log(expand(param(&log_step.params, "text").unwrap_or(""), &vars));
+        let explicit = run.state.lock().unwrap().log.last().unwrap().clone();
+        assert!(explicit.ends_with("[redacted]"));
     }
 }

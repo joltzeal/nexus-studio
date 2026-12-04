@@ -34,7 +34,7 @@ import { onSpaceMoved } from '../../../shared/api/invoke'
 import { explainError } from '../../../shared/lib/errors'
 import { HOST_OS } from '../../../shared/lib/utils'
 import { hostScreen, type HostScreen } from '../../../shared/lib/hostScreen'
-import { AUTO_LANG, AUTO_TZ, matchesOs } from '../../../shared/constants'
+import { AUTO_LANG, AUTO_TZ, matchesOs, osIdFor } from '../../../shared/constants'
 import { useGpuCompat, verdictsLoaded } from '../../../shared/model/gpuCompat'
 import { inFolder, teamRefusal } from '../../../entities/space'
 import {
@@ -83,6 +83,22 @@ import {
   type CamoufoxProfileFields,
   type CloakProfileFields,
 } from './profile-form-rules'
+import {
+  DEFAULT_BATCH_CREATE,
+  NAME_ADJECTIVES,
+  NAME_NOUNS,
+  batchInputProblems,
+  defaultRandomIndex,
+  parseBatchCount,
+  pickUniqueEnrichedHardware,
+  planBatchNames,
+  sanitizeAliasFieldsForBatch,
+  sanitizeBitFieldsForBatch,
+  sanitizeCamoufoxFieldsForBatch,
+  sanitizeCloakFieldsForBatch,
+  selectBatchFingerprints,
+  type BatchInputProblems,
+} from './batch-create'
 
 export type {
   AdspowerProfileFields,
@@ -146,9 +162,23 @@ export type ProfileCreateSetup = {
 
 export type ProfileFormStatus = 'idle' | 'saving' | 'error' | 'conflict'
 
+export type BatchCreateProgress = {
+  total: number
+  completed: number
+  stopRequested: boolean
+}
+
 type ProfileFormState = {
   open: boolean
   mode: 'edit' | 'create'
+  /** Whether a create-mode form creates multiple profiles with randomized unique fingerprints. */
+  batch: boolean
+  /** Number of profiles to create in batch mode (string for smooth input editing). */
+  batchCount: string
+  /** Optional naming prefix in batch mode; empty uses unique random names. */
+  batchPrefix: string
+  /** Live progress while a batch creation run is in progress. */
+  batchProgress: BatchCreateProgress | null
   /** Which provider opened this form; null outside a native provider workspace. */
   provider: ProfileFormProvider | null
   /** The profile edited; null while creating. */
@@ -192,6 +222,10 @@ type ProfileFormState = {
 export const useProfileForm = create<ProfileFormState>(() => ({
   open: false,
   mode: 'edit',
+  batch: false,
+  batchCount: String(DEFAULT_BATCH_CREATE),
+  batchPrefix: '',
+  batchProgress: null,
   provider: null,
   id: null,
   tab: 'basics',
@@ -244,11 +278,25 @@ const tabOf = (k: keyof ProfileForm): ProfileFormTab =>
 
 export function isDirty(
   s: Pick<ProfileFormState, 'draft' | 'saved'> &
-    Partial<Pick<ProfileFormState, 'password' | 'passwordRepeat'>>,
+    Partial<
+      Pick<
+        ProfileFormState,
+        'password' | 'passwordRepeat' | 'batch' | 'batchCount' | 'batchPrefix'
+      >
+    >,
 ): boolean {
   if (!s.draft || !s.saved) return false
+  const batchChanged =
+    Boolean(s.batch) &&
+    ((s.batchCount !== undefined && s.batchCount !== String(DEFAULT_BATCH_CREATE)) ||
+      Boolean(s.batchPrefix))
   // A password typed is a change: it is set on Save, and Cancel drops it.
-  return key(s.draft) !== key(s.saved) || !!s.password || !!s.passwordRepeat
+  return (
+    key(s.draft) !== key(s.saved) ||
+    !!s.password ||
+    !!s.passwordRepeat ||
+    batchChanged
+  )
 }
 
 /** Whether the form has unsaved changes, including native-only fields. */
@@ -264,11 +312,23 @@ export function formDirty(s: ProfileFormState = get()): boolean {
 /** The tabs holding unsaved changes. */
 export function changedTabs(
   s: Pick<ProfileFormState, 'draft' | 'saved'> &
-    Partial<Pick<ProfileFormState, 'password' | 'passwordRepeat'>>,
+    Partial<
+      Pick<
+        ProfileFormState,
+        'password' | 'passwordRepeat' | 'batch' | 'batchCount' | 'batchPrefix'
+      >
+    >,
 ): Set<ProfileFormTab> {
   const out = new Set<ProfileFormTab>()
   const { draft: d, saved: o } = s
   if (!d || !o) return out
+  if (
+    s.batch &&
+    ((s.batchCount !== undefined && s.batchCount !== String(DEFAULT_BATCH_CREATE)) ||
+      Boolean(s.batchPrefix))
+  ) {
+    out.add('basics')
+  }
   if (d.cloak) {
     if (
       d.folder !== o.folder ||
@@ -378,19 +438,28 @@ export type ProfileFormProblems = {
 }
 
 /** Why the form cannot be saved as it is, per field; empty when it can. */
-export function problemsOf(d: ProfileFormDraft | null): ProfileFormProblems {
+export function problemsOf(
+  d: ProfileFormDraft | null,
+  opts?: { batch?: boolean },
+): ProfileFormProblems {
   if (!d) return {}
+  const batch = opts?.batch === true
   const out: ProfileFormProblems = {}
-  if (!d.form.name.trim()) out.name = t('profileForm.nameRequired')
-  if (Array.from(d.form.name.trim()).length > 40) out.name = 'Profile 名称最多 40 个字符'
+  if (!batch) {
+    if (!d.form.name.trim()) out.name = t('profileForm.nameRequired')
+    if (Array.from(d.form.name.trim()).length > 40) out.name = 'Profile 名称最多 40 个字符'
+  }
   if (Array.from(d.form.notes).length > 120) out.notes = '备注最多 120 个字符'
   if (d.cloak) {
     const hasProxy = Boolean(d.form.proxy_id || d.newProxyLine.trim())
-    const cloak = cloakProblems(d.cloak, hasProxy)
+    const cloak = cloakProblems(
+      batch ? sanitizeCloakFieldsForBatch(d.cloak) : d.cloak,
+      hasProxy,
+    )
     if (Object.keys(cloak).length > 0) out.cloak = cloak
   }
   if (d.bit) {
-    const bit = bitProblems(d.bit)
+    const bit = bitProblems(batch ? sanitizeBitFieldsForBatch(d.bit) : d.bit)
     if (Object.keys(bit).length > 0) out.bit = bit
   }
   if (d.adspower) {
@@ -398,14 +467,26 @@ export function problemsOf(d: ProfileFormDraft | null): ProfileFormProblems {
     if (Object.keys(adspower).length > 0) out.adspower = adspower
   }
   if (d.alias) {
-    const alias = aliasProblems(d.alias, HOST_OS)
+    const alias = aliasProblems(
+      batch ? sanitizeAliasFieldsForBatch(d.alias) : d.alias,
+      HOST_OS,
+    )
     if (Object.keys(alias).length > 0) out.alias = alias
   }
   if (d.camoufox) {
-    const camoufox = camoufoxProblems(d.camoufox)
+    const camoufox = camoufoxProblems(
+      batch ? sanitizeCamoufoxFieldsForBatch(d.camoufox) : d.camoufox,
+    )
     if (Object.keys(camoufox).length > 0) out.camoufox = camoufox
   }
   return out
+}
+
+export function batchProblemsOf(
+  s: Pick<ProfileFormState, 'batch' | 'batchCount' | 'batchPrefix'> = get(),
+): BatchInputProblems {
+  if (!s.batch) return {}
+  return batchInputProblems(s.batchCount, s.batchPrefix)
 }
 
 /** Why the new password is not taken yet, in words; null when there is none or it is fine. */
@@ -420,60 +501,14 @@ export function passwordProblemOf(
       : null
 }
 
-const NAME_ADJECTIVES = [
-  'Amber',
-  'Bright',
-  'Calm',
-  'Clever',
-  'Coral',
-  'Dawn',
-  'Golden',
-  'Ivory',
-  'Lucky',
-  'Misty',
-  'Quiet',
-  'Silver',
-  'Sunny',
-  'Swift',
-  'Velvet',
-  'Wild',
-] as const
-const NAME_NOUNS = [
-  'Badger',
-  'Cedar',
-  'Comet',
-  'Falcon',
-  'Fox',
-  'Harbor',
-  'Juniper',
-  'Maple',
-  'Meadow',
-  'Orchid',
-  'Otter',
-  'Panda',
-  'Pine',
-  'Robin',
-  'Sparrow',
-  'Willow',
-] as const
-
-function randomIndex(length: number): number {
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const value = new Uint32Array(1)
-    crypto.getRandomValues(value)
-    return value[0]! % length
-  }
-  return Math.floor(Math.random() * length)
-}
-
 /** A friendly random name that remains stable for this create-form session. */
 export function nextProfileName(): string {
   const taken = new Set(useProfile.getState().profiles.map((p) => p.name))
   for (let attempt = 0; attempt < 16; attempt++) {
-    const name = `${NAME_ADJECTIVES[randomIndex(NAME_ADJECTIVES.length)]} ${NAME_NOUNS[randomIndex(NAME_NOUNS.length)]}`
+    const name = `${NAME_ADJECTIVES[defaultRandomIndex(NAME_ADJECTIVES.length)]} ${NAME_NOUNS[defaultRandomIndex(NAME_NOUNS.length)]}`
     if (!taken.has(name)) return name
   }
-  const base = `${NAME_ADJECTIVES[randomIndex(NAME_ADJECTIVES.length)]} ${NAME_NOUNS[randomIndex(NAME_NOUNS.length)]}`
+  const base = `${NAME_ADJECTIVES[defaultRandomIndex(NAME_ADJECTIVES.length)]} ${NAME_NOUNS[defaultRandomIndex(NAME_NOUNS.length)]}`
   let suffix = 2
   while (taken.has(`${base} ${suffix}`)) suffix++
   return `${base} ${suffix}`
@@ -507,7 +542,10 @@ function takesHostScreen(fp: FingerprintEntry): boolean {
 
 /** A new profile's screen (owner 2026-10-23): Windows/Linux claim this
  *  computer's, macOS and phones (or an unknown host) the template's own. */
-function screenFor(fp: FingerprintEntry, host: HostScreen | null): Partial<ProfileForm> {
+export function screenForFingerprint(
+  fp: FingerprintEntry,
+  host: HostScreen | null,
+): Partial<ProfileForm> {
   return takesHostScreen(fp) && host
     ? {
         screen_w: host[0],
@@ -524,6 +562,7 @@ function screenFor(fp: FingerprintEntry, host: HostScreen | null): Partial<Profi
         screen_dpr: 0,
       }
 }
+const screenFor = screenForFingerprint
 
 const draftOf = (form: ProfileForm): ProfileFormDraft => ({
   form,
@@ -709,6 +748,7 @@ export function openProfileForm(
     | { mode: 'edit'; id: string; tab?: ProfileFormTab }
     | {
         mode: 'create'
+        batch?: boolean
         tab?: ProfileFormTab
         proxyId?: string | null
         preset?: Partial<ProfileForm>
@@ -744,6 +784,10 @@ export function openPreparedProfileForm(
   set({
     open: true,
     mode: opts.mode,
+    batch: opts.mode === 'create' && opts.batch === true,
+    batchCount: String(DEFAULT_BATCH_CREATE),
+    batchPrefix: '',
+    batchProgress: null,
     provider: opts.provider ?? null,
     id: opts.mode === 'edit' ? opts.id : null,
     tab: opts.tab ?? 'basics',
@@ -814,6 +858,10 @@ async function openLocked(opts: {
   set({
     open: true,
     mode: 'edit',
+    batch: false,
+    batchCount: String(DEFAULT_BATCH_CREATE),
+    batchPrefix: '',
+    batchProgress: null,
     provider: opts.provider ?? null,
     id: real,
     tab: opts.tab ?? 'basics',
@@ -858,6 +906,10 @@ export function closeProfileForm(): void {
     open: false,
     session: get().session + 1,
     status: 'idle',
+    batch: false,
+    batchCount: String(DEFAULT_BATCH_CREATE),
+    batchPrefix: '',
+    batchProgress: null,
     provider: null,
     password: '',
     passwordRepeat: '',
@@ -870,6 +922,22 @@ export function closeProfileForm(): void {
       toast.fail({ title: t('raccoon.form.reSealFailed'), detail: error }),
     )
   }
+}
+
+export function setBatchCount(batchCount: string): void {
+  if (get().status === 'saving') return
+  set({ batchCount })
+}
+
+export function setBatchPrefix(batchPrefix: string): void {
+  if (get().status === 'saving') return
+  set({ batchPrefix })
+}
+
+export function requestBatchStop(): void {
+  const progress = get().batchProgress
+  if (!progress || progress.stopRequested) return
+  set({ batchProgress: { ...progress, stopRequested: true } })
 }
 
 /** The new profile's password or its repeat, as typed. */
@@ -1039,8 +1107,11 @@ export function rightsProblem(
 /** True when Save or Create profile can run now. */
 export function canSave(s: ProfileFormState = get()): boolean {
   if (!s.open || !s.draft || s.status === 'saving' || s.badFields.length > 0) return false
-  const problems = problemsOf(s.draft)
+  const problems = problemsOf(s.draft, { batch: s.batch })
+  const batchProblems = batchProblemsOf(s)
   if (
+    batchProblems.count ||
+    batchProblems.prefix ||
     problems.name ||
     problems.notes ||
     problems.cloak ||
@@ -1118,8 +1189,11 @@ async function protectNew(id: string, name: string, password: string): Promise<v
 export async function saveProfileForm(): Promise<boolean> {
   const s = get()
   if (!s.open || !s.draft || s.status === 'saving') return false
-  const problems = problemsOf(s.draft)
+  const problems = problemsOf(s.draft, { batch: s.batch })
+  const batchProblems = batchProblemsOf(s)
   if (
+    batchProblems.count ||
+    batchProblems.prefix ||
     problems.name ||
     problems.notes ||
     problems.cloak ||
@@ -1162,6 +1236,10 @@ export async function saveProfileForm(): Promise<boolean> {
       set({
         open: false,
         status: 'idle',
+        batch: false,
+        batchCount: String(DEFAULT_BATCH_CREATE),
+        batchPrefix: '',
+        batchProgress: null,
         session: get().session + 1,
         password: '',
         passwordRepeat: '',
@@ -1216,6 +1294,132 @@ export async function saveProfileForm(): Promise<boolean> {
     } catch (e) {
       return failed(t('profileForm.proxyFailed'), t('proxySelect.addFailed'), e)
     }
+  }
+
+  if (s.mode === 'create' && s.batch) {
+    const count = parseBatchCount(s.batchCount)
+    if (count === null) {
+      if (here()) set({ status: 'idle', tried: true, tab: 'basics' })
+      return false
+    }
+    const allFingerprints = useProfile.getState().fingerprints
+    const currentFp = allFingerprints.find((entry) => entry.id === draft.form.gpu_preset_id)
+    const targetOs = currentFp ? osIdFor(currentFp.platform) : HOST_OS
+    const chosenFingerprints = selectBatchFingerprints(allFingerprints, count, {
+      os: targetOs,
+      compatById: useGpuCompat.getState().byId,
+    })
+    if (chosenFingerprints.length < count) {
+      return failed(
+        t('useProfile.noFingerprints'),
+        t('useProfile.createFailed'),
+        t('useProfile.noFingerprints'),
+      )
+    }
+    const existingNames = useProfile.getState().profiles.map((p) => p.name)
+    const names = planBatchNames(count, s.batchPrefix, existingNames)
+    const usedHw = new Set<string>()
+    let resolvedTagIds = [...draft.tagIds]
+    if (draft.newTags.length > 0) {
+      const tags = useTags.getState()
+      const made = draft.newTags
+        .map((tagName) => tags.create(tagName)?.id)
+        .filter((id): id is string => !!id)
+      resolvedTagIds = [...new Set([...resolvedTagIds, ...made])]
+      draft = { ...draft, tagIds: resolvedTagIds, newTags: [] }
+      if (here()) set({ draft })
+    }
+    if (here()) set({ batchProgress: { total: count, completed: 0, stopRequested: false } })
+    const createdIds: string[] = []
+    for (let i = 0; i < count; i++) {
+      if (!here()) return false
+      if (get().batchProgress?.stopRequested) break
+      const itemName = names[i]!
+      const fp = chosenFingerprints[i]!
+      const templated = fromStored({
+        ...structuredClone(fp.payload ?? {}),
+        _meta: { gpu_preset_id: fp.id },
+      })
+      const picks = await pickUniqueEnrichedHardware(
+        fp.id,
+        usedHw,
+        (presetId) => enrichPicksForPreset(presetId),
+        {
+          hardware_concurrency: templated.hardware_concurrency,
+          device_memory: templated.device_memory,
+          platform_version: templated.platform_version,
+        },
+      )
+      if (!here()) return false
+      const itemForm: ProfileForm = {
+        ...draft.form,
+        id: '',
+        rev: 0,
+        name: itemName,
+        gpu_preset_id: fp.id,
+        real_gpu: false,
+        user_agent: templated.user_agent,
+        hardware_concurrency: picks.hardware_concurrency ?? templated.hardware_concurrency,
+        device_memory: picks.device_memory ?? templated.device_memory,
+        platform_version: pickedPlatformVersion(picks.platform_version, fp.payload),
+        ...(draft.form.screen_custom ? {} : screenForFingerprint(fp, s.host)),
+      }
+      const made = await useProfile
+        .getState()
+        .createProfile({ ...draft, tagIds: resolvedTagIds, newTags: [], form: itemForm })
+      if (!made.meta) {
+        const remaining = count - createdIds.length
+        const msg = explainError(made.error) ?? t('profileForm.createFailed')
+        if (here()) {
+          set({
+            status: 'error',
+            batchProgress: null,
+            batchCount: String(remaining),
+            error:
+              createdIds.length > 0
+                ? t('profileForm.batchPartialFailed', {
+                    done: createdIds.length,
+                    total: count,
+                    detail: msg,
+                  })
+                : t('profileForm.createFailed'),
+            errorDetail: createdIds.length > 0 ? null : msg,
+          })
+        }
+        toast.fail({ title: t('useProfile.createFailed'), detail: made.error, subject: itemName })
+        return false
+      }
+      await importPickedCookies(made.meta.id, made.meta.name, draft.cookies)
+      if (s.password) await protectNew(made.meta.id, made.meta.name, s.password)
+      createdIds.push(made.meta.id)
+      if (here()) {
+        const stopRequested = get().batchProgress?.stopRequested ?? false
+        set({
+          batchProgress: { total: count, completed: createdIds.length, stopRequested },
+        })
+      }
+    }
+    if (!here()) return false
+    if (createdIds.length < count) {
+      const remaining = count - createdIds.length
+      set({
+        status: 'idle',
+        batchProgress: null,
+        batchCount: String(remaining),
+      })
+      toast.ok(
+        t('profileForm.batchStopped', { done: createdIds.length, total: count }),
+      )
+      return false
+    }
+    close()
+    toast.saved(
+      createdIds.length === 1
+        ? t('profileForm.batchCreatedOne')
+        : t('profileForm.batchCreated', { n: createdIds.length }),
+    )
+    if (createdIds.length === 1) useProfileUi.getState().openPeek(createdIds[0]!)
+    return true
   }
 
   if (s.mode === 'create') {

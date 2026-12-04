@@ -163,20 +163,20 @@ AliasMode 通过同一组带 `engine: "chromium" | "firefox"` 参数的独立命
 与 [AliasMode Firefox](https://github.com/aliasmode/aliasmode-firefox) 官方发行包，支持
 macOS arm64、macOS x64 与 Windows x64：
 
-| 命令                             | 输入                          | 结果                                                                           |
-| -------------------------------- | ----------------------------- | ------------------------------------------------------------------------------ |
-| `aliasmode_kernel_status`        | `engine`                      | 平台、已安装完整版本清单、活动下载阶段、字节进度和错误                         |
-| `aliasmode_kernel_job`           | `engine`                      | 读取当前或上次下载任务状态快照                                                 |
-| `aliasmode_kernel_check_latest`  | `engine`                      | 读取官方 GitHub Releases 最新支持构建 `{ version, platform, checkedAt }`       |
-| `aliasmode_kernel_download`      | `engine, version?, priority?` | 后台或前台下载、校验 `SHA256SUMS(.txt)` / `asset.digest` 并落盘                |
-| `aliasmode_kernel_ensure`        | `engine, version?`            | 前台解析可用内核；显式版本须已安装，空选择可等待前台下载完成并返回完整版本号   |
-| `aliasmode_kernel_cancel`        | `engine`                      | 请求取消活动下载并清理临时目录进入 `cancelled`                                 |
-| `aliasmode_kernel_delete`        | `engine, version`             | 确认该引擎下无 Profile 绑定与待确认操作后删除本机版本                          |
-| `aliasmode_font_pack_status`     | 无                            | 查询 Firefox 跨系统字体包（`windows / macos / linux`）的本机标记、安装与进度   |
-| `aliasmode_font_pack_download`   | `os`                          | 下载并校验固定版本 `aliasmode-fonts-<os>-1.zip` SHA-256 与文件数量             |
-| `aliasmode_font_pack_ensure`     | `os`                          | 前台确保目标系统字体包已就绪并返回解压目录（同系统直接跳过）                   |
-| `aliasmode_font_pack_cancel`     | `os`                          | 取消进行中的字体包下载并清理暂存目录                                           |
-| `aliasmode_font_pack_delete`     | `os`                          | 删除已安装的跨系统字体包目录                                                   |
+| 命令                            | 输入                          | 结果                                                                         |
+| ------------------------------- | ----------------------------- | ---------------------------------------------------------------------------- |
+| `aliasmode_kernel_status`       | `engine`                      | 平台、已安装完整版本清单、活动下载阶段、字节进度和错误                       |
+| `aliasmode_kernel_job`          | `engine`                      | 读取当前或上次下载任务状态快照                                               |
+| `aliasmode_kernel_check_latest` | `engine`                      | 读取官方 GitHub Releases 最新支持构建 `{ version, platform, checkedAt }`     |
+| `aliasmode_kernel_download`     | `engine, version?, priority?` | 后台或前台下载、校验 `SHA256SUMS(.txt)` / `asset.digest` 并落盘              |
+| `aliasmode_kernel_ensure`       | `engine, version?`            | 前台解析可用内核；显式版本须已安装，空选择可等待前台下载完成并返回完整版本号 |
+| `aliasmode_kernel_cancel`       | `engine`                      | 请求取消活动下载并清理临时目录进入 `cancelled`                               |
+| `aliasmode_kernel_delete`       | `engine, version`             | 确认该引擎下无 Profile 绑定与待确认操作后删除本机版本                        |
+| `aliasmode_font_pack_status`    | 无                            | 查询 Firefox 跨系统字体包（`windows / macos / linux`）的本机标记、安装与进度 |
+| `aliasmode_font_pack_download`  | `os`                          | 下载并校验固定版本 `aliasmode-fonts-<os>-1.zip` SHA-256 与文件数量           |
+| `aliasmode_font_pack_ensure`    | `os`                          | 前台确保目标系统字体包已就绪并返回解压目录（同系统直接跳过）                 |
+| `aliasmode_font_pack_cancel`    | `os`                          | 取消进行中的字体包下载并清理暂存目录                                         |
+| `aliasmode_font_pack_delete`    | `os`                          | 删除已安装的跨系统字体包目录                                                 |
 
 前端 `KernelAutoUpdater` 使用 `aliasmode:chromium` 与 `aliasmode:firefox` 两个独立通道，
 仅对本机**已安装至少一个版本**的引擎执行后台静默更新下载；未安装的引擎在后台轮询中保持

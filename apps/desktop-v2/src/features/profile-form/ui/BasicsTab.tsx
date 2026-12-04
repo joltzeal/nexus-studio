@@ -15,6 +15,7 @@ import { KeyIcon } from '../../../shared/icons'
 import { PASSWORD_MIN, passwordProblem } from '../../../entities/profile'
 import { useProfilePasswords } from '../../../entities/settings'
 import { ColorRow, CookiesRow, NotesRow } from './fields'
+import { BatchBasicsHeader } from './BatchBasicsHeader'
 import { FolderField } from './FolderField'
 import { teamRefusal, useInTeam, useRightsChange } from '../../../entities/space'
 import { TagsField } from './TagsField'
@@ -36,9 +37,10 @@ export function BasicsTab({
 }) {
   const t = useT()
   const tried = useProfileForm((s) => s.tried)
+  const batch = useProfileForm((s) => s.batch)
   // Said under the field once it was left, or Save was pressed: never while typing the first letter.
   const [blurred, setBlurred] = useState(false)
-  const problem = problemsOf(draft).name
+  const problem = problemsOf(draft, { batch }).name
   const f = draft.form
   // A team's: its profiles take no cookies file yet, and a new tag needs Create in the team.
   const team = useInTeam()
@@ -52,20 +54,24 @@ export function BasicsTab({
   const passwordEligible = !isNativeRaccoon() || provider === 'shardbrowser'
   return (
     <div className="flex flex-col gap-4">
-      <div data-tour="form-name">
-        <Input
-          ref={nameRef}
-          label={t('profileForm.name')}
-          inputSize="xsmall"
-          wrapperClassName="gap-[6px]"
-          required
-          aria-invalid={!!problem || undefined}
-          value={f.name}
-          error={problem && (blurred || tried) ? problem : undefined}
-          onChange={(e) => patchForm({ name: e.target.value })}
-          onBlur={() => setBlurred(true)}
-        />
-      </div>
+      {batch ? (
+        <BatchBasicsHeader countRef={nameRef} />
+      ) : (
+        <div data-tour="form-name">
+          <Input
+            ref={nameRef}
+            label={t('profileForm.name')}
+            inputSize="xsmall"
+            wrapperClassName="gap-[6px]"
+            required
+            aria-invalid={!!problem || undefined}
+            value={f.name}
+            error={problem && (blurred || tried) ? problem : undefined}
+            onChange={(e) => patchForm({ name: e.target.value })}
+            onBlur={() => setBlurred(true)}
+          />
+        </div>
+      )}
       <PropertySheet>
         {/* 2 px between 32 px rows, as Peek's sheet. */}
         <div className="flex flex-col gap-[2px]">

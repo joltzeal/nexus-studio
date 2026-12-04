@@ -14,6 +14,8 @@ import {
   type AdspowerProfileFields,
   type ProfileFormTab,
 } from '../features/profile-form/model/useProfileForm'
+import { parseBatchCount, planBatchNames } from '../features/profile-form/model/batch-create'
+import { runNativeProfileBatch } from './native-form-batch'
 import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import { nativeError } from './api'
@@ -76,7 +78,7 @@ export async function openOtherProviderProfileForm(
   provider: OtherFormProvider,
   opts:
     | { mode: 'edit'; id: string; tab?: ProfileFormTab }
-    | { mode: 'create'; proxyId?: string | null; tab?: ProfileFormTab },
+    | { mode: 'create'; batch?: boolean; proxyId?: string | null; tab?: ProfileFormTab },
 ) {
   cancelNativeProfileFormOpen()
   cancelCloakProfileFormOpen()
@@ -104,6 +106,7 @@ export async function openOtherProviderProfileForm(
     } else {
       openPreparedProfileForm({
         mode: 'create',
+        batch: opts.batch,
         proxyId: opts.proxyId,
         tab: opts.tab,
         provider,
@@ -187,7 +190,7 @@ export function otherFormProblem(): string | null {
   }
   if (context.error) return context.error
   if (!state.draft) return t('raccoon.formCommon.preparingForm')
-  const problems = problemsOf(state.draft)
+  const problems = problemsOf(state.draft, { batch: state.batch })
   if (problems.name) return problems.name
   if (problems.notes) return problems.notes
   if (state.provider === 'adspower') {
@@ -283,6 +286,11 @@ export async function saveOtherProfileForm(): Promise<boolean> {
       tagIds.push(tag.id)
     }
     const uniqueTagIds = [...new Set(tagIds)]
+    if (draft.newTags.length > 0 && current()) {
+      useProfileForm.setState((cur) => ({
+        draft: cur.draft ? { ...cur.draft, tagIds: uniqueTagIds, newTags: [] } : null,
+      }))
+    }
     const normalizedColor = normalizeProfileColor(draft.form.color)
     const pinned = profile ? readProfilePinned(profile) : false
     const settings = WindowSettingsSchema.parse({
@@ -300,6 +308,39 @@ export async function saveOtherProfileForm(): Promise<boolean> {
       extraLaunchArgs: '',
       shardbrowser: null,
     })
+    const proxyBinding = profileProxyBinding(proxyId, profile)
+    if (state.batch) {
+      const count = parseBatchCount(state.batchCount)
+      if (count === null) {
+        if (current()) useProfileForm.setState({ status: 'idle', tried: true, tab: 'basics' })
+        return false
+      }
+      const names = planBatchNames(
+        count,
+        state.batchPrefix,
+        workspace.state.profiles.map((row) => row.name),
+      )
+      return runNativeProfileBatch({
+        session,
+        connectionId: context.connectionId!,
+        count,
+        names,
+        onOperationId: (operationId) => useOtherProviderForm.setState({ operationId }),
+        createOne: async ({ name, operationId }) =>
+          workspace.create({
+            operationId,
+            connectionId: context.connectionId!,
+            kernelVersion: null,
+            name,
+            color: normalizedColor,
+            pinned: false,
+            tagIds: uniqueTagIds,
+            settings,
+            groupId: folder?.id ?? null,
+            ...proxyBinding,
+          }),
+      })
+    }
     const input = {
       name: draft.form.name.trim(),
       color: normalizedColor,
@@ -307,7 +348,7 @@ export async function saveOtherProfileForm(): Promise<boolean> {
       tagIds: uniqueTagIds,
       settings,
       groupId: folder?.id ?? null,
-      ...profileProxyBinding(proxyId, profile),
+      ...proxyBinding,
     }
     const created = await workspace.create({
       operationId: context.operationId,

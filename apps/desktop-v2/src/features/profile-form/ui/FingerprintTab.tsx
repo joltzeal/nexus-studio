@@ -23,6 +23,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 /// this computer cannot back asks first, as everywhere.
 export function FingerprintTab({ draft }: { draft: ProfileFormDraft }) {
   const t = useT();
+  const batch = useProfileForm((s) => s.batch);
   const fingerprints = useProfile((s) => s.fingerprints);
   const f = draft.form;
   const u = <K extends keyof ProfileForm>(k: K, v: ProfileForm[K]) => patchForm({ [k]: v } as Partial<ProfileForm>);
@@ -34,13 +35,19 @@ export function FingerprintTab({ draft }: { draft: ProfileFormDraft }) {
   return (
     <div className="flex flex-col gap-6">
       <Group title={t("profileForm.groupHardware")}>
-        {pick.missing && <p data-template-missing className="m-0 text-secondary text-text-sub-600">{t("peek.templateMissing")}</p>}
+        {!batch && pick.missing && <p data-template-missing className="m-0 text-secondary text-text-sub-600">{t("peek.templateMissing")}</p>}
         {/* What the walk through the form points at: the computer this profile looks like. */}
         <div data-tour="form-fingerprint" className="flex flex-col gap-4">
           <OsField pick={pick} />
-          <TemplateField f={f} u={u} pick={pick} label={t("peek.template")} help={t("profileForm.gpuHelp")} />
+          {batch ? (
+            <p data-batch-fingerprint-note className="m-0 text-help text-text-sub-600">
+              {t("profileForm.batchShardFingerprintNote")}
+            </p>
+          ) : (
+            <TemplateField f={f} u={u} pick={pick} label={t("peek.template")} help={t("profileForm.gpuHelp")} />
+          )}
         </div>
-        <HardwareFields f={f} u={u} os={pick.osFilter} />
+        {!batch && <HardwareFields f={f} u={u} os={pick.osFilter} />}
         <ScreenField f={f} u={u} os={pick.osFilter} />
         <WindowFields f={f} u={u} />
       </Group>

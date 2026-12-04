@@ -135,7 +135,6 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
   const [projectNames, setProjectNames] = useState<Record<string, string>>({})
   const appCatalogs = useRef(new Map<string, AppItem[]>())
   const [query, setQuery] = useState('')
-  const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [openedTel, setOpenedTel] = useState<string | null>(null)
   const [latestSmsByTel, setLatestSmsByTel] = useState<Record<string, SmsRead>>({})
@@ -157,7 +156,6 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
   const refresh = useCallback(async () => {
     if (!compatible || !isNativeRaccoon()) return
     setBusy(true)
-    setError(null)
     try {
       const [nextConfig, nextRecords] = await Promise.all([
         sim8Api.config(),
@@ -166,7 +164,7 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
       setConfig(nextConfig)
       setRecords(nextRecords)
     } catch (cause) {
-      setError(message(cause))
+      toast.fail({ title: 'SIM8 数据读取失败', detail: cause })
     } finally {
       setBusy(false)
     }
@@ -220,13 +218,12 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
       const next = await sim8Api.records(query)
       setRecords(next)
     } catch (cause) {
-      setError(`操作已完成，但号码池刷新失败：${message(cause)}`)
+      toast.warn({ title: '操作已完成，但号码池刷新失败', detail: cause })
     }
   }
 
   async function readCode(record: SmsRecord, fromRecordsTab = false) {
     setBusy(true)
-    setError(null)
     try {
       const result = await sim8Api.readSms(record.tel)
       setLatestSmsByTel((prev) => ({ ...prev, [result.tel]: result.result }))
@@ -243,7 +240,7 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
       }
       await reloadRecords()
     } catch (cause) {
-      setError(message(cause))
+      toast.fail({ title: '读取短信验证码失败', detail: cause })
     } finally {
       setBusy(false)
     }
@@ -251,13 +248,12 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
 
   async function saveContact(account: Sim8AccountTarget, record: SmsRecord) {
     setBusy(true)
-    setError(null)
     try {
       await accountBridge.attachTo(account.id, record)
       toast.ok(`已写入 ${account.account}`)
       setLink(null)
     } catch (cause) {
-      setError(message(cause))
+      toast.fail({ title: '写入账号失败', detail: cause })
     } finally {
       setBusy(false)
     }
@@ -287,7 +283,7 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
       setDeleteTarget(null)
       await reloadRecords()
     } catch (cause) {
-      setError(message(cause))
+      toast.fail({ title: '删除号码记录失败', detail: cause })
     } finally {
       setBusy(false)
     }
@@ -372,25 +368,6 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
               <span className="text-secondary text-text-soft-400">插件数据未持久化</span>
             )}
           </div>
-          {error && (
-            <Alert
-              status="error"
-              variant="lighter"
-              className="mb-2 shrink-0"
-              onClose={() => setError(null)}
-            >
-              {error}
-              <Button
-                size="xsmall"
-                mode="ghost"
-                variant="neutral"
-                disabled={busy}
-                onClick={() => void refresh()}
-              >
-                重试
-              </Button>
-            </Alert>
-          )}
           {!config?.hasToken && tab !== 'settings' && (
             <Alert status="information" variant="lighter" className="mb-2 shrink-0">
               填写接口地址和 API Token 后即可使用 SIM8。Token 由插件保存在自己的私有目录。
@@ -604,7 +581,11 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
                 setPaidAction(null)
                 return reloadRecords()
               },
-              (cause) => setError(message(cause)),
+              (cause) =>
+                toast.fail({
+                  title: current.kind === 'renew' ? '续费号码失败' : '更换接码链接失败',
+                  detail: cause,
+                }),
             )
             .finally(() => setBusy(false))
         }}
@@ -638,7 +619,7 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
                   .then(setExpiry)
                   .then(
                     () => setDismissTarget(null),
-                    (cause) => setError(message(cause)),
+                    (cause) => toast.fail({ title: '关闭提醒失败', detail: cause }),
                   )
                   .finally(() => setBusy(false))
               }}
@@ -1370,11 +1351,21 @@ function BuyTab({
           </section>
         )}
         {queued && (
-          <Alert status="information" variant="lighter">
-            订单 {queued.ordernum} / {allocationLabel(queued.allocationStatus)} / 申请{' '}
-            {queued.requestedNum ?? '—'} / 已分配 {queued.allocatedNum ?? '—'}
-            <p className="mb-0 mt-2">号码分配后到订单页同步号码。</p>
-          </Alert>
+          <section className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="m-0 text-panel-title text-text-strong-950">
+                后分配订单已提交
+              </h2>
+              <code className="text-mono text-text-sub-600">{queued.ordernum}</code>
+            </div>
+            <p className="mb-0 mt-2 text-secondary text-text-sub-600">
+              {allocationLabel(queued.allocationStatus)} / 申请{' '}
+              {queued.requestedNum ?? '—'} / 已分配 {queued.allocatedNum ?? '—'}
+            </p>
+            <p className="mb-0 mt-1 text-secondary text-text-soft-400">
+              号码分配后到订单页同步号码。
+            </p>
+          </section>
         )}
         {result && (
           <section className="min-h-0 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
@@ -1542,12 +1533,12 @@ function OrdersTab({
   > | null>(null)
   const [single, setSingle] = useState<SmsRecord | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   const load = useCallback(
     async (next: number, append = false) => {
       setBusy(true)
-      setError(null)
+      setLoadError(null)
       try {
         const result = await sim8Api.orders({
           page: next,
@@ -1564,7 +1555,8 @@ function OrdersTab({
         setLoaded(true)
         if (!append) setSelected(new Set())
       } catch (cause) {
-        setError(message(cause))
+        setLoadError(message(cause))
+        toast.fail({ title: '读取订单列表失败', detail: cause })
       } finally {
         setBusy(false)
       }
@@ -1578,14 +1570,13 @@ function OrdersTab({
 
   async function sync(row: OrderItem) {
     setBusy(true)
-    setError(null)
     try {
       setOpenedOrderKey(orderRowKey(row))
       setDetail(await sim8Api.orderApis(row.ordernum))
       await onSynced()
       toast.ok('订单同步已由插件确认')
     } catch (cause) {
-      setError(message(cause))
+      toast.fail({ title: '同步订单号码失败', detail: cause })
     } finally {
       setBusy(false)
     }
@@ -1594,7 +1585,6 @@ function OrdersTab({
   async function syncMany(targets: OrderItem[]) {
     if (targets.length === 0) return
     setBusy(true)
-    setError(null)
     try {
       let lastDetail: Awaited<ReturnType<typeof sim8Api.orderApis>> | null = null
       for (const item of targets) {
@@ -1609,7 +1599,7 @@ function OrdersTab({
       setSelected(new Set())
       toast.ok(`已同步 ${targets.length} 个订单`)
     } catch (cause) {
-      setError(message(cause))
+      toast.fail({ title: '批量同步订单失败', detail: cause })
     } finally {
       setBusy(false)
     }
@@ -1622,7 +1612,7 @@ function OrdersTab({
       .orderOne(row.ordernum)
       .then(
         (value) => setSingle(value.record),
-        (cause) => setError(message(cause)),
+        (cause) => toast.fail({ title: '查询订单详情失败', detail: cause }),
       )
       .finally(() => setBusy(false))
   }
@@ -1733,11 +1723,6 @@ function OrdersTab({
           </span>
         </PluginFilterRow>
       </div>
-      {error && (
-        <Alert status="error" variant="lighter" className="mb-2 shrink-0">
-          {error}
-        </Alert>
-      )}
       <div className="relative flex min-h-0 flex-1 gap-panel">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <ListColumn>
@@ -1809,8 +1794,15 @@ function OrdersTab({
                 selectedCount: (n) => t('bulkActionsBar.selectedCount', { n }),
                 selectionCleared: '已取消选择',
               }}
-              status={!loaded && busy ? 'loading' : 'ready'}
+              status={!loaded && busy ? 'loading' : !loaded && loadError ? 'error' : 'ready'}
               loading={<LoadingRows rowHeight={48} inGrid />}
+              error={
+                <EmptyState
+                  title="订单读取失败"
+                  hint={loadError ?? undefined}
+                  action={{ label: '重试', onClick: () => void load(1, false) }}
+                />
+              }
               empty={
                 <EmptyState
                   title="没有查到订单"
@@ -2050,18 +2042,23 @@ function ExpiryTab({
 }) {
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
-  const [error, setError] = useState<string | null>(null)
   const refresh = useCallback(async () => {
     if (disabled || busyRef.current) return
     busyRef.current = true
     setBusy(true)
-    setError(null)
     try {
       const before = await sim8Api.expiryList()
       if (before.pendingTels.length) await sim8Api.expiryRefresh(before.pendingTels)
-      setValue(await sim8Api.expiryList())
+      const latest = await sim8Api.expiryList()
+      setValue(latest)
+      if (latest.failed > 0) {
+        toast.warn({
+          title: `${latest.failed} 个号码到期信息读取失败`,
+          detail: '已保留原到期记录，可稍后重试。',
+        })
+      }
     } catch (cause) {
-      setError(message(cause))
+      toast.fail({ title: '读取到期提醒失败', detail: cause })
     } finally {
       busyRef.current = false
       setBusy(false)
@@ -2090,21 +2087,11 @@ function ExpiryTab({
           {busy ? '检查中…' : '刷新提醒'}
         </Button>
       </div>
-      {error && (
-        <Alert status="error" variant="lighter">
-          {error}
-        </Alert>
-      )}
       {value?.storageDurable === false && (
         <Alert status="warning" variant="lighter">
           插件存储目录不可持久化，当天关闭提醒仅在当前运行有效。
         </Alert>
       )}
-      {value?.failed ? (
-        <Alert status="warning" variant="lighter">
-          {value.failed} 个号码读取失败，已保留原到期记录，可稍后重试。
-        </Alert>
-      ) : null}
       {value?.pendingTels.length ? (
         <p className="m-0 text-secondary text-text-soft-400">
           待检查 {value.pendingTels.length} 个号码

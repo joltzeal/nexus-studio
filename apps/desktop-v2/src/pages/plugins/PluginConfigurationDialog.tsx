@@ -14,7 +14,8 @@ import {
   RefreshIcon,
   UploadIcon,
 } from '../../shared/icons'
-import { useT } from '../../shared/i18n'
+import { t as i18nT, useT } from '../../shared/i18n'
+import { toast } from '../../shared/model/toast'
 import { pluginApi } from '../../raccoon/plugins/api'
 import {
   configurationError,
@@ -49,8 +50,6 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
   } | null>(null)
   const [results, setResults] = useState<ConfigurationResult[]>([])
   const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
 
   useEffect(() => {
     if (!native) return
@@ -64,7 +63,12 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
           setCatalogReady(true)
         },
         (cause: unknown) => {
-          if (active) setError(configurationError(cause))
+          if (active) {
+            toast.fail({
+              title: i18nT('raccoon.pluginConfig.loadFailedTitle'),
+              detail: configurationError(cause),
+            })
+          }
         },
       )
       .finally(() => {
@@ -79,12 +83,15 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
     if (!native || !task.acquire()) return
     const token = task.begin()
     setBusy(kind)
-    setError(null)
-    setNotice(null)
     try {
       await action(token)
     } catch (cause) {
-      if (task.current(token)) setError(configurationError(cause))
+      if (task.current(token)) {
+        toast.fail({
+          title: t('raccoon.pluginConfig.actionFailedTitle'),
+          detail: configurationError(cause),
+        })
+      }
     } finally {
       task.release()
       if (task.current(token)) setBusy(null)
@@ -175,8 +182,9 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
     )
     if (!task.current(token)) return
     const path = await savePluginConfigurationFile(archive)
-    if (path && task.current(token))
-      setNotice(`已导出 ${archive.plugins.length} 项插件配置`)
+    if (path && task.current(token)) {
+      toast.ok(t('raccoon.pluginConfig.exportedCount', { n: archive.plugins.length }))
+    }
   }
 
   async function importFile(token: number) {
@@ -196,11 +204,13 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
     ])
     const failures = next.filter((result) => !result.success)
     setImportSelected(failures.map((result) => result.id))
-    setNotice(
-      failures.length
-        ? `已导入 ${next.length - failures.length} 项，${failures.length} 项失败，可重试`
-        : `已导入 ${next.length} 项插件配置`,
-    )
+    if (failures.length > 0) {
+      toast.warn({
+        title: `已导入 ${next.length - failures.length} 项，${failures.length} 项失败，可重试`,
+      })
+    } else {
+      toast.ok(t('raccoon.pluginConfig.importedCount', { n: next.length }))
+    }
   }
 
   return (
@@ -258,8 +268,6 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
             value={tab}
             onChange={(value) => {
               setTab(value as Tab)
-              setError(null)
-              setNotice(null)
             }}
             items={[
               {
@@ -296,19 +304,6 @@ export function PluginConfigurationDialog({ onClose }: { onClose: () => void }) 
         <p className="m-0 text-help text-text-sub-600">
           {t('raccoon.pluginConfig.plaintextHint')}
         </p>
-        {error && (
-          <Alert status="error" variant="lighter">
-            {error}
-          </Alert>
-        )}
-        {notice && (
-          <Alert
-            status={results.some((result) => !result.success) ? 'warning' : 'success'}
-            variant="lighter"
-          >
-            {notice}
-          </Alert>
-        )}
         {tab === 'import' && (
           <PluginFileUploadField
             ariaLabel={t('raccoon.pluginConfig.chooseFile')}

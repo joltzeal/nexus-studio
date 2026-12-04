@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { Alert, DialogModal, Select, Textarea } from '@proxyshard/shardx-ui-kit'
+import { toast } from '../../../shared/model/toast'
 import { proxyPoolApi } from '../../../raccoon/plugins/proxy-pool/api'
 import {
   errorMessage,
-  type BatchResult,
   type ProxyGroup,
 } from '../../../raccoon/plugins/proxy-pool/model'
 
@@ -20,7 +20,6 @@ export function ProxyBatchDialog({
   const [group, setGroup] = useState('none')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [result, setResult] = useState<BatchResult | null>(null)
 
   async function save() {
     if (busy) return
@@ -30,11 +29,17 @@ export function ProxyBatchDialog({
     }
     setBusy(true)
     setError(null)
-    setResult(null)
     try {
-      setResult(await proxyPoolApi.import(urls, group === 'none' ? null : Number(group)))
+      const imported = await proxyPoolApi.import(
+        urls,
+        group === 'none' ? null : Number(group),
+      )
       setUrls('')
+      toast.ok(
+        `处理 ${imported.requested} 条，新增 ${imported.created} 条，合并 ${imported.merged} 条，重复 ${imported.duplicates} 条`,
+      )
       await onSaved()
+      onClose()
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -86,12 +91,6 @@ export function ProxyBatchDialog({
         {error && (
           <Alert status="error" variant="lighter">
             {error}
-          </Alert>
-        )}
-        {result && (
-          <Alert status="information" variant="lighter">
-            处理 {result.requested} 条，新增 {result.created} 条，合并 {result.merged}{' '}
-            条，重复 {result.duplicates} 条
           </Alert>
         )}
       </fieldset>

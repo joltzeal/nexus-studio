@@ -203,7 +203,13 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
         hasRead.current = true
         setReadError(null)
       } catch (cause) {
-        if (sequence === refreshSequence.current) setReadError(message(cause))
+        if (sequence === refreshSequence.current) {
+          const msg = message(cause)
+          setReadError(msg)
+          if (initialRead) {
+            toast.fail({ title: '商品监控数据读取失败', detail: cause })
+          }
+        }
       } finally {
         if (sequence === refreshSequence.current) {
           if (initialRead) setReading(false)
@@ -246,7 +252,11 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
       if (reload) refresh()
       return true
     } catch (cause) {
-      if (!controller.signal.aborted) setError(message(cause))
+      if (!controller.signal.aborted) {
+        const msg = message(cause)
+        setError(msg)
+        toast.fail({ title: '商品监控操作失败', detail: cause })
+      }
       return false
     } finally {
       operation.current = null
@@ -688,27 +698,7 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
             </PluginFilterRow>
           </div>
         }
-        notice={
-          <>
-            {readError && (
-              <Alert status="error" variant="lighter" className="mb-2">
-                {readError}
-              </Alert>
-            )}
-            {error &&
-              dialog?.kind !== 'remove-monitor' &&
-              dialog?.kind !== 'remove-items' && (
-                <Alert
-                  status="error"
-                  variant="lighter"
-                  className="mb-2"
-                  onClose={() => setError(null)}
-                >
-                  {error}
-                </Alert>
-              )}
-          </>
-        }
+        notice={null}
         list={
           <>
             <PluginBulkBar
@@ -829,8 +819,21 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
                 selectedCount: (n) => t('bulkActionsBar.selectedCount', { n }),
                 selectionCleared: '已取消选择',
               }}
-              status={reading ? 'loading' : 'ready'}
+              status={
+                reading
+                  ? 'loading'
+                  : !loaded && readError
+                    ? 'error'
+                    : 'ready'
+              }
               loading={<LoadingRows rowHeight={64} inGrid />}
+              error={
+                <EmptyState
+                  title="商品归档读取失败"
+                  hint={readError ?? undefined}
+                  action={{ label: '重试', onClick: refresh }}
+                />
+              }
               empty={<EmptyState title="没有匹配的商品" />}
             />
           </>

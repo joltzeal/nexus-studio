@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Alert, AlertModal, Button, Modal } from '@proxyshard/shardx-ui-kit'
+import { toast } from '../../../shared/model/toast'
 import {
   removeProvider,
   saveProvider,
@@ -71,7 +72,6 @@ export function ProvidersDialog({
   const [form, setForm] = useState<Form>(emptyForm)
   const [baseline, setBaseline] = useState<Form>(emptyForm)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [removing, setRemoving] = useState<Provider | null>(null)
   const [switching, setSwitching] = useState<{ provider: Provider | null } | null>(null)
@@ -84,7 +84,6 @@ export function ProvidersDialog({
     setForm(next)
     setBaseline(next)
     setError(null)
-    setNotice(null)
   }
   function choose(provider: Provider | null) {
     if (dirty) setSwitching({ provider })
@@ -95,7 +94,6 @@ export function ProvidersDialog({
     const token = task.begin()
     setBusy(true)
     setError(null)
-    setNotice(null)
     try {
       await run()
     } catch (cause) {
@@ -134,15 +132,19 @@ export function ProvidersDialog({
         `配置已保存，但列表刷新失败：${message(cause)}。再次保存将更新同一个服务商`,
       )
     }
-    if (task.current(token)) setNotice('服务商配置已保存')
+    if (task.current(token)) toast.saved('服务商配置已保存')
   }
   async function connectivity(provider: Provider) {
     const token = task.begin()
     const result = await testProvider(provider.id)
-    if (task.current(token))
-      setNotice(
-        `${result.ok ? '连通性检查完成' : '连通性检查未通过'}：${result.message} / ${result.durationMs} 毫秒。该检查仅访问 /models，不证明生图可用`,
-      )
+    if (task.current(token)) {
+      const detail = `${result.message} / ${result.durationMs} 毫秒（仅访问 /models）`
+      if (result.ok) {
+        toast.ok('连通性检查完成', { detail })
+      } else {
+        toast.warn({ title: '连通性检查未通过', detail })
+      }
+    }
   }
   async function remove() {
     if (!removing) return
@@ -152,6 +154,7 @@ export function ProvidersDialog({
     if (!task.current(token)) return
     if (form.id === removing.id) edit(null)
     setRemoving(null)
+    toast.ok('服务商已删除')
     try {
       await onChanged()
     } catch (cause) {
@@ -180,11 +183,6 @@ export function ProvidersDialog({
       >
         <div className="flex flex-col gap-5">
           <Failure error={error} />
-          {notice && (
-            <Alert status="information" variant="lighter">
-              {notice}
-            </Alert>
-          )}
           {!catalog.storageDurable && (
             <Alert status="warning" variant="lighter">
               当前插件存储仅在本次运行有效，重启不会保留配置

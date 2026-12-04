@@ -487,8 +487,8 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
   const [transportFilter, setTransportFilter] = useState<MailTransport | null>(null)
   const [unreadFilter, setUnreadFilter] = useState<UnreadFilterValue | null>(null)
 
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [formError, setFormError] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [activeId, setActiveId] = useState<string | null>(null)
   const [openedId, setOpenedId] = useState<string | null>(null)
@@ -520,7 +520,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       const token = task.begin()
       if (!silent) {
         setLoading(true)
-        setError(null)
+        setLoadError(null)
       }
       try {
         const result = await emailApi.listAllMailboxes()
@@ -542,10 +542,13 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
             return changed ? next : prev
           })
         }
+        setLoadError(null)
         setHasLoaded(true)
       } catch (cause) {
         if (task.current(token) && request === reads.current && !silent) {
-          setError(cause instanceof Error ? cause.message : '邮箱列表读取失败')
+          const msg = cause instanceof Error ? cause.message : '邮箱列表读取失败'
+          setLoadError(msg)
+          toast.fail({ title: '邮箱列表读取失败', detail: cause })
         }
       } finally {
         if (task.current(token) && request === reads.current && !silent) {
@@ -889,8 +892,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     const token = task.begin()
     reads.current++
     setMutating(true)
-    setError(null)
-    setNotice(null)
     try {
       const result = await markAllMailboxRead(row, emailApi, () => task.current(token))
       if (!result) return
@@ -898,19 +899,20 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       lastSignatureRef.current = ''
       await refresh()
       if (!task.current(token)) return
-      setNotice(
-        `${row.email} / 已标记 ${result.updated} 封为已读${row.transport === 'graph' ? '（本机）' : ''}`,
-      )
+      const summary = `${row.email} / 已标记 ${result.updated} 封为已读${row.transport === 'graph' ? '（本机）' : ''}`
       if (result.failed || result.incomplete.length) {
         const problems = [
           ...(result.failed ? [`${result.failed} 封未更新`] : []),
           ...result.incomplete,
         ]
-        setError((previous) => [previous, ...problems].filter(Boolean).join('；'))
+        toast.warn({ title: summary, detail: problems.join('；') })
+      } else {
+        toast.ok(summary)
       }
     } catch (cause) {
-      if (task.current(token))
-        setError(cause instanceof Error ? cause.message : '全部已读操作失败')
+      if (task.current(token)) {
+        toast.fail({ title: '全部已读操作失败', detail: cause })
+      }
     } finally {
       task.release()
       if (task.current(token)) setMutating(false)
@@ -972,7 +974,10 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
         {
           label: '编辑邮箱',
           icon: <EditIcon className="size-3.5" />,
-          onSelect: () => setEditing(m),
+          onSelect: () => {
+            setFormError(null)
+            setEditing(m)
+          },
         },
         { type: 'separator' },
         {
@@ -993,7 +998,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     const token = task.begin()
     reads.current++
     setMutating(true)
-    setError(null)
+    setFormError(null)
     try {
       await emailApi.saveMailbox(input)
       if (!task.current(token)) return
@@ -1002,8 +1007,9 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       lastSignatureRef.current = ''
       await refresh()
     } catch (cause) {
-      if (task.current(token))
-        setError(cause instanceof Error ? cause.message : '邮箱保存失败')
+      if (task.current(token)) {
+        setFormError(cause instanceof Error ? cause.message : '邮箱保存失败')
+      }
     } finally {
       task.release()
       if (task.current(token)) setMutating(false)
@@ -1015,7 +1021,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     const token = task.begin()
     reads.current++
     setMutating(true)
-    setError(null)
     try {
       const idsToDelete = deleting.map((item) => item.id)
       const deletedSet = new Set(idsToDelete)
@@ -1032,21 +1037,19 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
         return next
       })
       if (openedId && deletedSet.has(openedId)) setOpenedId(null)
-      toast.ok(result.removed > 1 ? `已删除 ${result.removed} 个邮箱` : '邮箱已删除')
-      setDeleting(null)
-      setNotice(
-        [
-          `已从本机删除 ${result.removed} 个邮箱资料`,
-          result.missing.length ? `${result.missing.length} 个邮箱已不存在` : null,
-        ]
-          .filter(Boolean)
-          .join('；'),
+      toast.ok(
+        result.removed > 1 ? `已删除 ${result.removed} 个邮箱` : '邮箱已删除',
+        result.missing.length > 0
+          ? { detail: `${result.missing.length} 个邮箱已不存在` }
+          : undefined,
       )
+      setDeleting(null)
       lastSignatureRef.current = ''
       await refresh()
     } catch (cause) {
-      if (task.current(token))
-        setError(cause instanceof Error ? cause.message : '邮箱删除失败')
+      if (task.current(token)) {
+        toast.fail({ title: '邮箱删除失败', detail: cause })
+      }
     } finally {
       task.release()
       if (task.current(token)) setMutating(false)
@@ -1058,7 +1061,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     const token = task.begin()
     reads.current++
     setMutating(true)
-    setError(null)
     try {
       const result = await emailApi.importMailboxes(
         importText,
@@ -1066,9 +1068,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
         importGroup,
       )
       if (!task.current(token)) return
-      setNotice(
-        `导入 ${result.total} 行 / 新增 ${result.inserted} / 跳过 ${result.skipped} / 问题明细 ${result.errors.length}${result.errors.length === 50 ? '（最多显示 50 条）' : ''}`,
-      )
+      const summary = `导入 ${result.total} 行 / 新增 ${result.inserted} / 跳过 ${result.skipped}`
       setImportText('')
       setImportLineCount(0)
       setImportFileMeta(null)
@@ -1076,13 +1076,25 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       setImportOpen(false)
       lastSignatureRef.current = ''
       await refresh()
-      if (result.errors.length)
-        setError(
-          result.errors.map((item) => `第 ${item.row} 行：${item.message}`).join('；'),
-        )
+      if (result.errors.length > 0) {
+        const previewErrors = result.errors
+          .slice(0, 5)
+          .map((item) => `第 ${item.row} 行：${item.message}`)
+          .join('；')
+        toast.warn({
+          title: summary,
+          detail:
+            result.errors.length > 5
+              ? `${previewErrors}（共 ${result.errors.length} 条问题明细）`
+              : previewErrors,
+        })
+      } else {
+        toast.ok(summary)
+      }
     } catch (cause) {
-      if (task.current(token))
-        setError(cause instanceof Error ? cause.message : '邮箱导入失败')
+      if (task.current(token)) {
+        toast.fail({ title: '邮箱导入失败', detail: cause })
+      }
     } finally {
       task.release()
       if (task.current(token)) setMutating(false)
@@ -1094,20 +1106,20 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     const token = task.begin()
     reads.current++
     setMutating(true)
-    setError(null)
     try {
       const result =
         kind === 'refresh'
           ? await emailApi.queueRefresh(ids)
           : await emailApi.queueReceive(ids)
       if (!task.current(token)) return
-      setNotice(`已排队 ${result.queued} 个，跳过 ${result.skipped} 个`)
+      toast.ok(`已排队 ${result.queued} 个，跳过 ${result.skipped} 个`)
       if (ids.length > 1) setSelected(new Set())
       lastSignatureRef.current = ''
       await refresh()
     } catch (cause) {
-      if (task.current(token))
-        setError(cause instanceof Error ? cause.message : '任务排队失败')
+      if (task.current(token)) {
+        toast.fail({ title: '任务排队失败', detail: cause })
+      }
     } finally {
       task.release()
       if (task.current(token)) setMutating(false)
@@ -1120,7 +1132,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     const token = task.begin()
     importFileBusy.current = true
     setReadingFile(true)
-    setError(null)
     try {
       const text = await readMailboxImportFile(file)
       if (task.current(token) && request === importRead.current) {
@@ -1132,8 +1143,9 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
         setImportFileMeta({ name: file.name, size: file.size })
       }
     } catch (cause) {
-      if (task.current(token) && request === importRead.current)
-        setError(cause instanceof Error ? cause.message : '文件读取失败')
+      if (task.current(token) && request === importRead.current) {
+        toast.fail({ title: '文件读取失败', detail: cause })
+      }
     } finally {
       if (request === importRead.current) {
         importFileBusy.current = false
@@ -1159,7 +1171,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       )
     }
     setMutating(true)
-    setError(null)
     try {
       if (!isCurrent()) throw new Error('邮箱插件已变化，请关闭后重新确认导出')
       const result = await emailApi.exportMailboxes(exporting)
@@ -1178,14 +1189,13 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
         }
       }
       setExporting(null)
-      setNotice(
-        `已发起 ${result.total} 个邮箱的文本下载，请检查下载结果。Graph 与 IMAP 分文件保存。`,
-      )
+      toast.ok(`已发起 ${result.total} 个邮箱的文本下载`, {
+        detail: 'Graph 与 IMAP 分文件保存，请检查下载结果。',
+      })
     } catch (cause) {
-      if (task.current(token))
-        setError(
-          cause instanceof Error ? cause.message : '邮箱导出失败，请保留选择后重试',
-        )
+      if (task.current(token)) {
+        toast.fail({ title: '邮箱导出失败', detail: cause })
+      }
     } finally {
       task.release()
       if (task.current(token)) setMutating(false)
@@ -1305,7 +1315,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
                             : filteredRowItems.length === 0 ||
                               filteredRowItems.length > 2000),
                         onSelect: () => {
-                          setError(null)
                           exportIdentity.current = `${plugin?.version}:${plugin?.installation}:${plugin?.runtimeGeneration}`
                           const targets =
                             selectedIdentities.length > 0
@@ -1328,7 +1337,10 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
               variant="primary"
               disabled={mutating}
               leftIcon={<AddIcon className="size-3.5" />}
-              onClick={() => setEditing(null)}
+              onClick={() => {
+                setFormError(null)
+                setEditing(null)
+              }}
             >
               添加邮箱
             </Button>
@@ -1344,26 +1356,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
             {!durable && (
               <Alert status="warning" variant="lighter" className="mb-2">
                 邮箱插件存储当前未持久化。
-              </Alert>
-            )}
-            {error && (
-              <Alert
-                status="error"
-                variant="lighter"
-                className="mb-2"
-                onClose={() => setError(null)}
-              >
-                {error}
-              </Alert>
-            )}
-            {notice && (
-              <Alert
-                status="information"
-                variant="lighter"
-                className="mb-2"
-                onClose={() => setNotice(null)}
-              >
-                {notice}
               </Alert>
             )}
 
@@ -1405,7 +1397,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
                         narrow={narrow}
                         disabled={mutating || !canCreateAccounts || overAccountCreateCap}
                         onClick={() => {
-                          setError(null)
                           setCreatingAccounts(selectedIdentities)
                         }}
                       />
@@ -1427,7 +1418,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
                         narrow={narrow}
                         disabled={mutating || !canExport || overExportCap}
                         onClick={() => {
-                          setError(null)
                           exportIdentity.current = `${plugin?.version}:${plugin?.installation}:${plugin?.runtimeGeneration}`
                           setExporting(selectedIdentities)
                         }}
@@ -1450,8 +1440,25 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
               <DataList<MailboxRowItem>
                 aria-label="邮箱列表"
-                status={!hasLoaded && loading ? 'loading' : 'ready'}
+                status={
+                  !hasLoaded && loading
+                    ? 'loading'
+                    : !hasLoaded && loadError
+                      ? 'error'
+                      : 'ready'
+                }
                 loading={<LoadingRows inGrid />}
+                error={
+                  <EmptyState
+                    icon={<NavExtensionsIcon />}
+                    title="邮箱列表读取失败"
+                    hint={loadError ?? undefined}
+                    action={{
+                      label: '重试',
+                      onClick: () => void refresh(),
+                    }}
+                  />
+                }
                 items={list.items}
                 columns={list.columns}
                 layout={dataListLayout}
@@ -1494,7 +1501,10 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
                     <PluginRowAction
                       label="编辑邮箱"
                       icon={<EditIcon className="size-3.5" />}
-                      onClick={() => setEditing(row.mailbox)}
+                      onClick={() => {
+                        setFormError(null)
+                        setEditing(row.mailbox)
+                      }}
                     />
                   </div>
                 )}
@@ -1551,7 +1561,10 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
             onMarkAllRead={(row) => void markAllRead(row)}
             onAuthorize={setAuthorizing}
             onLinkAccount={setLinking}
-            onEdit={setEditing}
+            onEdit={(row) => {
+              setFormError(null)
+              setEditing(row)
+            }}
             onDelete={(row) =>
               setDeleting([{ id: row.id, email: row.email, enabled: row.enabled }])
             }
@@ -1563,8 +1576,11 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
         <MailboxForm
           mailbox={editing}
           busy={mutating}
-          error={error}
-          onClose={() => setEditing(undefined)}
+          error={formError}
+          onClose={() => {
+            setFormError(null)
+            setEditing(undefined)
+          }}
           onSave={(input) => void save(input)}
         />
       )}
@@ -1580,7 +1596,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
             .map((item) => `\n${item.email}`)
             .join(
               '',
-            )}${deleting.length > 6 ? `\n…以及另外 ${deleting.length - 6} 个` : ''}${error ? `\n${error}` : ''}`}
+            )}${deleting.length > 6 ? `\n…以及另外 ${deleting.length - 6} 个` : ''}`}
           confirmLabel={deleting.length > 1 ? '批量删除' : '删除邮箱'}
           isLoading={mutating}
           onOpenChange={(open) => {
@@ -1615,11 +1631,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
           }}
         >
           <div className="flex flex-col gap-3 py-inset">
-            {error && (
-              <Alert status="error" variant="lighter">
-                {error}
-              </Alert>
-            )}
             <Select
               label="收信方式"
               size="xsmall"
@@ -1657,9 +1668,9 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
               onFiles={(files) => void chooseImportFile(files[0])}
             />
             {largeFileLoaded ? (
-              <Alert status="information" variant="lighter">
+              <p className="m-0 rounded-control bg-bg-weak-50 px-3 py-2 text-secondary text-text-sub-600">
                 {`已载入文件 ${importFileMeta.name}（共 ${importLineCount} 行有效资料），为保证大文件流畅响应已省略文本框预览，点击「导入 ${importLineCount} 行邮箱」即可自动分批写入。`}
-              </Alert>
+              </p>
             ) : (
               <Textarea
                 label="四段资料"
@@ -1688,7 +1699,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
             .map((item) => `\n${item.email}`)
             .join(
               '',
-            )}${exporting.length > 6 ? `\n…以及另外 ${exporting.length - 6} 个` : ''}${error ? `\n${error}` : ''}`}
+            )}${exporting.length > 6 ? `\n…以及另外 ${exporting.length - 6} 个` : ''}`}
           confirmLabel="确认下载含凭据文本"
           isLoading={mutating}
           onConfirm={() => void exportSelected()}
@@ -1702,7 +1713,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
           mailboxes={creatingAccounts}
           onClose={() => setCreatingAccounts(null)}
           onSuccess={(message) => {
-            setNotice(message)
+            toast.ok(message)
             setCreatingAccounts(null)
           }}
         />

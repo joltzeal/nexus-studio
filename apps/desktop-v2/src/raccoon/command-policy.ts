@@ -32,6 +32,7 @@ const SUPPORTED = new Set([
   'profile.selectRange',
   'profile.addToSelection',
   'profile.new',
+  'profile.batchNew',
   'profile.attachExisting',
   'profile.syncAllVendor',
   'profile.arrangeGrid',
@@ -305,6 +306,7 @@ export function nativeCommandReason(command: Command, subject: Subject): string 
     return t('raccoon.shell.selectWorkspace')
   if (
     command.id === 'profile.new' ||
+    command.id === 'profile.batchNew' ||
     command.id === 'profile.import' ||
     command.id === 'profile.clone'
   )
@@ -410,6 +412,10 @@ export function runNativeCommand(command: Command, subject: Subject): boolean {
   }
   if (command.id === 'profile.new') {
     openNativeEditor(null)
+    return true
+  }
+  if (command.id === 'profile.batchNew') {
+    openNativeEditor(null, { batch: true })
     return true
   }
   if (command.id === 'profile.edit') {

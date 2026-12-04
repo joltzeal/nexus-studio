@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Alert, Button, Input, Select } from '@proxyshard/shardx-ui-kit'
 import { emailApi } from '../../../raccoon/plugins/email/api'
 import type { EmailSettings as Settings } from '../../../raccoon/plugins/email/model'
+import { toast } from '../../../shared/model/toast'
 import { usePluginTask } from '../usePluginTask'
 
 export function EmailSettings({ disabled }: { disabled: boolean }) {
@@ -51,6 +52,7 @@ export function EmailSettings({ disabled }: { disabled: boolean }) {
       if (!task.current(token)) return
       setSettings(result)
       setDraft(result)
+      toast.saved('邮箱设置已保存')
     } catch (cause) {
       if (task.current(token))
         setError(cause instanceof Error ? cause.message : '设置保存失败')

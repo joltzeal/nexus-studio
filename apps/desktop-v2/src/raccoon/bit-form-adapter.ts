@@ -14,6 +14,12 @@ import {
   type BitProfileFields,
   type ProfileFormTab,
 } from '../features/profile-form/model/useProfileForm'
+import {
+  parseBatchCount,
+  planBatchNames,
+  sanitizeBitFieldsForBatch,
+} from '../features/profile-form/model/batch-create'
+import { runNativeProfileBatch } from './native-form-batch'
 import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import { nativeError } from './api'
@@ -263,7 +269,7 @@ function formOf(profile: BrowserWindow | null, proxyId: string | null): ProfileF
 export async function openBitProfileForm(
   opts:
     | { mode: 'edit'; id: string; tab?: ProfileFormTab }
-    | { mode: 'create'; proxyId?: string | null; tab?: ProfileFormTab },
+    | { mode: 'create'; batch?: boolean; proxyId?: string | null; tab?: ProfileFormTab },
 ) {
   cancelNativeProfileFormOpen()
   cancelCloakProfileFormOpen()
@@ -284,6 +290,7 @@ export async function openBitProfileForm(
     else
       openPreparedProfileForm({
         mode: 'create',
+        batch: opts.batch,
         proxyId: opts.proxyId,
         tab: opts.tab,
         provider: 'bitbrowser',
@@ -379,7 +386,7 @@ export function bitFormProblem(): string | null {
     return t('raccoon.formCommon.workspaceSwitched')
   if (context.error) return context.error
   if (!state.draft) return t('raccoon.formCommon.preparingForm')
-  const problems = problemsOf(state.draft)
+  const problems = problemsOf(state.draft, { batch: state.batch })
   if (problems.name) return problems.name
   if (problems.notes) return problems.notes
   const first = problems.bit && Object.values(problems.bit)[0]
@@ -469,8 +476,62 @@ export async function saveBitProfileForm(): Promise<boolean> {
       tagIds.push(tag.id)
     }
     const uniqueTagIds = [...new Set(tagIds)]
+    if (draft.newTags.length > 0 && current()) {
+      useProfileForm.setState((cur) => ({
+        draft: cur.draft ? { ...cur.draft, tagIds: uniqueTagIds, newTags: [] } : null,
+      }))
+    }
     const normalizedColor = normalizeProfileColor(draft.form.color)
     const pinned = profile ? readProfilePinned(profile) : false
+    if (state.mode === 'create' && state.batch) {
+      const count = parseBatchCount(state.batchCount)
+      if (count === null) {
+        if (current()) useProfileForm.setState({ status: 'idle', tried: true, tab: 'basics' })
+        return false
+      }
+      const batchBit = sanitizeBitFieldsForBatch(draft.bit)
+      const names = planBatchNames(
+        count,
+        state.batchPrefix,
+        workspace.state.profiles.map((row) => row.name),
+      )
+      const proxyBinding = profileProxyBinding(proxyId, null)
+      const settings = WindowSettingsSchema.parse({
+        platform: '其他',
+        note: draft.form.notes,
+        geoip: batchBit.geoip,
+        timezone: batchBit.timezone,
+        locale: batchBit.locale,
+        viewport: batchBit.viewport,
+        fingerprintSeed: null,
+        aliasEngine: null,
+        operatingSystem: 'host',
+        cpuCores: null,
+        startUrl: batchBit.startUrl,
+        shardbrowser: null,
+        bitbrowser: bitConfigOf(batchBit),
+      })
+      return runNativeProfileBatch({
+        session,
+        connectionId: context.connectionId!,
+        count,
+        names,
+        onOperationId: (operationId) => useBitForm.setState({ operationId }),
+        createOne: async ({ name, operationId }) =>
+          workspace.create({
+            operationId,
+            connectionId: context.connectionId!,
+            kernelVersion: batchBit.kernel || null,
+            name,
+            color: normalizedColor,
+            pinned: false,
+            tagIds: uniqueTagIds,
+            settings,
+            groupId: folder?.id ?? null,
+            ...proxyBinding,
+          }),
+      })
+    }
     const settings = WindowSettingsSchema.parse({
       platform: '其他',
       note: draft.form.notes,

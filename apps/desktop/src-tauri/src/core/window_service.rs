@@ -3047,7 +3047,8 @@ impl WindowService {
                 }
                 BrowserProviderId::CloakBrowser
                 | BrowserProviderId::BitBrowser
-                | BrowserProviderId::AliasMode => {
+                | BrowserProviderId::AliasMode
+                | BrowserProviderId::AdsPower => {
                     let endpoint = self
                         .registry
                         .get(record.binding.provider_id)?
@@ -3064,7 +3065,7 @@ impl WindowService {
                     })
                 }
                 _ => Err(BrowserError::unsupported(
-                    "调试地址读取当前仅支持 ShardBrowser、CloakBrowser、AliasMode Chromium 与比特浏览器",
+                    "调试地址读取当前仅支持 ShardBrowser、CloakBrowser、AliasMode Chromium、AdsPower 与比特浏览器",
                 )),
             }
         })

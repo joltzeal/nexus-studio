@@ -11,6 +11,10 @@ use crate::core::browser::provider::{BrowserProviderId, ProxyMode, WindowState};
 use crate::core::browser::proxy_library::{ProxyEntry, ProxyKind, ProxyLibrary, bulk_parse};
 use crate::core::database::open_database;
 use crate::core::group_store::{Folder, FolderAppearance, GroupStore};
+use crate::core::plugin_host::manifest::Capability;
+use crate::core::plugin_host::process::PluginErrorPayload;
+use crate::core::plugin_host::{HostError, PluginHost, PluginView};
+use crate::core::plugin_service::{self, CallInput};
 use crate::core::profile_templates::{self, SaveProfileTemplateInput};
 use crate::core::shardbrowser_fingerprints;
 use crate::core::shardbrowser_profiles::Cookie;
@@ -39,12 +43,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 use tauri::Emitter;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 const TOKEN_TTL: u64 = 60 * 60 * 24 * 365 * 10;
 const BODY_LIMIT: usize = 32 * 1024 * 1024;
+const PLUGIN_PAYLOAD_LIMIT: usize = 900 * 1024;
 type Secret = Arc<RwLock<String>>;
 
 // Explicit allowlist. The package is embedded at compile time and exported
@@ -192,22 +198,74 @@ fn generate_secret() -> BrowserResult<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-struct ApiError(BrowserError);
+enum ApiError {
+    Browser(BrowserError),
+    Plugin(PluginErrorPayload),
+}
 
 impl From<BrowserError> for ApiError {
     fn from(error: BrowserError) -> Self {
-        Self(error)
+        Self::Browser(error)
+    }
+}
+
+impl From<PluginErrorPayload> for ApiError {
+    fn from(error: PluginErrorPayload) -> Self {
+        Self::Plugin(error)
+    }
+}
+
+impl From<HostError> for ApiError {
+    fn from(error: HostError) -> Self {
+        Self::Plugin(PluginErrorPayload::new(
+            error.code(),
+            &error.message(),
+            error.retryable(),
+        ))
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let status = status_for(&self.0.code);
-        (
-            status,
-            Json(json!({"code": self.0.code, "error": self.0.message, "retryable": self.0.retryable})),
-        )
-            .into_response()
+        match self {
+            Self::Browser(error) => {
+                let status = status_for(&error.code);
+                (
+                    status,
+                    Json(json!({
+                        "code": error.code,
+                        "error": error.message,
+                        "retryable": error.retryable
+                    })),
+                )
+                    .into_response()
+            }
+            Self::Plugin(error) => {
+                let status = plugin_status_for(&error.code);
+                (
+                    status,
+                    Json(json!({
+                        "code": error.code,
+                        "error": error.message,
+                        "retryable": error.retryable
+                    })),
+                )
+                    .into_response()
+            }
+        }
+    }
+}
+
+fn plugin_status_for(code: &str) -> StatusCode {
+    match code {
+        "INVALID_REQUEST" | "INVALID_INPUT" | "VALIDATION_FAILED" => StatusCode::BAD_REQUEST,
+        "PERMISSION_DENIED" | "UNAUTHORIZED" | "LICENSE_REQUIRED" => StatusCode::FORBIDDEN,
+        "NOT_FOUND" | "NOT_CONFIGURED" => StatusCode::NOT_FOUND,
+        "CONFLICT" | "PROXY_IN_USE" | "STALE_GENERATION" => StatusCode::CONFLICT,
+        "RATE_LIMITED" => StatusCode::TOO_MANY_REQUESTS,
+        "UNAVAILABLE" | "NOT_READY" | "CANCELLED" => StatusCode::SERVICE_UNAVAILABLE,
+        "TIMEOUT" => StatusCode::GATEWAY_TIMEOUT,
+        _ => StatusCode::BAD_GATEWAY,
     }
 }
 
@@ -300,14 +358,14 @@ async fn scope(
 ) -> Response {
     let scope = match parse_scope(request.uri()) {
         Ok(scope) => scope,
-        Err(error) => return ApiError(error).into_response(),
+        Err(error) => return ApiError::from(error).into_response(),
     };
     let connection_id = scope.connection_id.clone();
     let check_windows = Arc::clone(&windows);
     if let Err(error) =
         blocking(move || check_windows.connections.get(&connection_id).map(|_| ())).await
     {
-        return ApiError(error).into_response();
+        return ApiError::from(error).into_response();
     }
     request.extensions_mut().insert(scope);
     next.run(request).await
@@ -317,6 +375,7 @@ async fn scope(
 struct ApiState {
     service: Arc<AutomationService>,
     windows: Arc<WindowService>,
+    plugins: Arc<PluginHost>,
     app: tauri::AppHandle,
 }
 
@@ -332,16 +391,28 @@ impl FromRef<ApiState> for Arc<WindowService> {
     }
 }
 
+impl FromRef<ApiState> for Arc<PluginHost> {
+    fn from_ref(state: &ApiState) -> Self {
+        state.plugins.clone()
+    }
+}
+
 impl FromRef<ApiState> for tauri::AppHandle {
     fn from_ref(state: &ApiState) -> Self {
         state.app.clone()
     }
 }
 
-fn router(service: Arc<AutomationService>, secret: Secret, app: tauri::AppHandle) -> Router {
+fn router(
+    service: Arc<AutomationService>,
+    plugins: Arc<PluginHost>,
+    secret: Secret,
+    app: tauri::AppHandle,
+) -> Router {
     let state = ApiState {
         windows: service.windows.clone(),
         service,
+        plugins,
         app,
     };
     let protected = Router::new()
@@ -395,6 +466,7 @@ fn router(service: Arc<AutomationService>, secret: Secret, app: tauri::AppHandle
                 .delete(delete_profile),
         )
         .route("/profiles/:id/start", post(start_profile))
+        .route("/profiles/:id/cdp", get(get_profile_cdp))
         .route("/profiles/:id/launch-cancel", post(cancel_profile_launch))
         .route("/profiles/:id/stop", post(stop_profile))
         .route(
@@ -431,11 +503,14 @@ fn router(service: Arc<AutomationService>, secret: Secret, app: tauri::AppHandle
         .route_layer(middleware::from_fn_with_state(state.clone(), scope))
         .route_layer(middleware::from_fn_with_state(secret.clone(), auth))
         .with_state(state.clone());
-    let connections = Router::new()
+    let app_scoped = Router::new()
         .route("/connections", get(list_connections))
+        .route("/plugins", get(list_plugins))
+        .route("/plugins/:id/call", post(call_plugin))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .route_layer(middleware::from_fn_with_state(secret, auth))
         .with_state(state);
-    protected.merge(connections).route("/health", get(health))
+    protected.merge(app_scoped).route("/health", get(health))
 }
 
 async fn health() -> Json<Value> {
@@ -462,6 +537,174 @@ async fn list_connections(State(windows): State<Arc<WindowService>>) -> ApiResul
     })
     .await?;
     answer(views)
+}
+
+fn default_plugin_payload() -> Value {
+    json!({})
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PluginCallRequest {
+    method: String,
+    #[serde(default)]
+    capability: Option<String>,
+    #[serde(default = "default_plugin_payload")]
+    payload: Value,
+    #[serde(default)]
+    deadline_ms: Option<u64>,
+    #[serde(default)]
+    expected_identity: Option<String>,
+}
+
+fn validate_plugin_id(id: &str) -> BrowserResult<()> {
+    if id.is_empty()
+        || id.len() > 128
+        || id.trim() != id
+        || id.chars().any(char::is_control)
+        || id.contains('/')
+        || id.contains('\\')
+    {
+        return Err(invalid("A valid plugin id is required"));
+    }
+    Ok(())
+}
+
+fn plugin_summary(view: &PluginView) -> Value {
+    let granted_caps: Vec<Capability> = view
+        .granted
+        .iter()
+        .filter_map(|name| Capability::parse(name))
+        .collect();
+    let methods: Vec<&str> = view
+        .methods
+        .iter()
+        .map(String::as_str)
+        .filter(|method| plugin_service::is_http_callable_method(&granted_caps, method))
+        .collect();
+    let runtime_identity = view
+        .runtime_generation
+        .as_deref()
+        .filter(|generation| !generation.is_empty() && !view.installation.is_empty())
+        .map(|generation| format!("{}:{generation}", view.installation));
+    json!({
+        "id": view.id,
+        "name": view.name,
+        "version": view.version,
+        "state": view.state,
+        "enabled": view.enabled,
+        "capabilities": view.capabilities,
+        "granted": view.granted,
+        "methods": methods,
+        "runtimeGeneration": view.runtime_generation,
+        "runtimeIdentity": runtime_identity,
+        "licenseRequired": view.license_required,
+    })
+}
+
+fn resolve_plugin_capability(
+    requested: Option<&str>,
+    view: &PluginView,
+) -> Result<Capability, ApiError> {
+    if let Some(raw) = requested {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(invalid("capability must be a non-empty capability name").into());
+        }
+        return Capability::parse(trimmed)
+            .ok_or_else(|| invalid("Unknown plugin capability").into());
+    }
+    let granted: Vec<Capability> = view
+        .granted
+        .iter()
+        .filter_map(|name| Capability::parse(name))
+        .collect();
+    match granted.as_slice() {
+        [only] => Ok(*only),
+        [] => Err(PluginErrorPayload::new(
+            "PERMISSION_DENIED",
+            "插件没有已授权的能力，请先检查插件状态或显式传入 capability",
+            false,
+        )
+        .into()),
+        _ => Err(invalid(
+            "This plugin has multiple granted capabilities; specify capability explicitly",
+        )
+        .into()),
+    }
+}
+
+async fn list_plugins(State(plugins): State<Arc<PluginHost>>) -> ApiResult {
+    let views = tauri::async_runtime::spawn_blocking(move || plugins.catalog())
+        .await
+        .map_err(|_| BrowserError::new("unavailable", "Plugin catalog task was interrupted"))?
+        .map_err(ApiError::from)?;
+    let installed: Vec<Value> = views
+        .iter()
+        .filter(|view| view.state != "available")
+        .map(plugin_summary)
+        .collect();
+    answer(installed)
+}
+
+async fn call_plugin(
+    State(plugins): State<Arc<PluginHost>>,
+    State(windows): State<Arc<WindowService>>,
+    Path(id): Path<String>,
+    Json(body): Json<PluginCallRequest>,
+) -> ApiResult {
+    validate_plugin_id(&id)?;
+    let expected_identity = match body.expected_identity {
+        Some(raw) => {
+            if raw.trim().is_empty() || raw.len() > 512 || raw.chars().any(char::is_control) {
+                return Err(invalid("expectedIdentity must be a valid runtime identity").into());
+            }
+            Some(raw)
+        }
+        None => None,
+    };
+    let payload_bytes = serde_json::to_vec(&body.payload)
+        .map_err(|_| invalid("Plugin call payload must be valid JSON"))?;
+    if payload_bytes.len() > PLUGIN_PAYLOAD_LIMIT {
+        return Err(invalid("Plugin call payload exceeds the single-request size limit").into());
+    }
+    let deadline = Duration::from_millis(body.deadline_ms.unwrap_or(30_000).clamp(1_000, 120_000));
+    let method = body.method;
+    let requested_capability = body.capability;
+    let payload = body.payload;
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<Value, ApiError> {
+        let view = plugins.view_of(&id).map_err(ApiError::from)?;
+        let capability = resolve_plugin_capability(requested_capability.as_deref(), &view)?;
+        plugin_service::automation_http_method_capability(capability, &method).map_err(
+            |message| {
+                ApiError::from(PluginErrorPayload::new(
+                    "PERMISSION_DENIED",
+                    &message,
+                    false,
+                ))
+            },
+        )?;
+        let guard_input = CallInput {
+            id: id.clone(),
+            capability: capability.as_str().to_owned(),
+            method: method.clone(),
+            payload: payload.clone(),
+            deadline_ms: Some(deadline.as_millis() as u64),
+            expected_identity: expected_identity.clone(),
+        };
+        plugin_service::guard_proxy_pool_delete(&windows, Some(&plugins), &guard_input)
+            .map_err(ApiError::from)?;
+        match expected_identity.as_deref() {
+            Some(identity) => {
+                plugins.call_generation(&id, identity, capability, &method, payload, deadline)
+            }
+            None => plugins.call(&id, capability, &method, payload, deadline),
+        }
+        .map_err(ApiError::from)
+    })
+    .await
+    .map_err(|_| BrowserError::new("unavailable", "Plugin call task was interrupted"))??;
+    Ok(Json(result))
 }
 
 async fn list_projects(
@@ -1833,7 +2076,11 @@ async fn start_profile(
         let cdp = if enable_automation
             && matches!(
                 profile.provider_id,
-                BrowserProviderId::ShardBrowser | BrowserProviderId::CloakBrowser
+                BrowserProviderId::ShardBrowser
+                    | BrowserProviderId::CloakBrowser
+                    | BrowserProviderId::BitBrowser
+                    | BrowserProviderId::AliasMode
+                    | BrowserProviderId::AdsPower
             ) {
             if request.cdp == Some(true) {
                 Some(
@@ -1859,6 +2106,27 @@ async fn start_profile(
         "providerId":profile.provider_id,
         "headless":headless,
         "cdp":cdp
+    }))
+}
+
+async fn get_profile_cdp(
+    State(windows): State<Arc<WindowService>>,
+    Extension(scope): Extension<Scope>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let connection_id = scope.connection_id;
+    let profile_id = id.clone();
+    let (profile, cdp) = blocking(move || {
+        let profile = windows.get_summary(&connection_id, &profile_id)?;
+        let cdp = windows.cdp_info(&connection_id, &profile_id)?;
+        Ok((profile, cdp))
+    })
+    .await?;
+    answer(json!({
+        "id": id,
+        "profileId": id,
+        "providerId": profile.provider_id,
+        "cdp": cdp
     }))
 }
 
@@ -3014,6 +3282,7 @@ impl Listener {
 /// startup leave the listener disabled, even after a previous explicit start.
 pub struct AutomationHttpServer {
     service: Arc<AutomationService>,
+    plugins: Arc<PluginHost>,
     app: tauri::AppHandle,
     database: Mutex<Connection>,
     secret: Secret,
@@ -3032,6 +3301,7 @@ pub struct HttpStatus {
 impl AutomationHttpServer {
     pub fn new(
         service: Arc<AutomationService>,
+        plugins: Arc<PluginHost>,
         database: PathBuf,
         app: tauri::AppHandle,
     ) -> BrowserResult<Arc<Self>> {
@@ -3066,6 +3336,7 @@ impl AutomationHttpServer {
         transaction.commit().map_err(storage_error)?;
         Ok(Arc::new(Self {
             service,
+            plugins,
             app,
             database: Mutex::new(database),
             secret: Arc::new(RwLock::new(secret)),
@@ -3152,7 +3423,12 @@ impl AutomationHttpServer {
         if let Some(previous) = current.take() {
             previous.stop().await;
         }
-        let app = router(self.service.clone(), self.secret.clone(), self.app.clone());
+        let app = router(
+            self.service.clone(),
+            self.plugins.clone(),
+            self.secret.clone(),
+            self.app.clone(),
+        );
         let (shutdown, receiver) = oneshot::channel();
         let task = tokio::spawn(async move {
             axum::serve(listener, app)
@@ -3219,8 +3495,10 @@ pub fn initialize(app: &mut tauri::App) -> anyhow::Result<()> {
     let root = crate::core::workspace_paths::active_space_root(&app.path().app_data_dir()?)
         .map_err(anyhow::Error::msg)?;
     let service = app.state::<Arc<AutomationService>>().inner().clone();
+    let plugins = app.state::<Arc<PluginHost>>().inner().clone();
     app.manage(AutomationHttpServer::new(
         service,
+        plugins,
         crate::core::workspace_paths::database_path(&root),
         app.handle().clone(),
     )?);
@@ -3491,5 +3769,151 @@ mod tests {
             2
         );
         assert!(write_mcp_package("relative-folder").is_err());
+    }
+
+    fn sample_plugin_view(granted: Vec<&str>, methods: Vec<&str>) -> PluginView {
+        use crate::core::plugin_host::manifest::{PluginPermissions, StorageScope};
+
+        PluginView {
+            id: "studio.email".into(),
+            name: "邮箱管理".into(),
+            version: "1.3.0".into(),
+            api_version: 1,
+            min_core_version: "0.1.35".into(),
+            capabilities: granted.iter().map(|value| (*value).to_owned()).collect(),
+            granted: granted.into_iter().map(str::to_owned).collect(),
+            permissions: PluginPermissions {
+                network_domains: vec!["graph.microsoft.com".into()],
+                wants_browser_access: false,
+                storage: StorageScope::Private,
+                secrets: vec!["api-token".into()],
+            },
+            source: "market".into(),
+            state: "running".into(),
+            enabled: true,
+            methods: methods.into_iter().map(str::to_owned).collect(),
+            status: json!({"internal": true}),
+            last_error: None,
+            storage_durable: true,
+            secret_slots: vec!["api-token".into()],
+            source_directory: Some("/Users/private/plugins/email".into()),
+            ui: None,
+            installation: "install-1".into(),
+            runtime_generation: Some("gen-42".into()),
+            license_required: true,
+        }
+    }
+
+    #[test]
+    fn plugin_status_mapping_covers_host_and_plugin_error_codes() {
+        assert_eq!(
+            plugin_status_for("INVALID_REQUEST"),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(plugin_status_for("INVALID_INPUT"), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            plugin_status_for("VALIDATION_FAILED"),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            plugin_status_for("PERMISSION_DENIED"),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(plugin_status_for("LICENSE_REQUIRED"), StatusCode::FORBIDDEN);
+        assert_eq!(plugin_status_for("NOT_FOUND"), StatusCode::NOT_FOUND);
+        assert_eq!(plugin_status_for("NOT_CONFIGURED"), StatusCode::NOT_FOUND);
+        assert_eq!(plugin_status_for("PROXY_IN_USE"), StatusCode::CONFLICT);
+        assert_eq!(plugin_status_for("STALE_GENERATION"), StatusCode::CONFLICT);
+        assert_eq!(
+            plugin_status_for("RATE_LIMITED"),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            plugin_status_for("UNAVAILABLE"),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            plugin_status_for("NOT_READY"),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(plugin_status_for("TIMEOUT"), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(
+            plugin_status_for("CUSTOM_UPSTREAM_FAIL"),
+            StatusCode::BAD_GATEWAY
+        );
+    }
+
+    #[test]
+    fn plugin_summary_redacts_local_paths_and_filters_methods() {
+        let view = sample_plugin_view(
+            vec!["email.provider"],
+            vec![
+                "email.accounts.list",
+                "email.messages.get",
+                "configuration.export",
+                "ui.view.open",
+                "sync.records.list",
+                "window.detach",
+            ],
+        );
+        let summary = plugin_summary(&view);
+        assert_eq!(summary["id"], "studio.email");
+        assert_eq!(summary["runtimeIdentity"], "install-1:gen-42");
+        assert_eq!(
+            summary["methods"],
+            json!(["email.accounts.list", "email.messages.get"])
+        );
+        assert!(summary.get("sourceDirectory").is_none());
+        assert!(summary.get("secretSlots").is_none());
+        assert!(summary.get("permissions").is_none());
+        assert!(summary.get("status").is_none());
+    }
+
+    #[test]
+    fn plugin_capability_resolution_requires_unambiguous_grant() {
+        let single = sample_plugin_view(vec!["email.provider"], vec!["email.accounts.list"]);
+        assert_eq!(
+            resolve_plugin_capability(None, &single).ok(),
+            Some(Capability::EmailProvider)
+        );
+        assert_eq!(
+            resolve_plugin_capability(Some("email.provider"), &single).ok(),
+            Some(Capability::EmailProvider)
+        );
+        assert!(resolve_plugin_capability(Some("unknown.cap"), &single).is_err());
+        assert!(resolve_plugin_capability(Some(" "), &single).is_err());
+
+        let none = sample_plugin_view(vec![], vec![]);
+        assert!(resolve_plugin_capability(None, &none).is_err());
+
+        let multi = sample_plugin_view(vec!["email.provider", "verification.provider"], vec![]);
+        assert!(resolve_plugin_capability(None, &multi).is_err());
+        assert_eq!(
+            resolve_plugin_capability(Some("verification.provider"), &multi).ok(),
+            Some(Capability::VerificationProvider)
+        );
+    }
+
+    #[test]
+    fn plugin_call_request_validates_fields_and_defaults_payload_to_object() {
+        let minimal: PluginCallRequest =
+            serde_json::from_value(json!({"method": "email.accounts.list"})).unwrap();
+        assert_eq!(minimal.method, "email.accounts.list");
+        assert_eq!(minimal.capability, None);
+        assert_eq!(minimal.payload, json!({}));
+        assert_eq!(minimal.deadline_ms, None);
+        assert_eq!(minimal.expected_identity, None);
+
+        assert!(
+            serde_json::from_value::<PluginCallRequest>(json!({
+                "method": "email.accounts.list",
+                "extra": true
+            }))
+            .is_err()
+        );
+        assert!(validate_plugin_id("studio.email").is_ok());
+        for bad in ["", " studio.email", "../evil", "a/b", "a\nb"] {
+            assert!(validate_plugin_id(bad).is_err(), "{bad}");
+        }
     }
 }

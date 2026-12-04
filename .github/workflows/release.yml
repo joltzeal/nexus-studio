@@ -10,9 +10,9 @@ permissions:
 
 env:
   RELEASE_NOTES: |
-    - AliasMode（Chromium + Firefox）双引擎完整接入：单一 AliasMode Workspace 统一管理官方 Chromium（Apostate）与 Firefox 内核，新建配置表单最顶部提供显眼的双引擎单选卡片（默认 Chrome / Chromium），支持按需自动准备最新内核、确定性指纹身份冻结、Chromium 按需 CDP / 无头启动 / 本地 Chrome 扩展目录与窗口标签，以及 Firefox 跨系统伪装字体包按需下载与内容进程沙箱白名单注入（Firefox 自动化接口预留占位）。
-    - 邮箱插件高密度表格与分片传输升级：邮箱页面重构为千级虚拟列表高密度表格，支持搜索、实时分面筛选、列显隐排序持久化与客户端自动分片加载/导入导出，并补齐明确错误分类提示。
-    - 代理 URL 复制与共享图传修复：修复代理池配置复制链接时误取占位地址的问题，直接导出真实代理池节点 URL；同步优化共享图传与发布脚本。
+    - 自动化本机 HTTP / MCP 插件桥接与实时 CDP 调试：本机自动化 API 新增应用级 `GET /plugins` 与 `POST /plugins/:id/call`（复用宿主权限、卡密授权与代理占用防线，拦截配置导出与内部钩子）及连接隔离的 `GET /profiles/:id/cdp`；同步扩展 `automation-mcp`（新增 `list_plugins`、`call_plugin`、`get_profile_cdp`，共 67 个工具）与本地 CDP 调试助手；修复原生 `LiveView` 漏调 `attach` 及 `log` 步骤自我脱敏问题。
+    - 多 Provider 统一批量创建配置：新建配置表单支持切换单条/批量创建（数量、命名与独立指纹种子），覆盖 ShardBrowser、CloakBrowser、AliasMode、Camoufox、比特浏览器与 AdsPower 适配器，并接入工具栏与快捷命令。
+    - 插件业务页错误提示统一为 Toast：邮箱、SIM8、共享货源、商品、AI 生图、代理池、账号池、虚拟卡、地址生成、监控与 Ecom Agent 等页面统一改用全局非阻塞 Toast 提示失败原因。
     - 插件包独立发布至 R2，应用安装包不内置插件。
 
     安装包包含 macOS（Apple Silicon / Intel）与 Windows x64，尚未公证或代码签名；更新包继续使用固定签名公钥校验。

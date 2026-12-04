@@ -10,6 +10,7 @@ import {
   useProfileForm,
   type ProfileFormDraft,
 } from '../model/useProfileForm'
+import { BatchBasicsHeader } from './BatchBasicsHeader'
 import { FolderField } from './FolderField'
 import { ColorRow, NotesRow } from './fields'
 import { TagsField } from './TagsField'
@@ -25,25 +26,30 @@ export function BitBasicsTab({
 }) {
   const t = useT()
   const tried = useProfileForm((s) => s.tried)
+  const batch = useProfileForm((s) => s.batch)
   const keep = useProfileForm((s) => s.saved?.folder)
   const [blurred, setBlurred] = useState(false)
-  const problems = problemsOf(draft)
+  const problems = problemsOf(draft, { batch })
   const bit = draft.bit!
   return (
     <div className="flex flex-col gap-4">
-      <Input
-        ref={nameRef}
-        label={t('profileForm.name')}
-        inputSize="xsmall"
-        wrapperClassName="gap-[6px]"
-        required
-        maxLength={40}
-        aria-invalid={!!problems.name || undefined}
-        value={draft.form.name}
-        error={problems.name && (blurred || tried) ? problems.name : undefined}
-        onChange={(event) => patchForm({ name: event.target.value })}
-        onBlur={() => setBlurred(true)}
-      />
+      {batch ? (
+        <BatchBasicsHeader countRef={nameRef} />
+      ) : (
+        <Input
+          ref={nameRef}
+          label={t('profileForm.name')}
+          inputSize="xsmall"
+          wrapperClassName="gap-[6px]"
+          required
+          maxLength={40}
+          aria-invalid={!!problems.name || undefined}
+          value={draft.form.name}
+          error={problems.name && (blurred || tried) ? problems.name : undefined}
+          onChange={(event) => patchForm({ name: event.target.value })}
+          onBlur={() => setBlurred(true)}
+        />
+      )}
       <PropertySheet>
         <div className="flex flex-col gap-[2px]">
           <div className="flex flex-col gap-[2px]">

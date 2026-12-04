@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Modal } from '@proxyshard/shardx-ui-kit'
+import { Button, Modal } from '@proxyshard/shardx-ui-kit'
 import { PluginFilterRow, PluginSearch } from '../PluginFilterRow'
 import {
   generate,
@@ -472,9 +472,9 @@ export function GenerateDialog({
         <div className="flex flex-col gap-4">
           <Failure error={error} />
           {origin && (
-            <Alert status="information" variant="lighter">
+            <p className="m-0 rounded-control bg-bg-weak-50 px-3 py-2 text-secondary text-text-sub-600">
               来源：{origin.title} / {origin.pluginId}/{origin.itemId}
-            </Alert>
+            </p>
           )}
           <div
             data-dialog-layout="two-column"

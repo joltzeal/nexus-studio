@@ -427,6 +427,7 @@ export function AccountPoolPage({
       setBindings(data.bindings)
       setStorageDurable(data.storageDurable)
       setLoadedOnce(true)
+      setError(null)
       setSelectedIds((prev) => {
         if (prev.size === 0) return prev
         const valid = new Set(data.accounts.map((a) => a.id))
@@ -438,6 +439,7 @@ export function AccountPoolPage({
       })
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '账号池数据读取失败')
+      toast.fail({ title: '账号池数据读取失败', detail: cause })
     } finally {
       setLoading(false)
     }
@@ -733,7 +735,6 @@ export function AccountPoolPage({
         accountHasTotp={accountHasTotp}
         storageDurable={storageDurable}
         error={error}
-        onClearError={() => setError(null)}
         loading={loading}
         loadedOnce={loadedOnce}
         mutating={mutating}
@@ -1037,7 +1038,6 @@ function AccountPoolTabView({
   accountHasTotp,
   storageDurable,
   error,
-  onClearError,
   loading,
   loadedOnce,
   mutating,
@@ -1088,7 +1088,6 @@ function AccountPoolTabView({
   accountHasTotp: (acc: AccountEntityRecord, plat: PlatformDefinition) => boolean
   storageDurable: boolean
   error: string | null
-  onClearError: () => void
   loading: boolean
   loadedOnce: boolean
   mutating: boolean
@@ -2035,18 +2034,20 @@ function AccountPoolTabView({
                 当前账号池未挂载持久化目录，应用重启后数据不会保留。
               </Alert>
             )}
-            {error && (
-              <Alert
-                status="error"
-                variant="lighter"
-                className="mb-2"
-                onClose={onClearError}
-              >
-                {error}
-              </Alert>
-            )}
 
-            {noPlatforms ? (
+            {!loadedOnce && error ? (
+              <div className="list-tile flex min-h-0 flex-1 items-center justify-center">
+                <EmptyState
+                  icon={<NavExtensionsIcon />}
+                  title="账号池数据读取失败"
+                  hint={error}
+                  action={{
+                    label: '重试',
+                    onClick: onRefresh,
+                  }}
+                />
+              </div>
+            ) : noPlatforms ? (
               <div className="list-tile flex min-h-0 flex-1 items-center justify-center">
                 <EmptyState
                   icon={<NavExtensionsIcon />}

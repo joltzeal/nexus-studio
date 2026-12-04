@@ -57,6 +57,7 @@ import {
   PuzzleIcon,
   Bookmark02Icon,
   Delete03Icon,
+  ArchiveIcon as HugeArchiveIcon,
   ArchiveRestoreIcon,
   ComputerIcon as HugeComputerIcon,
   CheckmarkCircle02Icon,
@@ -235,6 +236,7 @@ export const SyncConflictIcon = make(CloudAlertIcon, 'sync-conflict')
 /** Opens a page outside the app (the ProxyShard shop). */
 export const ExternalLinkIcon = make(ArrowUpRight01Icon)
 export const RestoreIcon = make(ArchiveRestoreIcon)
+export const ArchiveIcon = make(HugeArchiveIcon, 'archive')
 export const UndoIcon = make(Undo02Icon)
 export const ComputerIcon = make(HugeComputerIcon)
 export const CheckCircleIcon = make(CheckmarkCircle02Icon)

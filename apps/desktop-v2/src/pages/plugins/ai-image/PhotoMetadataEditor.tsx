@@ -1,4 +1,4 @@
-import { Alert, Button, Modal, Switch } from '@proxyshard/shardx-ui-kit'
+import { Button, Modal, Switch } from '@proxyshard/shardx-ui-kit'
 import type { PhotoMetadataForm } from '../../../raccoon/plugins/ai-image/photo-metadata'
 import { AiInput, AiSelect, Section } from './fields'
 
@@ -218,10 +218,10 @@ export function PhotoMetadataDialog({
       }
     >
       <div className="flex flex-col gap-4">
-        <Alert status="information" variant="lighter">
+        <p className="m-0 rounded-control bg-bg-weak-50 px-3 py-2 text-secondary text-text-sub-600">
           模板只写入用户提供的元数据，不证明图片由该设备实际拍摄；不写
           GPS，方向固定为左上。修改模板不会重写已上传的参考图。
-        </Alert>
+        </p>
         <Section title="设备与镜头">
           <div className="grid gap-3 sm:grid-cols-2">
             <TextFields

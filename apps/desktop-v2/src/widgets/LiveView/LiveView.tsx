@@ -5,6 +5,7 @@ import { toast } from "../../shared/model/toast";
 import { confirmModal } from "../../shared/model/confirm";
 import { isOpenWithoutAutomation } from "../../shared/api/automationRefusals";
 import {
+  automationAttach,
   automationCall,
   automationDetach,
   automationLaunch,
@@ -126,21 +127,31 @@ export function useLiveBrowser(profileId: string | null) {
     if (choice !== "start") return;
     const open = async (restart: boolean) => {
       await automationLaunch(profileId, restart, true);
-      if (isNativeRaccoon()) void workspace.refresh().catch(() => {});
+      if (isNativeRaccoon()) {
+        void workspace.refresh().catch(() => {});
+        if (!scope.current()) return;
+        await automationAttach(profileId);
+      }
       const close = scope.connectionId ? registerNativeAutomationPreview(scope.connectionId, profileId) : null;
       if (scope.current()) release.current = close;
       if (!scope.current()) { await close?.(); return; }
-      if (isNativeRaccoon()) {
-        capabilityRead.current++;
-        const attached = await nativeAutomationApi.capabilities(profileId);
+      try {
+        if (isNativeRaccoon()) {
+          capabilityRead.current++;
+          const attached = await nativeAutomationApi.capabilities(profileId);
+          if (!scope.current()) { await close?.(); return; }
+          setCapabilities(attached);
+          setReason(attached.reason || null);
+          if (!attached.supported) throw new Error(attached.reason || "此 Profile 当前不支持自动化");
+        }
+        await automationScreencast(profileId, true, MAX_W, MAX_H);
         if (!scope.current()) { await close?.(); return; }
-        setCapabilities(attached);
-        setReason(attached.reason || null);
-        if (!attached.supported) throw new Error(attached.reason || "此 Profile 当前不支持自动化");
+        setLive(true);
+      } catch (error) {
+        if (release.current === close) release.current = null;
+        await close?.().catch(() => {});
+        throw error;
       }
-      await automationScreencast(profileId, true, MAX_W, MAX_H);
-      if (!scope.current()) { await close?.(); return; }
-      setLive(true);
     };
     setBusy(true);
     try {

@@ -1,6 +1,6 @@
 import { t } from "../../shared/i18n";
 import {
-  AddIcon, ChangePasswordIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon, ColumnsIcon, CopyIcon, DeleteIcon, DisplayIcon, DownloadIcon, EditIcon, EyeOffIcon, FolderIcon, FolderMinusIconApp, IdCardIcon,
+  AddIcon, ArchiveIcon, ChangePasswordIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon, ColumnsIcon, CopyIcon, DeleteIcon, DisplayIcon, DownloadIcon, EditIcon, EyeOffIcon, FolderIcon, FolderMinusIconApp, IdCardIcon,
   PasswordIcon, PeekIcon, PinIconApp, PlayIcon, RegenerateIcon, RefreshIcon, RemovePasswordIcon, RenameIcon, RouteIcon, StopIcon, SyncIcon, SyncedIcon, SyncOffIcon, TagIcon,
   TemplateIcon, UnpinIconApp, UploadIcon,
 } from "../../shared/icons";
@@ -777,6 +777,16 @@ export const PROFILE_COMMANDS: readonly Command[] = [
     disabled: createRefusal,
     run: async () => {
       if (await useNav.getState().setSection("profiles")) openProfileForm({ mode: "create" });
+    },
+  },
+  {
+    ...LIST, id: "profile.batchNew", scope: "page", group: "create", icon: ArchiveIcon,
+    focusAfter: true,
+    label: () => t("commands.batchNewProfile"),
+    surfaces: ["palette"],
+    disabled: createRefusal,
+    run: async () => {
+      if (await useNav.getState().setSection("profiles")) openProfileForm({ mode: "create", batch: true });
     },
   },
   {

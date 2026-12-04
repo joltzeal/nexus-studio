@@ -10,6 +10,7 @@ import { settingsRefusal, useProfile } from '../../../entities/profile'
 import { useRightsChange } from '../../../entities/space'
 import { walkTheForm } from '../../tour/lib/profileTour'
 import {
+  batchProblemsOf,
   canSave,
   changedTabs,
   closeProfileForm,
@@ -23,12 +24,14 @@ import {
   problemsOf,
   readOnlyWhy,
   reloadProfileForm,
+  requestBatchStop,
   rightsProblem,
   saveProfileForm,
   setProfileFormTab,
   useProfileForm,
   type ProfileFormTab,
 } from '../model/useProfileForm'
+import { parseBatchCount } from '../model/batch-create'
 import { BasicsTab } from './BasicsTab'
 import { ProxyTab } from './ProxyTab'
 import { FingerprintTab } from './FingerprintTab'
@@ -144,7 +147,9 @@ export function ProfileFormDialog() {
     (nativeStartUrlDirty() || nativeExtraLaunchArgsDirty())
   )
     changed.add('basics')
-  const problems = problemsOf(draft)
+  const problems = problemsOf(draft, { batch: s.batch })
+  const batchProblems = batchProblemsOf(s)
+  const batchCountParsed = s.batch ? parseBatchCount(s.batchCount) : null
   // A new profile's password, while one is typed: too short, or the repeat differs.
   const passwordProblem = passwordProblemOf(s)
   const saving = status === 'saving'
@@ -162,7 +167,12 @@ export function ProfileFormDialog() {
     open && dirty
       ? {
           id: 'profile-form',
-          label: mode === 'create' ? t('profileForm.newTitle') : name,
+          label:
+            mode === 'create'
+              ? s.batch
+                ? t('profileForm.batchNewTitle')
+                : t('profileForm.newTitle')
+              : name,
           save: saveProfileForm,
           discard: closeProfileForm,
         }
@@ -228,7 +238,11 @@ export function ProfileFormDialog() {
       aliasError ||
       camoufoxError ||
       (value === 'basics' &&
-        (!!problems.name || !!problems.notes || (!!passwordProblem && s.tried)))
+        (!!batchProblems.count ||
+          !!batchProblems.prefix ||
+          !!problems.name ||
+          !!problems.notes ||
+          (!!passwordProblem && s.tried)))
     return {
       value,
       label: labels[value],
@@ -257,7 +271,11 @@ export function ProfileFormDialog() {
       </span>
     ) : readOnly && draft ? (
       <span data-read-only>{t('profileForm.readOnly', { why: readOnly })}</span>
-    ) : saving || !draft ? null : problems.name ? (
+    ) : saving || !draft ? null : batchProblems.count ? (
+      batchProblems.count
+    ) : batchProblems.prefix ? (
+      batchProblems.prefix
+    ) : problems.name ? (
       problems.name
     ) : problems.notes ? (
       problems.notes
@@ -290,12 +308,15 @@ export function ProfileFormDialog() {
   return (
     <DialogModal
       open={open}
+      showClose={!saving}
       onOpenChange={(o) => {
-        if (!o) closeProfileForm()
+        if (!o && !saving) closeProfileForm()
       }}
       title={
         mode === 'create'
-          ? t('profileForm.newTitle')
+          ? s.batch
+            ? t('profileForm.batchNewTitle')
+            : t('profileForm.newTitle')
           : readOnly
             ? t('profileForm.viewTitle', { name })
             : t('profileForm.editTitle', { name })
@@ -303,8 +324,37 @@ export function ProfileFormDialog() {
       size="lg"
       // At most 85% of the window; the body scrolls, the footer stays.
       className="max-h-[calc(var(--viewport-h)*0.85)]!"
-      dirty={dirty}
+      dirty={dirty && !saving}
       initialFocusRef={nameRef}
+      footer={
+        saving && s.batch && s.batchProgress ? (
+          <>
+            <span className="mr-auto text-help text-text-sub-600" role="status">
+              {s.batchProgress.stopRequested
+                ? t('profileForm.batchStopping', {
+                    done: s.batchProgress.completed,
+                    total: s.batchProgress.total,
+                  })
+                : t('profileForm.batchProgress', {
+                    current: Math.min(
+                      s.batchProgress.completed + 1,
+                      s.batchProgress.total,
+                    ),
+                    total: s.batchProgress.total,
+                  })}
+            </span>
+            <Button
+              size="xsmall"
+              mode="stroke"
+              variant="neutral"
+              disabled={s.batchProgress.stopRequested}
+              onClick={requestBatchStop}
+            >
+              {t('profileForm.batchStopAfterCurrent')}
+            </Button>
+          </>
+        ) : undefined
+      }
       {...(readOnly
         ? { cancelLabel: t('profileForm.close') }
         : {
@@ -315,7 +365,13 @@ export function ProfileFormDialog() {
             confirmLabel: saving
               ? t('profileForm.saving')
               : mode === 'create'
-                ? t('profileForm.create')
+                ? s.batch
+                  ? batchCountParsed === 1
+                    ? t('profileForm.create')
+                    : batchCountParsed !== null
+                      ? t('profileForm.batchCreateCount', { n: batchCountParsed })
+                      : t('profileForm.batchCreate')
+                  : t('profileForm.create')
                 : t('profileForm.save'),
           })}
       isLoading={saving}
@@ -493,7 +549,7 @@ export function ProfileFormDialog() {
                 </Popover>
               </>
             )}
-            {mode === 'create' && !isProvider && !isNativeRaccoon() && (
+            {mode === 'create' && !s.batch && !isProvider && !isNativeRaccoon() && (
               // The walk is about making a profile, so only its form has it. A
               // quiet link, as the (i) on a page: the form's own buttons stay Cancel and Create.
               <Button
@@ -568,7 +624,7 @@ export function ProfileFormDialog() {
             openProfileForm(
               s.mode === 'edit' && s.id
                 ? { mode: 'edit', id: s.id, tab }
-                : { mode: 'create', tab },
+                : { mode: 'create', batch: s.batch, tab },
             )
           }
         />

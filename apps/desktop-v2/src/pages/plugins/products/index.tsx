@@ -210,7 +210,7 @@ function ProductCatalog({
     requiresWrite = true,
   ) {
     if (active.current) {
-      setError('当前商品操作尚未完成，请完成后重新打开关联记录。')
+      toast.info('当前商品操作尚未完成，请完成后再试')
       return
     }
     if (requiresWrite && !canWrite) return
@@ -221,7 +221,10 @@ function ProductCatalog({
     try {
       await action(controller.signal)
     } catch (cause) {
-      if (!controller.signal.aborted) setError(productError(cause))
+      if (!controller.signal.aborted) {
+        setError(productError(cause))
+        toast.fail({ title: '商品操作失败', detail: productError(cause) })
+      }
     } finally {
       active.current = null
       if (!controller.signal.aborted) setOperation(false)
@@ -341,23 +344,11 @@ function ProductCatalog({
           </div>
         }
         notice={
-          <>
-            {readOnly && (
-              <Alert status="warning" variant="lighter" className="mb-2">
-                商品存储不可持久化，当前只读。
-              </Alert>
-            )}
-            {error && panel?.kind !== 'remove' && (
-              <Alert
-                status="error"
-                variant="lighter"
-                className="mb-2"
-                onClose={() => setError(null)}
-              >
-                {error}
-              </Alert>
-            )}
-          </>
+          readOnly ? (
+            <Alert status="warning" variant="lighter" className="mb-2">
+              商品存储不可持久化，当前只读。
+            </Alert>
+          ) : null
         }
         list={
           <ProductListSurface

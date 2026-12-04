@@ -93,11 +93,6 @@ export function AuthorizationDialog({
                 : '授权已拒绝'}
           </Alert>
         )}
-        {state?.status === 'authorized' && (
-          <Alert status="success" variant="lighter">
-            已授权并确认邮箱地址
-          </Alert>
-        )}
       </div>
     </Modal>
   )

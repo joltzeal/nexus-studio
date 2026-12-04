@@ -20,6 +20,13 @@ import {
   type AliasProfileFields,
   type ProfileFormTab,
 } from '../features/profile-form/model/useProfileForm'
+import {
+  allocateUniqueSeeds,
+  parseBatchCount,
+  planBatchNames,
+  sanitizeAliasFieldsForBatch,
+} from '../features/profile-form/model/batch-create'
+import { existingWorkspaceSeeds, runNativeProfileBatch } from './native-form-batch'
 import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import { nativeApi, nativeError, type AliasFontPackStatus } from './api'
@@ -230,7 +237,7 @@ function formOf(profile: BrowserWindow | null, proxyId: string | null): ProfileF
 export async function openAliasModeProfileForm(
   opts:
     | { mode: 'edit'; id: string; tab?: ProfileFormTab }
-    | { mode: 'create'; proxyId?: string | null; tab?: ProfileFormTab },
+    | { mode: 'create'; batch?: boolean; proxyId?: string | null; tab?: ProfileFormTab },
 ) {
   cancelNativeProfileFormOpen()
   cancelCloakProfileFormOpen()
@@ -251,6 +258,7 @@ export async function openAliasModeProfileForm(
     } else {
       openPreparedProfileForm({
         mode: 'create',
+        batch: opts.batch,
         proxyId: opts.proxyId,
         tab: opts.tab,
         provider: 'aliasmode',
@@ -389,7 +397,7 @@ export function aliasModeFormProblem(): string | null {
   }
   if (context.error) return context.error
   if (!state.draft) return t('raccoon.formCommon.preparingForm')
-  const problems = problemsOf(state.draft)
+  const problems = problemsOf(state.draft, { batch: state.batch })
   if (problems.name) return problems.name
   if (problems.notes) return problems.notes
   const first = problems.alias && Object.values(problems.alias)[0]
@@ -527,8 +535,69 @@ export async function saveAliasModeProfileForm(): Promise<boolean> {
       tagIds.push(tag.id)
     }
     const uniqueTagIds = [...new Set(tagIds)]
+    if (draft.newTags.length > 0 && current()) {
+      useProfileForm.setState((cur) => ({
+        draft: cur.draft ? { ...cur.draft, tagIds: uniqueTagIds, newTags: [] } : null,
+      }))
+    }
     const normalizedColor = normalizeProfileColor(draft.form.color)
     const pinned = profile ? readProfilePinned(profile) : false
+    if (state.mode === 'create' && state.batch) {
+      const count = parseBatchCount(state.batchCount)
+      if (count === null) {
+        if (current()) useProfileForm.setState({ status: 'idle', tried: true, tab: 'basics' })
+        return false
+      }
+      const batchAlias = sanitizeAliasFieldsForBatch({ ...draft.alias, aliasEngine: engine })
+      const seeds = allocateUniqueSeeds('aliasmode', count, existingWorkspaceSeeds())
+      const names = planBatchNames(
+        count,
+        state.batchPrefix,
+        workspace.state.profiles.map((row) => row.name),
+      )
+      const aliasPayload = aliasConfigOf(batchAlias)
+      const cpuCores =
+        batchAlias.cpuCores.trim() === '' ? null : Number(batchAlias.cpuCores)
+      const proxyBinding = profileProxyBinding(proxyId, null)
+      return runNativeProfileBatch({
+        session,
+        connectionId: context.connectionId!,
+        count,
+        names,
+        onOperationId: (operationId) => useAliasModeForm.setState({ operationId }),
+        createOne: async ({ index, name, operationId }) => {
+          const itemSettings = WindowSettingsSchema.parse({
+            platform: '其他',
+            note: draft.form.notes,
+            geoip: batchAlias.geoip,
+            timezone: batchAlias.timezone.trim(),
+            locale: batchAlias.locale.trim(),
+            viewport: batchAlias.viewport,
+            fingerprintSeed: seeds[index]!,
+            aliasEngine: engine,
+            operatingSystem: batchAlias.operatingSystem,
+            cpuCores,
+            startUrl: batchAlias.startUrl.trim(),
+            extraLaunchArgs:
+              engine === 'chromium' ? batchAlias.extraLaunchArgs.trim() : '',
+            shardbrowser: null,
+            aliasmode: aliasPayload,
+          })
+          return workspace.create({
+            operationId,
+            connectionId: context.connectionId!,
+            kernelVersion: resolvedKernelVersion,
+            name,
+            color: normalizedColor,
+            pinned: false,
+            tagIds: uniqueTagIds,
+            settings: itemSettings,
+            groupId: folder?.id ?? null,
+            ...proxyBinding,
+          })
+        },
+      })
+    }
     const seed = draft.alias.seed.trim() === '' ? null : Number(draft.alias.seed)
     const cpuCores =
       draft.alias.cpuCores.trim() === '' ? null : Number(draft.alias.cpuCores)

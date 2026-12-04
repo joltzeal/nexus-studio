@@ -15,9 +15,10 @@ test('MCP tools enforce connectionId and route the full automation surface', asy
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
   try {
     const { tools } = await client.listTools()
-    assert.equal(tools.length, 64)
+    assert.equal(tools.length, 67)
+    const appScopedTools = new Set(['list_connections', 'list_plugins', 'call_plugin'])
     for (const tool of tools) {
-      if (tool.name === 'list_connections') {
+      if (appScopedTools.has(tool.name)) {
         assert.ok(!tool.inputSchema.required?.includes('connectionId'), tool.name)
       } else {
         assert.ok(tool.inputSchema.required.includes('connectionId'), tool.name)
@@ -32,6 +33,47 @@ test('MCP tools enforce connectionId and route the full automation surface', asy
     assert.equal(calls[0].path, '/connections')
     assert.equal(calls[0].connectionId, undefined)
     calls.length = 0
+
+    const pluginsResult = await client.callTool({
+      name: 'list_plugins',
+      arguments: {},
+    })
+    assert.equal(pluginsResult.isError, undefined)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].path, '/plugins')
+    assert.equal(calls[0].connectionId, undefined)
+    calls.length = 0
+
+    const callPluginResult = await client.callTool({
+      name: 'call_plugin',
+      arguments: {
+        pluginId: 'studio.email',
+        method: 'email.accounts.list',
+        payload: { offset: 0, limit: 20 },
+        deadlineMs: 15_000,
+      },
+    })
+    assert.equal(callPluginResult.isError, undefined)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].path, '/plugins/studio.email/call')
+    assert.equal(calls[0].method, 'POST')
+    assert.equal(calls[0].connectionId, undefined)
+    assert.deepEqual(calls[0].body, {
+      method: 'email.accounts.list',
+      payload: { offset: 0, limit: 20 },
+      deadlineMs: 15_000,
+    })
+    calls.length = 0
+
+    const badPluginCall = await client.callTool({
+      name: 'call_plugin',
+      arguments: {
+        pluginId: '../evil',
+        method: 'email.accounts.list',
+      },
+    })
+    assert.equal(badPluginCall.isError, true)
+    assert.equal(calls.length, 0)
 
     const missingScope = await client.callTool({
       name: 'list_automation_projects',
@@ -211,6 +253,7 @@ test('MCP tools enforce connectionId and route the full automation surface', asy
         `/profiles/${id}/stop`,
         'POST',
       ],
+      ['get_profile_cdp', { id }, `/profiles/${id}/cdp`, 'GET'],
       ['list_running_profiles', {}, '/running', 'GET'],
       ['list_trash', {}, '/trash', 'GET'],
       ['restore_trash_profile', { id }, `/trash/${id}/restore`, 'POST'],

@@ -19,7 +19,7 @@ export function ProfileToolbar({ empty = false }: { empty?: boolean }) {
         </div>
       )}
       <ProfilesMoreMenu />
-      <NewProfileButton />
+      <NewProfileButton split />
     </div>
   );
 }

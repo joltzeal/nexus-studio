@@ -70,6 +70,40 @@ export function createApiClient({ endpoint, token, fetchImpl = fetch }) {
     return send(url)
   }
 
+  function validatePluginId(pluginId) {
+    if (
+      typeof pluginId !== 'string' ||
+      !pluginId ||
+      pluginId.length > 128 ||
+      pluginId.trim() !== pluginId ||
+      pluginId === '.' ||
+      pluginId === '..' ||
+      pluginId.includes('/') ||
+      pluginId.includes('\\') ||
+      Array.from(pluginId).some(
+        (character) => character.codePointAt(0) < 32 || character.codePointAt(0) === 127,
+      )
+    ) {
+      throw new Error('Invalid plugin id')
+    }
+  }
+
+  async function listPlugins() {
+    const url = new URL(base)
+    url.pathname = '/plugins'
+    return send(url)
+  }
+
+  async function callPlugin(pluginId, body) {
+    validatePluginId(pluginId)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new Error('Invalid plugin call body')
+    }
+    const url = new URL(base)
+    url.pathname = `/plugins/${encodeURIComponent(pluginId)}/call`
+    return send(url, { method: 'POST', body })
+  }
+
   async function api(path, { connectionId, method = 'GET', body, query } = {}) {
     if (path === '/connections') {
       if (
@@ -81,6 +115,30 @@ export function createApiClient({ endpoint, token, fetchImpl = fetch }) {
         throw new Error('Invalid automation query')
       }
       return listConnections()
+    }
+    if (path === '/plugins') {
+      if (
+        method !== 'GET' ||
+        connectionId !== undefined ||
+        body !== undefined ||
+        query !== undefined
+      ) {
+        throw new Error('Invalid automation query')
+      }
+      return listPlugins()
+    }
+    const pluginCallMatch = /^\/plugins\/([^/]+)\/call$/.exec(path)
+    if (pluginCallMatch) {
+      if (method !== 'POST' || connectionId !== undefined || query !== undefined) {
+        throw new Error('Invalid automation query')
+      }
+      let decoded
+      try {
+        decoded = decodeURIComponent(pluginCallMatch[1])
+      } catch {
+        throw new Error('Invalid plugin id')
+      }
+      return callPlugin(decoded, body)
     }
     if (
       typeof connectionId !== 'string' ||
@@ -113,6 +171,8 @@ export function createApiClient({ endpoint, token, fetchImpl = fetch }) {
   }
 
   api.listConnections = listConnections
+  api.listPlugins = listPlugins
+  api.callPlugin = callPlugin
   return api
 }
 
@@ -143,7 +203,7 @@ function acceptedRoute(path) {
   }
   return (
     /^\/profiles\/[^/]+$/.test(path) ||
-    /^\/profiles\/[^/]+\/(?:start|stop|launch-cancel)$/.test(path) ||
+    /^\/profiles\/[^/]+\/(?:start|stop|launch-cancel|cdp)$/.test(path) ||
     /^\/profiles\/[^/]+\/cookies$/.test(path) ||
     /^\/profiles\/[^/]+\/tags$/.test(path) ||
     /^\/trash\/[^/]+$/.test(path) ||

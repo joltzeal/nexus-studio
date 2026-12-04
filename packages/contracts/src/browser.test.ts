@@ -335,7 +335,11 @@ describe('browser boundary contracts', () => {
       { ...aliasChromium, screenHeight: undefined },
       { ...aliasChromium, longitude: undefined },
       { ...aliasChromium, nativeFingerprint: true, gpuMode: 'anchor' },
-      { ...aliasChromium, nativeFingerprint: true, gpuAnchor: 'windows-d3d11-nvidia-0947761dfbe9' },
+      {
+        ...aliasChromium,
+        nativeFingerprint: true,
+        gpuAnchor: 'windows-d3d11-nvidia-0947761dfbe9',
+      },
       { ...aliasChromium, nativeFingerprint: true, deviceMemory: 8 },
       { ...aliasChromium, gpuAnchor: 'unknown-anchor' },
       { ...aliasChromium, closedLoopbackPorts: '9222,70000' },

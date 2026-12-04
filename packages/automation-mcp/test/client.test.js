@@ -91,6 +91,7 @@ test('accepts profile lifecycle routes and rejects unrelated local paths', async
     '/profiles/temporary',
     '/profiles/11111111-1111-4111-8111-111111111111',
     '/profiles/11111111-1111-4111-8111-111111111111/start',
+    '/profiles/11111111-1111-4111-8111-111111111111/cdp',
     '/profiles/11111111-1111-4111-8111-111111111111/stop',
     '/profiles/11111111-1111-4111-8111-111111111111/launch-cancel',
     '/profiles/11111111-1111-4111-8111-111111111111/cookies',
@@ -128,6 +129,7 @@ test('accepts profile lifecycle routes and rejects unrelated local paths', async
     '/profiles/temporary',
     '/profiles/11111111-1111-4111-8111-111111111111',
     '/profiles/11111111-1111-4111-8111-111111111111/start',
+    '/profiles/11111111-1111-4111-8111-111111111111/cdp',
     '/profiles/11111111-1111-4111-8111-111111111111/stop',
     '/profiles/11111111-1111-4111-8111-111111111111/launch-cancel',
     '/profiles/11111111-1111-4111-8111-111111111111/cookies',
@@ -170,7 +172,62 @@ test('accepts profile lifecycle routes and rejects unrelated local paths', async
   ]) {
     await assert.rejects(api(path, { connectionId: 'connection-a' }), /Invalid/)
   }
-  assert.equal(requests.length, 33)
+  assert.equal(requests.length, 34)
+})
+
+test('lists and calls installed plugins across Workspaces without connectionId', async () => {
+  const requests = []
+  const api = createApiClient({
+    ...configuration,
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options })
+      return Response.json({ ok: true })
+    },
+  })
+  await api.listPlugins()
+  await api.callPlugin('studio.email', {
+    method: 'email.accounts.list',
+    payload: { offset: 0, limit: 10 },
+  })
+  await api('/plugins/studio.sim8/call', {
+    method: 'POST',
+    body: { method: 'sim8.records.list' },
+  })
+  assert.equal(requests.length, 3)
+  assert.equal(requests[0].url.pathname, '/plugins')
+  assert.equal(requests[0].url.search, '')
+  assert.equal(requests[0].options.method, 'GET')
+  assert.equal(requests[1].url.pathname, '/plugins/studio.email/call')
+  assert.equal(requests[1].url.search, '')
+  assert.equal(requests[1].options.method, 'POST')
+  assert.deepEqual(JSON.parse(requests[1].options.body), {
+    method: 'email.accounts.list',
+    payload: { offset: 0, limit: 10 },
+  })
+  assert.equal(requests[2].url.pathname, '/plugins/studio.sim8/call')
+
+  await assert.rejects(
+    api('/plugins', { connectionId: 'connection-a' }),
+    /Invalid automation query/,
+  )
+  await assert.rejects(api('/plugins', { method: 'POST' }), /Invalid automation query/)
+  await assert.rejects(
+    api('/plugins/studio.email/call', {
+      connectionId: 'connection-a',
+      method: 'POST',
+      body: { method: 'email.accounts.list' },
+    }),
+    /Invalid automation query/,
+  )
+  await assert.rejects(
+    api('/plugins/studio.email/call', { method: 'GET' }),
+    /Invalid automation query/,
+  )
+  await assert.rejects(
+    api.callPlugin('../evil', { method: 'email.accounts.list' }),
+    /Invalid plugin id/,
+  )
+  await assert.rejects(api.callPlugin('studio.email', null), /Invalid plugin call body/)
 })
 
 test('serializes only explicit primitive query values', async () => {

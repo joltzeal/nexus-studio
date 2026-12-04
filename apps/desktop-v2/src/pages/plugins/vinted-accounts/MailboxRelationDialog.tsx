@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, DialogModal, Input } from '@proxyshard/shardx-ui-kit'
+import { toast } from '../../../shared/model/toast'
 import { accountsApi } from '../../../raccoon/plugins/vinted-accounts/api'
 import { emailApi } from '../../../raccoon/plugins/email/api'
 import { createMailboxRelations } from '../../../raccoon/plugins/vinted-accounts/mailbox-relations'
@@ -41,7 +42,6 @@ export function MailboxRelationDialog({
     mailbox: MailboxIdentity | null
   } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [saved, setSaved] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const task = usePluginTask()
@@ -95,10 +95,10 @@ export function MailboxRelationDialog({
     try {
       await relations.link(pending.account, pending.mailbox, () => task.current(token))
       if (task.current(token)) {
-        setSaved(true)
         setPending(null)
         if (account) onSaved()
         else {
+          toast.saved('邮箱关系已保存')
           setQuery('')
           reads.current++
           const items = await accountsApi.mailboxTargetsAll('')
@@ -144,11 +144,6 @@ export function MailboxRelationDialog({
         {error && (
           <Alert status="error" variant="lighter">
             {error}
-          </Alert>
-        )}
-        {saved && (
-          <Alert status="success" variant="lighter">
-            邮箱关系已保存。
           </Alert>
         )}
         {pending ? (

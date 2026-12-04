@@ -7,6 +7,7 @@ import {
   Select,
 } from '@proxyshard/shardx-ui-kit'
 import { useWorkspace, workspace } from '../../../raccoon/store'
+import { toast } from '../../../shared/model/toast'
 import {
   addressOf,
   errorMessage,
@@ -79,8 +80,15 @@ export function ProxyAssignDialog({
     setSelected(remaining)
     setSaved(completed)
     setBusy(false)
-    if (failures.length) setError(failures.join('\n'))
-    else onClose()
+    if (failures.length) {
+      setError(failures.join('\n'))
+      if (completed > 0) {
+        toast.warn({ title: `已保存 ${completed} 个 Profile，${failures.length} 个失败` })
+      }
+    } else {
+      if (completed > 0) toast.ok(`已分配 ${completed} 个 Profile`)
+      onClose()
+    }
   }
 
   return (
@@ -111,11 +119,6 @@ export function ProxyAssignDialog({
             {changed
               ? 'Workspace 已切换，请重新打开分配窗口'
               : '当前接入未连接或不支持插件代理配置'}
-          </Alert>
-        )}
-        {saved > 0 && (
-          <Alert status="information" variant="lighter">
-            已保存 {saved} 个 Profile
           </Alert>
         )}
         {error && (

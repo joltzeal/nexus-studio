@@ -90,7 +90,6 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
   const [loading, setLoading] = useState(true)
   const [loadEpoch, setLoadEpoch] = useState(0)
   const [listEpoch, setListEpoch] = useState(0)
-  const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [linking, setLinking] = useState<Profile | null>(null)
   const [openedId, setOpenedId] = useState<string | null>(null)
@@ -103,14 +102,12 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
   const [listStatus, setListStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [exportPath, setExportPath] = useState<string | null>(null)
   const task = usePluginTask()
 
   useEffect(() => {
     if (!compatible) return
     let alive = true
     setLoading(true)
-    setError(null)
     const configPromise = canReadConfig
       ? addressApi.config().catch(() => null)
       : Promise.resolve(null)
@@ -130,8 +127,9 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
           )
         },
         (cause) => {
-          if (alive)
-            setError(cause instanceof Error ? cause.message : '地址插件初始化失败')
+          if (alive) {
+            toast.fail({ title: '地址插件初始化失败', detail: cause })
+          }
         },
       )
       .finally(() => {
@@ -146,7 +144,6 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
     if (!compatible || !canSave || tab !== 'saved') return
     let alive = true
     setListStatus('loading')
-    setError(null)
     setSelected(new Set())
     void addressApi.listAll(query).then(
       (result) => {
@@ -156,7 +153,7 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
       },
       (cause) => {
         if (alive) {
-          setError(cause instanceof Error ? cause.message : '保存列表读取失败')
+          toast.fail({ title: '保存列表读取失败', detail: cause })
           setListStatus('error')
         }
       },
@@ -171,11 +168,10 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
     const token = task.begin()
     const active = () => task.current(token)
     setBusy(true)
-    setError(null)
     try {
       await action(active)
     } catch (cause) {
-      if (active()) setError(cause instanceof Error ? cause.message : '地址操作失败')
+      if (active()) toast.fail({ title: '地址操作失败', detail: cause })
     } finally {
       task.release()
       if (active()) setBusy(false)
@@ -341,11 +337,6 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
                   ]}
                 />
               </div>
-              {error && (
-                <Alert status="error" variant="lighter" onClose={() => setError(null)}>
-                  {error}
-                </Alert>
-              )}
               {(!durable ||
                 plugin?.storageDurable === false ||
                 (tab === 'saved' && saved?.storageDurable === false)) && (
@@ -540,16 +531,6 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
                       刷新
                     </Button>
                   </PluginFilterRow>
-                  {exportPath && (
-                    <Alert
-                      status="information"
-                      variant="lighter"
-                      onClose={() => setExportPath(null)}
-                    >
-                      CSV 已写入插件私有目录：
-                      <span className="break-all">{exportPath}</span>
-                    </Alert>
-                  )}
                   <div className="relative flex min-h-0 flex-1 gap-panel">
                     <ListColumn>
                       <PluginBulkBar
@@ -601,7 +582,9 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
                               onClick={() =>
                                 void run(async (active) => {
                                   const path = await addressApi.export(selectedItems)
-                                  if (active()) setExportPath(path)
+                                  if (active()) {
+                                    toast.ok('CSV 已写入插件私有目录', { detail: path })
+                                  }
                                 })
                               }
                             />

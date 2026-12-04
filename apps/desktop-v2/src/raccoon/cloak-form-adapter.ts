@@ -14,6 +14,13 @@ import {
   type CloakProfileFields,
   type ProfileFormTab,
 } from '../features/profile-form/model/useProfileForm'
+import {
+  allocateUniqueSeeds,
+  parseBatchCount,
+  planBatchNames,
+  sanitizeCloakFieldsForBatch,
+} from '../features/profile-form/model/batch-create'
+import { existingWorkspaceSeeds, runNativeProfileBatch } from './native-form-batch'
 import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import { nativeError } from './api'
@@ -197,7 +204,7 @@ function formOf(profile: BrowserWindow | null, proxyId: string | null): ProfileF
 export async function openCloakProfileForm(
   opts:
     | { mode: 'edit'; id: string; tab?: ProfileFormTab }
-    | { mode: 'create'; proxyId?: string | null; tab?: ProfileFormTab },
+    | { mode: 'create'; batch?: boolean; proxyId?: string | null; tab?: ProfileFormTab },
 ) {
   cancelNativeProfileFormOpen()
   cancelBitProfileFormOpen()
@@ -218,6 +225,7 @@ export async function openCloakProfileForm(
     else
       openPreparedProfileForm({
         mode: 'create',
+        batch: opts.batch,
         proxyId: opts.proxyId,
         tab: opts.tab,
         provider: 'cloakbrowser',
@@ -331,7 +339,7 @@ export function cloakFormProblem(): string | null {
     return t('raccoon.formCommon.workspaceSwitched')
   if (context.error) return context.error
   if (!state.draft) return t('raccoon.formCommon.preparingForm')
-  const problems = problemsOf(state.draft)
+  const problems = problemsOf(state.draft, { batch: state.batch })
   if (problems.name) return problems.name
   if (problems.notes) return problems.notes
   const first = problems.cloak && Object.values(problems.cloak)[0]
@@ -424,8 +432,73 @@ export async function saveCloakProfileForm(): Promise<boolean> {
       tagIds.push(tag.id)
     }
     const uniqueTagIds = [...new Set(tagIds)]
+    if (draft.newTags.length > 0 && current()) {
+      useProfileForm.setState((cur) => ({
+        draft: cur.draft ? { ...cur.draft, tagIds: uniqueTagIds, newTags: [] } : null,
+      }))
+    }
     const normalizedColor = normalizeProfileColor(draft.form.color)
     const pinned = profile ? readProfilePinned(profile) : false
+    if (state.mode === 'create' && state.batch) {
+      const count = parseBatchCount(state.batchCount)
+      if (count === null) {
+        if (current()) useProfileForm.setState({ status: 'idle', tried: true, tab: 'basics' })
+        return false
+      }
+      const batchCloak = sanitizeCloakFieldsForBatch(draft.cloak)
+      const seeds = allocateUniqueSeeds('cloakbrowser', count, existingWorkspaceSeeds())
+      const names = planBatchNames(
+        count,
+        state.batchPrefix,
+        workspace.state.profiles.map((row) => row.name),
+      )
+      const cloakConfig = fingerprintConfigOf(batchCloak)
+      const proxyBinding = profileProxyBinding(proxyId, null)
+      let pinnedKernel: string | null =
+        batchCloak.kernel === '__latest' ? null : batchCloak.kernel
+      return runNativeProfileBatch({
+        session,
+        connectionId: context.connectionId!,
+        count,
+        names,
+        onOperationId: (operationId) => useCloakForm.setState({ operationId }),
+        createOne: async ({ index, name, operationId }) => {
+          const itemSettings = WindowSettingsSchema.parse({
+            platform: batchCloak.platform,
+            note: draft.form.notes,
+            geoip: batchCloak.geoip,
+            timezone: batchCloak.timezone.trim(),
+            locale: batchCloak.locale.trim(),
+            viewport: batchCloak.viewport,
+            fingerprintSeed: seeds[index]!,
+            aliasEngine: null,
+            operatingSystem: 'host',
+            cpuCores: null,
+            startUrl: batchCloak.startUrl.trim(),
+            extraLaunchArgs: batchCloak.extraLaunchArgs.trim(),
+            shardbrowser: null,
+            cloakbrowser: cloakConfig,
+          })
+          return workspace.create({
+            operationId,
+            connectionId: context.connectionId!,
+            kernelVersion: pinnedKernel,
+            name,
+            color: normalizedColor,
+            pinned: false,
+            tagIds: uniqueTagIds,
+            settings: itemSettings,
+            groupId: folder?.id ?? null,
+            ...proxyBinding,
+          })
+        },
+        afterCreate: async (created) => {
+          if (pinnedKernel === null && created.kernelVersion) {
+            pinnedKernel = created.kernelVersion
+          }
+        },
+      })
+    }
     const seed = draft.cloak.seed.trim() === '' ? null : Number(draft.cloak.seed)
     const settings = WindowSettingsSchema.parse({
       platform: draft.cloak.platform,

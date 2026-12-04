@@ -151,7 +151,6 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
   const searchedPreviewRef = useRef<string | null>(null)
   const [favoritesDurable, setFavoritesDurable] = useState<boolean | null>(null)
   const [searchRevision, setSearchRevision] = useState(0)
-  const [error, setError] = useState<string | null>(null)
   const imageRequest = useRef(0)
   const favoriteRequest = useRef(0)
   useEffect(() => {
@@ -182,7 +181,9 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
         )
       })
       .catch((cause: unknown) => {
-        if (live) setError(supplyMessage(cause))
+        if (live) {
+          toast.fail({ title: '读取共享货源分类失败', detail: supplyMessage(cause) })
+        }
       })
     return () => {
       live = false
@@ -201,7 +202,9 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
         setFavoritesDurable(storageDurable)
       })
       .catch((cause: unknown) => {
-        if (live) setError(supplyMessage(cause))
+        if (live) {
+          toast.fail({ title: '读取货源收藏失败', detail: supplyMessage(cause) })
+        }
       })
     return () => {
       live = false
@@ -231,7 +234,9 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
         }
       })
       .catch((cause: unknown) => {
-        if (live) setError(supplyMessage(cause))
+        if (live) {
+          toast.fail({ title: '读取商户列表失败', detail: supplyMessage(cause) })
+        }
       })
       .finally(() => {
         if (live) setLoading(false)
@@ -257,7 +262,9 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
         setProductMore(result.hasMore)
       })
       .catch((cause: unknown) => {
-        if (live) setError(supplyMessage(cause))
+        if (live) {
+          toast.fail({ title: '读取商户商品失败', detail: supplyMessage(cause) })
+        }
       })
       .finally(() => {
         if (live) setLookupPending(false)
@@ -271,7 +278,6 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
     event.preventDefault()
     const next = searchDraft.trim()
     if (next === '') return
-    setError(null)
     setSearchRows([])
     setSearchMore(false)
     setCheckedIds(new Set())
@@ -296,7 +302,9 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
         setSearchMore(result.hasMore)
       })
       .catch((cause: unknown) => {
-        if (live) setError(supplyMessage(cause))
+        if (live) {
+          toast.fail({ title: '搜索共享货源失败', detail: supplyMessage(cause) })
+        }
       })
       .finally(() => {
         if (live) setSearchPending(false)
@@ -352,7 +360,7 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
       ])
       toast.ok(result.alreadySaved ? '收藏已更新' : '已收藏')
     } catch (cause) {
-      toast.err(supplyMessage(cause))
+      toast.fail({ title: '收藏商品失败', detail: supplyMessage(cause) })
     }
   }
 
@@ -373,7 +381,7 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
       setCheckedIds(new Set())
       toast.ok(`已收藏 ${savedCount} 件商品`)
     } catch (cause) {
-      toast.err(supplyMessage(cause))
+      toast.fail({ title: '批量收藏失败', detail: supplyMessage(cause) })
     } finally {
       setBatchBusy(false)
     }
@@ -389,7 +397,7 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
       if (selected?.id === favorite.id) setSelected(null)
       toast.ok(result.removed ? '已取消收藏' : '该商品已不在收藏中')
     } catch (cause) {
-      toast.err(supplyMessage(cause))
+      toast.fail({ title: '取消收藏失败', detail: supplyMessage(cause) })
     }
   }
 
@@ -410,7 +418,7 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
       setCheckedIds(new Set())
       toast.ok(`已取消 ${targets.length} 件收藏`)
     } catch (cause) {
-      toast.err(supplyMessage(cause))
+      toast.fail({ title: '批量取消收藏失败', detail: supplyMessage(cause) })
     } finally {
       setBatchBusy(false)
     }
@@ -422,7 +430,7 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
       await clip.write(result.text)
       toast.ok(`已复制 ${result.count} 条收藏 CSV`)
     } catch (cause) {
-      toast.err(supplyMessage(cause))
+      toast.fail({ title: '复制收藏 CSV 失败', detail: supplyMessage(cause) })
     }
   }
 
@@ -447,7 +455,6 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
     const request = ++imageRequest.current
     updateSearchedPreview(file)
     setImagePending(true)
-    setError(null)
     setCheckedIds(new Set())
     try {
       const data = await prepareSearchImage(file)
@@ -457,7 +464,9 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
       setImageRows(items)
       setImageSearched(true)
     } catch (cause) {
-      if (request === imageRequest.current) setError(supplyMessage(cause))
+      if (request === imageRequest.current) {
+        toast.fail({ title: '以图搜图失败', detail: supplyMessage(cause) })
+      }
     } finally {
       if (request === imageRequest.current) setImagePending(false)
     }
@@ -504,7 +513,6 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
             size="xsmall"
             leftIcon={<RefreshIcon className="size-3.5" />}
             onClick={() => {
-              setError(null)
               setMerchantPage(0)
               setProductPage(0)
               setSearchPage(0)
@@ -600,23 +608,11 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
           </div>
         }
         notice={
-          <>
-            {error && (
-              <Alert
-                status="error"
-                variant="lighter"
-                className="mb-2"
-                onClose={() => setError(null)}
-              >
-                {error}
-              </Alert>
-            )}
-            {!imagesAvailable && (
-              <Alert status="warning" variant="lighter" className="mb-2">
-                当前插件不支持受控图片传输，商品文字资料仍可浏览和复制。
-              </Alert>
-            )}
-          </>
+          !imagesAvailable ? (
+            <Alert status="warning" variant="lighter" className="mb-2">
+              当前插件不支持受控图片传输，商品文字资料仍可浏览和复制。
+            </Alert>
+          ) : null
         }
         list={
           <>
@@ -697,7 +693,6 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
                     }))}
                     onChange={(value) => {
                       if (value === category) return
-                      setError(null)
                       setCategory(value)
                       setMerchantPage(0)
                       setProductPage(0)
@@ -735,7 +730,6 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
                             className="mb-1 h-[44px]! w-full aria-pressed:bg-bg-active"
                             onClick={() => {
                               if (merchant === item.uid) return
-                              setError(null)
                               setMerchant(item.uid)
                               setProductPage(0)
                               setProducts([])

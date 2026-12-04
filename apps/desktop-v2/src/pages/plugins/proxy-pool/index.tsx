@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, AlertModal, Button, DataList, EmptyState, IconButton, Tooltip, useLatched, type MenuItem } from '@proxyshard/shardx-ui-kit'
+import { AlertModal, Button, DataList, EmptyState, IconButton, Tooltip, useLatched, type MenuItem } from '@proxyshard/shardx-ui-kit'
 import { HeaderMenu, PageHeader } from '../../../widgets/PageHeader'
 import { ProxyPageLayout } from '../../../widgets/ProxyList/ProxyPageLayout'
 import { ProxyToolbarLayout } from '../../../widgets/ProxyList/ProxyToolbar'
@@ -128,6 +128,8 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
   const profileRead = useRef(0)
   const mounted = useRef(false)
   const mutation = useRef(false)
+  const hasRowsRef = useRef(false)
+  hasRowsRef.current = rows.length > 0
 
   useEffect(() => {
     mounted.current = true
@@ -184,6 +186,9 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
       if (mounted.current && request === sequence.current) {
         const message = errorMessage(cause)
         setError(message)
+        if (hasRowsRef.current) {
+          toast.fail({ title: '代理列表刷新失败', detail: cause })
+        }
         return message
       }
     } finally {
@@ -215,13 +220,12 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
     if (mutation.current) return
     mutation.current = true
     setBusy(true)
-    setError(null)
     try {
       await action()
       toast.ok(success)
       if (mounted.current) await latestRefresh.current()
     } catch (cause) {
-      if (mounted.current) setError(errorMessage(cause))
+      if (mounted.current) toast.fail({ title: '代理操作失败', detail: cause })
     } finally {
       mutation.current = false
       if (mounted.current) setBusy(false)
@@ -469,10 +473,11 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
       <ProxyPageLayout
         filters={<FilterChips chips={chips} onClear={() => patchQuery({ ...EMPTY_QUERY, keyword: query.keyword, limit: query.limit })} />}
         notice={
-          <>
-            {!native && <p className="m-0 mb-2 text-secondary text-text-soft-400">网页预览 / 示例库存仅用于界面演示</p>}
-            {error && rows.length > 0 && <Alert status="error" variant="lighter" className="mb-2" onClose={() => setError(null)}>{error}</Alert>}
-          </>
+          !native ? (
+            <p className="m-0 mb-2 text-secondary text-text-soft-400">
+              网页预览 / 示例库存仅用于界面演示
+            </p>
+          ) : null
         }
         list={
           <>

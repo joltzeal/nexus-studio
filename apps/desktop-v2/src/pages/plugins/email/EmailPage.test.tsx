@@ -2,6 +2,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EMAIL_METHODS, type MailboxView } from '../../../raccoon/plugins/email/model'
+import { useToastStore } from '../../../shared/model/toast'
 
 const mocks = vi.hoisted(() => ({
   listAllMailboxes: vi.fn<
@@ -132,6 +133,7 @@ describe('EmailPage high-scale rendering', () => {
     }
     vi.clearAllMocks()
     localStorage.clear()
+    useToastStore.setState({ items: [] })
     host = document.createElement('div')
     host.style.height = '720px'
     host.style.width = '1200px'
@@ -188,7 +190,17 @@ describe('EmailPage high-scale rendering', () => {
       root.render(<EmailPage onManage={() => undefined} />)
     })
 
+    expect(host.querySelector('[role="alert"]')).toBeNull()
     expect(host.textContent).toContain('插件中心')
     expect(host.textContent).not.toContain('应用代理')
+    expect(useToastStore.getState().items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'err',
+          title: '邮箱列表读取失败',
+          detail: expect.stringContaining('插件中心'),
+        }),
+      ]),
+    )
   })
 })

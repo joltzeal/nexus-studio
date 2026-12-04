@@ -195,7 +195,13 @@ ShardBrowser keeps its native domains. Other Chromium providers use standard CDP
 adapters with explicit capability differences. Firefox and Camoufox do not expose
 Chromium CDP and return explicit unsupported errors for automation. The optional
 loopback HTTP server and exported stdio MCP package route to the same internal
-service.
+service, including live Profile CDP lookup (`GET /profiles/:id/cdp` / `get_profile_cdp`)
+and application-scoped installed plugin discovery and RPC bridging
+(`GET /plugins`, `POST /plugins/:id/call` / `list_plugins`, `call_plugin`) gated
+by the host's permission, license, proxy-delete and HTTP method policies. Native
+`LiveView` startup now explicitly attaches the editor session before capability
+probing and screencast startup, and `log` steps no longer self-redact their own
+diagnostic `text` parameter while still scrubbing recorded secrets.
 
 These are source integration facts. Rust compilation, actual Provider execution,
 macOS/Windows native behavior and restart recovery require separate verification.
@@ -451,3 +457,25 @@ Missing build configuration disables map picking with a clear message while
 keeping saved-address workflows available. Changing it requires a frontend
 rebuild, or a Vite restart during development. Actual Google service/native
 window verification remains separate from controlled browser checks.
+
+## Profiles toolbar batch creation
+
+`ProfileToolbar` renders `NewProfileButton` as a split Button Group (`split`)
+combining the existing single-profile creation button with an adjacent
+`ArchiveIcon` dropdown menu trigger (`profile.batchNew`). Expanding the menu
+offers **Batch add** (with a `TODO(batch-import)` placeholder comment in source
+for future batch import; no unimplemented menu entry is rendered). Selecting
+**Batch add** opens the same `ProfileFormDialog` and Provider adapters in batch
+mode (`1–100` profiles per batch, optional name prefix, sequential native
+creation with per-item `operationId` and stop-after-current control). Every
+created Profile gets a randomized, non-duplicate fingerprint tailored to the
+active Provider: ShardBrowser selects distinct compatible library presets,
+enriches hardware per item, assigns unique 31-bit seeds and forces `real_gpu:
+false`; CloakBrowser allocates unique `10000–99999` seeds and strips
+`nativeFingerprint`; AliasMode and Camoufox allocate unique 31-bit seeds and
+strip fixed GPU/WebGL/`nativeFingerprint` overrides; BitBrowser strips fixed
+per-device UA/GPU/host/MAC fields so the external provider randomizes each
+environment; AdsPower delegates fingerprint generation to its create API.
+Verification for this UI and adapter flow uses unit tests, jsdom Vitest specs,
+static class/contrast/i18n/lint checks, and no-emit TypeScript checking; native
+Tauri desktop execution and live provider acceptance remain separate checks.

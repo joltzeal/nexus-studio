@@ -25,6 +25,7 @@ import {
   RefreshIcon,
 } from '../../shared/icons'
 import { useT, type T } from '../../shared/i18n'
+import { toast } from '../../shared/model/toast'
 import { useListEndRoom } from '../../shared/ui/ListColumn'
 import { LoadingRows } from '../../shared/ui/ListStates'
 import {
@@ -163,7 +164,6 @@ export function PluginsPage({
   const [openedKey, setOpenedKey] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   const [replacing, setReplacing] = useState<MarketEntry | null>(null)
   const [removing, setRemoving] = useState<PluginView[]>([])
   const [storeOpen, setStoreOpen] = useState(false)
@@ -354,19 +354,20 @@ export function PluginsPage({
   ): Promise<boolean> {
     if (busy !== null) return false
     setBusy(key)
-    setError(null)
-    setNotice(null)
     try {
       await action()
-      if (success) setNotice(success)
+      if (success) toast.ok(success)
       try {
         await load()
       } catch (cause) {
-        setError(`操作已完成，刷新插件列表失败：${errorMessage(cause)}`)
+        toast.warn({
+          title: t('raccoon.plugins.actionDoneRefreshFailed'),
+          detail: cause,
+        })
       }
       return true
     } catch (cause) {
-      setError(errorMessage(cause))
+      toast.fail({ title: t('raccoon.plugins.actionFailed'), detail: cause })
       return false
     } finally {
       setBusy(null)
@@ -417,6 +418,9 @@ export function PluginsPage({
     try {
       setMarket(await pluginApi.setMarketStore(url))
       setStoreOpen(false)
+      toast.saved(
+        url ? t('raccoon.plugins.storeUrlSaved') : t('raccoon.plugins.storeUrlCleared'),
+      )
     } catch (cause) {
       setStoreError(errorMessage(cause))
     } finally {
@@ -431,6 +435,7 @@ export function PluginsPage({
       setLicenseError(validationError)
       return
     }
+    const targetName = licenseTarget.name
     setBusy(`license:${licenseTarget.id}`)
     setLicenseError(null)
     try {
@@ -444,10 +449,14 @@ export function PluginsPage({
         setLicenses((current) => ({ ...current, [licenseTarget.id]: activated }))
       }
       closeLicense()
+      toast.ok(t('raccoon.plugins.activatedNamed', { name: targetName }))
       try {
         await load()
       } catch (cause) {
-        setError(`插件已激活，刷新插件列表失败：${errorMessage(cause)}`)
+        toast.warn({
+          title: t('raccoon.plugins.activatedRefreshFailed'),
+          detail: cause,
+        })
       }
     } catch (cause) {
       setLicenseError(errorMessage(cause))
@@ -459,8 +468,6 @@ export function PluginsPage({
   async function updateAll() {
     if (!market?.storeUrl || busy !== null) return
     setBusy('update-all')
-    setError(null)
-    setNotice(null)
     try {
       const freshMarket = await pluginApi.refreshMarket()
       const [freshPlugins, freshLicenses] = await Promise.all([
@@ -489,10 +496,22 @@ export function PluginsPage({
           hasUsablePluginLicense(entry.licenseStatus.state),
       )
       const skipped = availableUpdates.length - candidates.length
+      if (candidates.length === 0) {
+        toast.info(
+          skipped > 0
+            ? `有 ${skipped} 个更新需要先激活插件`
+            : '当前没有可安装的更新',
+        )
+        return
+      }
+      const prog = toast.progress({
+        title: `正在更新 0/${candidates.length} 个插件`,
+        total: candidates.length,
+      })
       const failures: string[] = []
       let updated = 0
       for (const [index, entry] of candidates.entries()) {
-        setNotice(`正在更新 ${index + 1}/${candidates.length} / ${entry.name}`)
+        prog.update(index, `正在更新 ${index + 1}/${candidates.length} / ${entry.name}`)
         try {
           await pluginApi.installMarket(entry)
           updated++
@@ -506,17 +525,14 @@ export function PluginsPage({
       } catch (cause) {
         refreshFailure = `刷新插件列表失败：${errorMessage(cause)}`
       }
-      setNotice(
-        candidates.length === 0
-          ? skipped > 0
-            ? `有 ${skipped} 个更新需要先激活插件`
-            : '当前没有可安装的更新'
-          : `已更新 ${updated}/${candidates.length} 个插件${skipped > 0 ? `，另有 ${skipped} 个需要先激活` : ''}`,
-      )
       const messages = [...failures, ...(refreshFailure ? [refreshFailure] : [])]
-      if (messages.length > 0) setError(messages.join('；'))
+      prog.done({
+        title: `已更新 ${updated}/${candidates.length} 个插件${skipped > 0 ? `，另有 ${skipped} 个需要先激活` : ''}`,
+        detail: messages.length > 0 ? messages.join('；') : undefined,
+        failed: messages.length,
+      })
     } catch (cause) {
-      setError(errorMessage(cause))
+      toast.fail({ title: t('raccoon.plugins.batchUpdateFailed'), detail: cause })
     } finally {
       setBusy(null)
     }
@@ -579,11 +595,18 @@ export function PluginsPage({
 
   async function installBatchMarket() {
     if (batchMarketTargets.length === 0 || busy !== null) return
-    await run('batch-market', async () => {
+    setBusy('batch-market')
+    const total = batchMarketTargets.length
+    const prog = toast.progress({
+      title: `正在处理 0/${total} 个插件`,
+      total,
+    })
+    try {
       const failures: string[] = []
       let done = 0
-      for (const row of batchMarketTargets) {
+      for (const [index, row] of batchMarketTargets.entries()) {
         if (!row.market) continue
+        prog.update(index, `正在处理 ${index + 1}/${total} / ${row.name}`)
         try {
           await pluginApi.installMarket(row.market)
           done++
@@ -592,18 +615,35 @@ export function PluginsPage({
         }
       }
       setSelected(new Set())
-      setNotice(`已处理 ${done}/${batchMarketTargets.length} 个插件`)
-      if (failures.length > 0) throw new Error(failures.join('；'))
-    })
+      try {
+        await load()
+      } catch (cause) {
+        failures.push(`刷新插件列表失败：${errorMessage(cause)}`)
+      }
+      prog.done({
+        title: `已处理 ${done}/${total} 个插件`,
+        detail: failures.length > 0 ? failures.join('；') : undefined,
+        failed: failures.length,
+      })
+    } finally {
+      setBusy(null)
+    }
   }
 
   async function installBatchLocal() {
     if (batchLocalTargets.length === 0 || busy !== null) return
-    await run('batch-local', async () => {
+    setBusy('batch-local')
+    const total = batchLocalTargets.length
+    const prog = toast.progress({
+      title: `正在安装 0/${total} 个本地插件`,
+      total,
+    })
+    try {
       const failures: string[] = []
       let done = 0
-      for (const row of batchLocalTargets) {
+      for (const [index, row] of batchLocalTargets.entries()) {
         if (!row.plugin?.sourceDirectory) continue
+        prog.update(index, `正在安装 ${index + 1}/${total} / ${row.name}`)
         try {
           await pluginApi.installLocal(row.plugin.sourceDirectory)
           done++
@@ -612,9 +652,19 @@ export function PluginsPage({
         }
       }
       setSelected(new Set())
-      setNotice(`已安装 ${done}/${batchLocalTargets.length} 个本地插件`)
-      if (failures.length > 0) throw new Error(failures.join('；'))
-    })
+      try {
+        await load()
+      } catch (cause) {
+        failures.push(`刷新插件列表失败：${errorMessage(cause)}`)
+      }
+      prog.done({
+        title: `已安装 ${done}/${total} 个本地插件`,
+        detail: failures.length > 0 ? failures.join('；') : undefined,
+        failed: failures.length,
+      })
+    } finally {
+      setBusy(null)
+    }
   }
 
   function primaryAction(row: PluginRow) {
@@ -992,9 +1042,13 @@ export function PluginsPage({
               isLoading={busy === 'refresh'}
               disabled={busy !== null || !market?.storeUrl}
               onClick={() =>
-                void run('refresh', async () => {
-                  if (market?.storeUrl) setMarket(await pluginApi.refreshMarket())
-                })
+                void run(
+                  'refresh',
+                  async () => {
+                    if (market?.storeUrl) setMarket(await pluginApi.refreshMarket())
+                  },
+                  '已检查插件市场更新',
+                )
               }
             >
               {t('raccoon.plugins.checkUpdates')}
@@ -1068,33 +1122,13 @@ export function PluginsPage({
           </div>
         }
         notice={
-          <>
-            {error && (
-              <Alert
-                status="error"
-                variant="lighter"
-                className="mb-2"
-                onClose={() => setError(null)}
-              >
-                {error}
-              </Alert>
-            )}
-            {notice && (
-              <Alert
-                status="information"
-                variant="lighter"
-                className="mb-2"
-                onClose={() => setNotice(null)}
-              >
-                {notice}
-              </Alert>
-            )}
-            {market?.lastError && tab === 'market' && (
-              <Alert status="warning" variant="lighter" className="mb-2">
-                {market.lastError}
-              </Alert>
-            )}
-          </>
+          market?.lastError &&
+          tab === 'market' &&
+          (market.entries?.length ?? 0) === 0 ? (
+            <Alert status="warning" variant="lighter" className="mb-2">
+              {market.lastError}
+            </Alert>
+          ) : null
         }
         list={
           <>

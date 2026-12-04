@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { AgentBatchView } from '@nexus/plugin-sdk/agent'
 import {
-  Alert,
   Badge,
   Button,
   DataList,
@@ -49,7 +48,6 @@ export function BatchRuns({
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'ended'>('all')
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [bulkBusy, setBulkBusy] = useState(false)
-  const [bulkError, setBulkError] = useState<string | null>(null)
   const scope = useAgentRequestScope()
 
   const list = useAgentQuery(
@@ -100,7 +98,6 @@ export function BatchRuns({
     if (bulkBusy || !targets.length) return
     const current = scope.begin()
     setBulkBusy(true)
-    setBulkError(null)
     let confirmed = 0
     const failed: string[] = []
     try {
@@ -115,9 +112,10 @@ export function BatchRuns({
       if (!current()) return
       setAttempt((value) => value + 1)
       if (failed.length > 0) {
-        setBulkError(
-          `已确认 ${confirmed} 个批次；${failed.length} 个未确认（${failed[0]}）`,
-        )
+        toast.warn({
+          title: `已确认 ${confirmed} 个批次；${failed.length} 个未确认`,
+          detail: failed[0],
+        })
       } else {
         setSelected(new Set())
         toast.ok(`已对 ${confirmed} 个批次执行操作`)
@@ -239,17 +237,6 @@ export function BatchRuns({
         </PluginFilterRow>
       </div>
 
-      {(list.error || bulkError) && (
-        <Alert
-          status="error"
-          variant="lighter"
-          className="mb-2"
-          onClose={bulkError ? () => setBulkError(null) : undefined}
-        >
-          {bulkError ?? list.error}
-        </Alert>
-      )}
-
       <div className="relative flex min-h-0 flex-1 gap-panel">
         <ListColumn>
           <PluginBulkBar
@@ -293,6 +280,17 @@ export function BatchRuns({
           {list.loading && !list.data ? (
             <div className="list-tile flex flex-1 flex-col overflow-hidden">
               <LoadingRows rows={6} />
+            </div>
+          ) : list.error && !list.data ? (
+            <div className="list-tile flex flex-1 items-center justify-center">
+              <EmptyState
+                title="运行记录读取失败"
+                hint={list.error}
+                action={{
+                  label: '重试',
+                  onClick: () => setAttempt((value) => value + 1),
+                }}
+              />
             </div>
           ) : filtered.length === 0 ? (
             <div className="list-tile flex flex-1 items-center justify-center">

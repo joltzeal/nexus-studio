@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, DialogModal, Input } from '@proxyshard/shardx-ui-kit'
+import { toast } from '../../../shared/model/toast'
 import { accountsApi } from '../../../raccoon/plugins/vinted-accounts/api'
 import type { AccountAddressTarget } from '../../../raccoon/plugins/vinted-accounts/model'
 import { addressApi } from '../../../raccoon/plugins/address-generator/client'
@@ -29,7 +30,6 @@ export function LinkAccountDialog({
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [saved, setSaved] = useState(false)
   const [durable, setDurable] = useState(true)
   const task = usePluginTask()
   useEffect(() => {
@@ -61,24 +61,34 @@ export function LinkAccountDialog({
     const token = task.begin()
     setBusy(true)
     setError(null)
+    let savedOnce = false
     try {
       const result = await link(
         profile,
         pending,
         (item, nextDurable) => {
-          setSaved(true)
+          savedOnce = true
           onSaved(item, nextDurable)
         },
         () => task.current(token),
       )
       if (!task.current(token) || !result) return
       if (!result.addressDurable || !result.accountDurable) {
-        setError('已关联，但至少一个插件使用内存存储，退出后关系或地址会丢失')
-        setPending(null)
-      } else onClose()
+        toast.warn({
+          title: '已保存并关联账号地址',
+          detail: '至少一个插件使用内存存储，退出后关系或地址会丢失',
+        })
+      } else {
+        toast.ok('已保存并关联账号地址')
+      }
+      onClose()
     } catch (cause) {
-      if (task.current(token))
+      if (task.current(token)) {
+        if (savedOnce) {
+          toast.info('地址已保存；账号关联失败，可保留选择并重试')
+        }
         setError(cause instanceof Error ? cause.message : '关联失败，请核对后重试')
+      }
     } finally {
       task.release()
       if (task.current(token)) setBusy(false)
@@ -108,11 +118,6 @@ export function LinkAccountDialog({
         {error && (
           <Alert status="error" variant="lighter">
             {error}
-          </Alert>
-        )}
-        {saved && (
-          <Alert status="information" variant="lighter">
-            地址已经保存；账号关联失败时可以保留选择并重试
           </Alert>
         )}
         {!durable && (

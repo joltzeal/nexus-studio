@@ -164,12 +164,68 @@ const templateSettings = z.strictObject({
   extraLaunchArgs: z.string().max(8192).optional(),
 })
 
+const pluginId = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine(
+    (value) =>
+      value.trim() === value &&
+      value !== '.' &&
+      value !== '..' &&
+      !value.includes('/') &&
+      !value.includes('\\') &&
+      hasNoControlChars(value),
+    'Use a valid pluginId',
+  )
+const pluginMethod = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine(
+    (value) => value.trim() === value && hasNoControlChars(value),
+    'Use a valid plugin method name',
+  )
+const pluginCapability = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine(
+    (value) => value.trim() === value && hasNoControlChars(value),
+    'Use a valid plugin capability name',
+  )
+const pluginIdentity = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine(
+    (value) => value.trim().length > 0 && hasNoControlChars(value),
+    'Use a valid expectedIdentity',
+  )
+
 const text = (value) => ({
   content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
 })
 
 export function createServer(api) {
   const server = new McpServer({ name: 'raccoon-automation', version: '0.1.0' })
+  function appTool(name, description, inputSchema, handler) {
+    server.registerTool(name, { description, inputSchema }, async (args) => {
+      try {
+        return text(await handler(args))
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: error instanceof Error ? error.message : 'Automation request failed',
+            },
+          ],
+        }
+      }
+    })
+  }
   function tool(name, description, schema, handler) {
     server.registerTool(
       name,
@@ -196,31 +252,43 @@ export function createServer(api) {
     )
   }
 
-  server.registerTool(
+  appTool(
     'list_connections',
+    'List configured browser connections across Workspaces so the client can select an explicit connectionId.',
+    {},
+    () =>
+      typeof api.listConnections === 'function'
+        ? api.listConnections()
+        : api('/connections'),
+  )
+  appTool(
+    'list_plugins',
+    'List installed application-level Raccoon plugins, their runtime state, granted capabilities and HTTP-callable RPC methods.',
+    {},
+    () => (typeof api.listPlugins === 'function' ? api.listPlugins() : api('/plugins')),
+  )
+  appTool(
+    'call_plugin',
+    'Invoke an installed Raccoon plugin RPC method (for example studio.email or studio.sim8) through the host permission and license boundary. Omit capability only when the plugin has a single granted capability.',
     {
-      description:
-        'List configured browser connections across Workspaces so the client can select an explicit connectionId.',
-      inputSchema: {},
+      pluginId,
+      method: pluginMethod,
+      capability: pluginCapability.optional(),
+      payload: z.unknown().optional(),
+      deadlineMs: z.number().int().min(1_000).max(120_000).optional(),
+      expectedIdentity: pluginIdentity.optional(),
     },
-    async () => {
-      try {
-        return text(
-          typeof api.listConnections === 'function'
-            ? await api.listConnections()
-            : await api('/connections'),
-        )
-      } catch (error) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: error instanceof Error ? error.message : 'Automation request failed',
-            },
-          ],
-        }
+    ({ pluginId, method, capability, payload, deadlineMs, expectedIdentity }) => {
+      const body = {
+        method,
+        ...(capability !== undefined ? { capability } : {}),
+        ...(payload !== undefined ? { payload } : {}),
+        ...(deadlineMs !== undefined ? { deadlineMs } : {}),
+        ...(expectedIdentity !== undefined ? { expectedIdentity } : {}),
       }
+      return typeof api.callPlugin === 'function'
+        ? api.callPlugin(pluginId, body)
+        : api(`/plugins/${encodeURIComponent(pluginId)}/call`, { method: 'POST', body })
     },
   )
 
@@ -684,6 +752,12 @@ export function createServer(api) {
         method: 'POST',
         body,
       }),
+  )
+  tool(
+    'get_profile_cdp',
+    'Read the live CDP endpoint (port, http_url, web_socket_debugger_url) for an already-running Profile in the specified Workspace.',
+    { id },
+    ({ connectionId, id }) => api(`${profilePath(id)}/cdp`, { connectionId }),
   )
   tool(
     'list_running_profiles',

@@ -129,17 +129,18 @@ it('publishes the selected signed catalog after its verified package', async () 
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
       )
     const summary = dryRun()
-    expect(summary).toContain(`nexus-studio-market/${path}`)
-    expect(summary).toContain('nexus-studio-market/catalog-v2.json')
-    expect(summary).not.toContain('nexus-studio-market/catalog.json')
-    expect(summary.indexOf(`nexus-studio-market/${path}`)).toBeLessThan(
-      summary.indexOf('nexus-studio-market/catalog-v2.json'),
-    )
+    const packageUpload = `objects upload ${path} --bucket-name nexus-studio-market`
+    const catalogUpload =
+      'objects upload catalog-v2.json --bucket-name nexus-studio-market'
+    expect(summary).toContain(packageUpload)
+    expect(summary).toContain(catalogUpload)
+    expect(summary).not.toContain('objects upload catalog.json')
+    expect(summary.indexOf(packageUpload)).toBeLessThan(summary.indexOf(catalogUpload))
 
     const signed = JSON.parse(await readFile(output, 'utf8'))
     signed.plugins = []
     await writeFile(output, JSON.stringify(signed))
-    expect(dryRun()).toContain(`nexus-studio-market/${path}`)
+    expect(dryRun()).toContain(packageUpload)
 
     await writeFile(join(folder, path), Buffer.from('wrong bytes!'))
     expect(() => dryRun()).toThrow(/SHA-256/)

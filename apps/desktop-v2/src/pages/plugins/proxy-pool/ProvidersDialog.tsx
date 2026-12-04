@@ -13,7 +13,7 @@ import type {
   ProxySiteDefinition,
 } from '@nexus/plugin-contracts/proxy-pool'
 import type { RaccoonWindow } from '../../../raccoon/profile-metadata'
-import { errorMessage } from '../../../raccoon/plugins/proxy-pool/model'
+import { toast } from '../../../shared/model/toast'
 import {
   PROXY_PRODUCT_LABELS,
   proxySiteApi,
@@ -62,9 +62,7 @@ export function ProvidersDialog({
   const [editor, setEditor] = useState<Editor | null>(null)
   const [deleting, setDeleting] = useState<Deletion | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
-  const [warnings, setWarnings] = useState<string[]>([])
+  const [loadFailed, setLoadFailed] = useState(false)
   const mounted = useRef(false)
   const sequence = useRef(0)
   const working = useRef(false)
@@ -77,6 +75,7 @@ export function ProvidersDialog({
       proxySiteApi.subscriptions(),
     ])
     if (!mounted.current || sequence.current !== request) return
+    setLoadFailed(false)
     setSnapshot({ providers, accounts, subscriptions })
     setAccountId((current) =>
       accounts.some((account) => account.id === current)
@@ -94,11 +93,12 @@ export function ProvidersDialog({
     if (working.current) return
     working.current = true
     setBusy(true)
-    setError(null)
     try {
       await action()
     } catch (cause) {
-      if (mounted.current) setError(errorMessage(cause))
+      if (mounted.current) {
+        toast.fail({ title: '代理服务商操作失败', detail: cause })
+      }
     } finally {
       working.current = false
       if (mounted.current) setBusy(false)
@@ -109,7 +109,10 @@ export function ProvidersDialog({
     mounted.current = true
     const request = sequence.current + 1
     void refresh().catch((cause) => {
-      if (mounted.current && sequence.current === request) setError(errorMessage(cause))
+      if (mounted.current && sequence.current === request) {
+        setLoadFailed(true)
+        toast.fail({ title: '读取代理服务商失败', detail: cause })
+      }
     })
     return () => {
       mounted.current = false
@@ -140,8 +143,7 @@ export function ProvidersDialog({
 
   function saved(message: string) {
     setEditor(null)
-    setWarnings([])
-    setNotice(message)
+    toast.saved(message)
     onInventoryChanged()
     void run(refresh)
   }
@@ -176,8 +178,6 @@ export function ProvidersDialog({
                 }))}
                 onChange={(id) => {
                   setAccountId(id)
-                  setNotice(null)
-                  setWarnings([])
                 }}
               />
             )}
@@ -217,7 +217,13 @@ export function ProvidersDialog({
               重新读取
             </Button>
           </div>
-          {!snapshot && !error && <p role="status">正在读取服务商接入…</p>}
+          {!snapshot && !loadFailed && <p role="status">正在读取服务商接入…</p>}
+          {!snapshot && loadFailed && (
+            <EmptyState
+              title="服务商接入读取失败"
+              action={{ label: '重新读取', onClick: () => void run(refresh) }}
+            />
+          )}
           {snapshot && !account && <EmptyState title="尚未配置代理服务商" />}
           {account && provider && (
             <>
@@ -247,14 +253,17 @@ export function ProvidersDialog({
                     disabled={busy || !account.enabled || !account.hasApiKey}
                     onClick={() =>
                       void run(async () => {
-                        setNotice(null)
-                        setWarnings([])
                         const result = await proxySiteApi.sync(account.id)
                         if (!mounted.current) return
-                        setNotice(
-                          `已同步 ${result.subscriptions} 个套餐、${result.endpoints} 个代理入口`,
-                        )
-                        setWarnings(result.warnings)
+                        const summary = `已同步 ${result.subscriptions} 个套餐、${result.endpoints} 个代理入口`
+                        if (result.warnings.length > 0) {
+                          toast.warn({
+                            title: summary,
+                            detail: result.warnings.join('。'),
+                          })
+                        } else {
+                          toast.ok(summary)
+                        }
                         onInventoryChanged()
                         await refresh()
                       })
@@ -361,21 +370,6 @@ export function ProvidersDialog({
               )}
             </>
           )}
-          {notice && (
-            <Alert status="information" variant="lighter">
-              {notice}
-            </Alert>
-          )}
-          {warnings.length > 0 && (
-            <Alert status="warning" variant="lighter">
-              {warnings.join('。')}
-            </Alert>
-          )}
-          {error && (
-            <Alert status="error" variant="lighter">
-              {error}
-            </Alert>
-          )}
         </div>
       </Modal>
       {editor?.kind === 'account' && (
@@ -442,12 +436,11 @@ export function ProvidersDialog({
             else await proxySiteApi.deleteSubscription(target.id)
             if (!mounted.current) return
             setDeleting(null)
-            setNotice(
+            toast.ok(
               released > 0
                 ? `已删除，并自动释放 ${released} 个配置的代理绑定`
                 : '已删除',
             )
-            setWarnings([])
             onInventoryChanged()
             await refresh()
           })

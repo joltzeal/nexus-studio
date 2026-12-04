@@ -12,6 +12,7 @@ import {
   Switch,
 } from '@proxyshard/shardx-ui-kit'
 import { proxyPoolApi } from '../../../raccoon/plugins/proxy-pool/api'
+import { toast } from '../../../shared/model/toast'
 import {
   dateTime,
   errorMessage,
@@ -42,8 +43,7 @@ export function ProxySubscriptionDialog({
   const [preferred, setPreferred] = useState('auto')
   const [includeDirect, setIncludeDirect] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [formError, setFormError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<Subscription | null>(null)
   const [preview, setPreview] = useState<{
     name: string
@@ -64,7 +64,9 @@ export function ProxySubscriptionDialog({
         }
       })
       .catch((cause) => {
-        if (mounted.current) setError(errorMessage(cause))
+        if (mounted.current) {
+          toast.fail({ title: '读取 Clash 订阅失败', detail: cause })
+        }
       })
     return () => {
       mounted.current = false
@@ -82,12 +84,12 @@ export function ProxySubscriptionDialog({
   async function run(action: () => Promise<void>) {
     if (busy) return
     setBusy(true)
-    setError(null)
-    setNotice(null)
     try {
       await action()
     } catch (cause) {
-      if (mounted.current) setError(errorMessage(cause))
+      if (mounted.current) {
+        toast.fail({ title: 'Clash 订阅操作失败', detail: cause })
+      }
     } finally {
       if (mounted.current) setBusy(false)
     }
@@ -95,18 +97,20 @@ export function ProxySubscriptionDialog({
 
   async function create() {
     if (!name.trim() || !groupName.trim()) {
-      setError('请填写订阅名称和 Clash 分组名')
+      setFormError('请填写订阅名称和 Clash 分组名')
       return
     }
     if (sourceMode === 'selected' && selectedIds.length === 0) {
-      setError('请先在库存中选择代理')
+      setFormError('请先在库存中选择代理')
       return
     }
     if (sourceMode === 'groups' && pickedGroups.length === 0) {
-      setError('请选择至少一个分组')
+      setFormError('请选择至少一个分组')
       return
     }
-    await run(async () => {
+    setBusy(true)
+    setFormError(null)
+    try {
       await proxyPoolApi.createSubscription({
         name: name.trim(),
         enabled: true,
@@ -119,13 +123,17 @@ export function ProxySubscriptionDialog({
       })
       setCreating(false)
       setName('')
-      setNotice('订阅已创建')
+      toast.ok('订阅已创建')
       try {
         await refresh()
-      } catch {
-        setError('订阅已创建，列表刷新失败，请重新读取')
+      } catch (cause) {
+        toast.warn({ title: '订阅已创建，列表刷新失败', detail: cause })
       }
-    })
+    } catch (cause) {
+      if (mounted.current) setFormError(errorMessage(cause))
+    } finally {
+      if (mounted.current) setBusy(false)
+    }
   }
 
   return (
@@ -151,16 +159,6 @@ export function ProxySubscriptionDialog({
         }
       >
         <div className="flex flex-col gap-4">
-          {error && (
-            <Alert status="error" variant="lighter">
-              {error}
-            </Alert>
-          )}
-          {notice && (
-            <Alert status="information" variant="lighter">
-              {notice}
-            </Alert>
-          )}
           <div className="flex items-center justify-between gap-4">
             <span className="text-secondary tabular-nums text-text-sub-600">
               {loaded ? `${items.length} 个订阅` : '正在读取订阅'}
@@ -175,7 +173,14 @@ export function ProxySubscriptionDialog({
               >
                 刷新
               </Button>
-              <Button size="xsmall" disabled={busy} onClick={() => setCreating(true)}>
+              <Button
+                size="xsmall"
+                disabled={busy}
+                onClick={() => {
+                  setFormError(null)
+                  setCreating(true)
+                }}
+              >
                 新建订阅
               </Button>
             </div>
@@ -221,9 +226,9 @@ export function ProxySubscriptionDialog({
                   onClick={() =>
                     void run(async () => {
                       const data = await proxyPoolApi.exportSubscription(item.id)
-                      setNotice(
-                        `已生成 ${data.filename}，${data.nodeCount} 个节点，${data.bytes} 字节。文件位于插件私有目录 ${data.handle}，包含明文密码`,
-                      )
+                      toast.ok(`已生成 ${data.filename}`, {
+                        detail: `${data.nodeCount} 个节点（${data.bytes} B），保存在插件私有目录 ${data.handle}`,
+                      })
                     })
                   }
                 >
@@ -242,13 +247,13 @@ export function ProxySubscriptionDialog({
                         item.id,
                         selectedIds,
                       )
-                      setNotice(
+                      toast.ok(
                         `已追加 ${data.added} 个节点，重复 ${data.duplicates} 个，现有 ${data.total} 个节点`,
                       )
                       try {
                         await refresh()
-                      } catch {
-                        setError('追加已完成，列表刷新失败，请重新读取')
+                      } catch (cause) {
+                        toast.warn({ title: '追加已完成，列表刷新失败', detail: cause })
                       }
                     })
                   }
@@ -289,9 +294,9 @@ export function ProxySubscriptionDialog({
           }}
         >
           <fieldset disabled={busy} className="flex flex-col gap-4 py-4">
-            {error && (
+            {formError && (
               <Alert status="error" variant="lighter">
-                {error}
+                {formError}
               </Alert>
             )}
             <Input
@@ -406,11 +411,11 @@ export function ProxySubscriptionDialog({
             void run(async () => {
               await proxyPoolApi.deleteSubscription(deleting.id)
               setDeleting(null)
-              setNotice('订阅已删除')
+              toast.ok('订阅已删除')
               try {
                 await refresh()
-              } catch {
-                setError('订阅已删除，列表刷新失败，请重新读取')
+              } catch (cause) {
+                toast.warn({ title: '订阅已删除，列表刷新失败', detail: cause })
               }
             })
         }}

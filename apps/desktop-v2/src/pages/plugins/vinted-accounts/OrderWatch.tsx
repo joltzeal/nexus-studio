@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Input, Modal, Select } from '@proxyshard/shardx-ui-kit'
+import { toast } from '../../../shared/model/toast'
 import { usePluginCatalog } from '../../../raccoon/plugins/catalog'
 import {
   ACCOUNT_PLUGIN_ID,
@@ -63,7 +64,6 @@ export function OrderWatch({
       soldCount: number
     }[]
   >([])
-  const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const settingsRevision = useRef(0)
   const historyAccount = useRef<string | null>(null)
@@ -83,12 +83,12 @@ export function OrderWatch({
     async (operation: (current: CurrentOrderWatchTask) => Promise<void>) => {
       await session.run(async (current) => {
         setBusy(true)
-        setError(null)
         try {
           await operation(current)
         } catch (cause) {
-          if (current())
-            setError(cause instanceof Error ? cause.message : '商品监控操作失败')
+          if (current()) {
+            toast.fail({ title: '商品监控操作失败', detail: cause })
+          }
         } finally {
           if (current()) setBusy(false)
         }
@@ -121,7 +121,6 @@ export function OrderWatch({
     setItems([])
     setHistory(null)
     setDetail(null)
-    setError(null)
     setBusy(false)
     settingsRevision.current = 0
     historyAccount.current = null
@@ -154,7 +153,10 @@ export function OrderWatch({
     const revision = settingsRevision.current
     await runTask(async (current) => {
       const result = await accountsApi.saveOrderWatchSettings(input)
-      if (current() && settingsRevision.current === revision) setSettings(result)
+      if (current() && settingsRevision.current === revision) {
+        setSettings(result)
+        toast.saved('商品监控设置已保存')
+      }
     })
   }
   const refresh = () => runTask(readWatchState)
@@ -217,11 +219,6 @@ export function OrderWatch({
         {!available && (
           <Alert status="information" variant="lighter">
             账号池插件当前不可用，监控页面已停止刷新。
-          </Alert>
-        )}
-        {error && (
-          <Alert status="error" variant="lighter">
-            {error}
           </Alert>
         )}
         {settings && (

@@ -771,6 +771,7 @@ export function VirtualCardsPage({
       setTagFacets(res.facets.businessTags)
       setStorageDurable(res.storageDurable)
       setLoadedOnce(true)
+      setError(null)
       setSelectedIds((prev) => {
         if (prev.size === 0) return prev
         const valid = new Set(res.items.map((c) => c.id))
@@ -782,6 +783,7 @@ export function VirtualCardsPage({
       })
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '虚拟卡列表读取失败')
+      toast.fail({ title: '虚拟卡列表读取失败', detail: cause })
     } finally {
       setLoading(false)
     }
@@ -1398,16 +1400,6 @@ export function VirtualCardsPage({
                 当前虚拟卡运行在内存存储模式，关闭应用后数据不会保留。
               </Alert>
             )}
-            {error && (
-              <Alert
-                status="error"
-                variant="lighter"
-                className="mb-2"
-                onClose={() => setError(null)}
-              >
-                {error}
-              </Alert>
-            )}
 
             <PluginBulkBar
               count={selectedIds.size}
@@ -1479,8 +1471,25 @@ export function VirtualCardsPage({
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
               <DataList
                 aria-label="虚拟卡列表"
-                status={!loadedOnce && loading ? 'loading' : 'ready'}
+                status={
+                  !loadedOnce && loading
+                    ? 'loading'
+                    : !loadedOnce && error
+                      ? 'error'
+                      : 'ready'
+                }
                 loading={<LoadingRows inGrid />}
+                error={
+                  <EmptyState
+                    icon={<NavExtensionsIcon />}
+                    title="虚拟卡列表读取失败"
+                    hint={error ?? undefined}
+                    action={{
+                      label: '重试',
+                      onClick: () => void refresh(),
+                    }}
+                  />
+                }
                 items={list.items}
                 columns={list.columns}
                 layout={dataListLayout}

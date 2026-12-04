@@ -58,7 +58,6 @@ import { GenerateDialog } from './GenerateDialog'
 import { ProvidersDialog } from './ProvidersDialog'
 import { RecordDetail, RecordPeek } from './RecordDetail'
 import { RecordImage } from './RecordImage'
-import { Failure } from './fields'
 import { HistoryFilters } from './HistoryFilters'
 import { PluginRowAction } from '../PluginRowAction'
 import {
@@ -140,7 +139,6 @@ function AiImageContent({
     PRODUCT_IMPORT_METHODS.every((method) => product.methods.includes(method))
   const [catalog, setCatalog] = useState<ProviderCatalog | null>(null)
   const [presets, setPresets] = useState<ScenePreset[]>([])
-  const [loadError, setLoadError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState<RecordKind | 'all'>('all')
   const [filter, setFilter] = useState('all')
@@ -185,10 +183,10 @@ function AiImageContent({
       if (!active.current || revision !== catalogRequest.current) return
       setCatalog(next)
       setPresets(scenes.presets)
-      setLoadError(null)
     } catch (cause) {
-      if (active.current && revision === catalogRequest.current)
-        setLoadError(message(cause))
+      if (active.current && revision === catalogRequest.current) {
+        toast.fail({ title: '读取模型配置失败', detail: message(cause) })
+      }
       throw cause
     }
   }, [])
@@ -550,7 +548,16 @@ function AiImageContent({
         }}
         status={!rows ? 'loading' : rows.error ? 'error' : 'ready'}
         loading={<LoadingRows rowHeight={56} inGrid />}
-        error={<Failure error={rows?.error ?? null} />}
+        error={
+          <EmptyState
+            title="生成记录读取失败"
+            hint={rows?.error ?? undefined}
+            action={{
+              label: '重试',
+              onClick: () => setEpoch((current) => current + 1),
+            }}
+          />
+        }
         empty={
           <EmptyState title="没有匹配的生成记录" hint="调整筛选，或创建新的生图任务" />
         }
@@ -588,7 +595,6 @@ function AiImageContent({
 
   const noticesNode = (
     <>
-      <Failure error={loadError} />
       {catalog && !catalog.storageDurable && (
         <Alert status="warning" variant="lighter" className="mb-2">
           插件存储仅本次运行有效，重启不会保留任务和配置
