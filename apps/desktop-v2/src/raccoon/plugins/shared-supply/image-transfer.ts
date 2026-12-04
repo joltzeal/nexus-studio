@@ -34,12 +34,12 @@ function imageError(error: unknown): Error {
   if (text === TRANSFER_ERROR) return new Error(text)
   if (/未声明该方法|不支持该方法/.test(text))
     return new Error('请更新共享货源插件后重试图片加载。')
-  if (/TIMEOUT|超时/.test(text)) return new Error('图片加载超时，请检查应用代理后重试。')
+  if (/TIMEOUT|超时/.test(text)) return new Error('图片加载超时，请检查本机网络后重试。')
   if (/RATE_LIMITED|频繁|缓存已满/.test(text))
     return new Error('图片请求较多，请稍后重试。')
   if (/超过.*上限/.test(text)) return new Error('图片超过 8 MiB 上限。')
   if (/类型|格式|内容/.test(text)) return new Error('图片内容或格式不受支持。')
-  return new Error('图片加载失败，请检查网络和应用代理后重试。')
+  return new Error('图片加载失败，请检查本机网络连接后重试。')
 }
 
 export function createSupplyImageReader(rpc: SupplyRpc) {

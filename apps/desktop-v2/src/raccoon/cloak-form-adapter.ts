@@ -21,6 +21,7 @@ import { loadNativeProfileDefaults } from './settings-api'
 import { cancelNativeProfileFormOpen } from './profile-form-adapter'
 import { cancelBitProfileFormOpen } from './bit-form-adapter'
 import { cancelOtherProfileFormOpen } from './other-provider-form-adapter'
+import { cancelAliasModeProfileFormOpen } from './aliasmode-form-adapter'
 import { cancelCamoufoxProfileFormOpen } from './camoufox-form-adapter'
 import { workspace } from './store'
 import { nativeTagApi } from './tag-api'
@@ -201,6 +202,7 @@ export async function openCloakProfileForm(
   cancelNativeProfileFormOpen()
   cancelBitProfileFormOpen()
   cancelOtherProfileFormOpen()
+  cancelAliasModeProfileFormOpen()
   cancelCamoufoxProfileFormOpen()
   const request = ++opening
   const connectionId = workspace.state.connectionId

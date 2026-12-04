@@ -10,9 +10,31 @@ import { toast } from '../shared/model/toast'
 import { proxyPoolApi } from './plugins/proxy-pool/api'
 import type { ProxyRow } from './plugins/proxy-pool/model'
 import { useProxyPoolCache } from './plugins/proxy-pool/pool-cache'
-import { poolDefaultChoice, poolProxyEndpoint } from './profile-proxy'
+import {
+  isPoolProxyChoice,
+  poolDefaultChoice,
+  poolProxyEndpoint,
+} from './profile-proxy'
 import { isNativeRaccoon } from './runtime'
 import { workspace } from './store'
+
+const UNRESOLVED_PROXY_HOST = 'unresolved.invalid'
+
+function isRealLibraryProxy(proxy: ProxyEntry | null): proxy is ProxyEntry {
+  return Boolean(
+    proxy &&
+    proxy.host &&
+    proxy.host.trim().toLowerCase() !== UNRESOLVED_PROXY_HOST &&
+    !proxy.id.startsWith('plugin:'),
+  )
+}
+
+function isUsableProxyUrl(url: string | null | undefined): url is string {
+  if (!url) return false
+  const trimmed = url.trim()
+  if (!trimmed) return false
+  return !/^https?:\/\/unresolved\.invalid(?::\d+)?(?:\/|$)/i.test(trimmed)
+}
 
 function bracketHost(host: string): string {
   const trimmed = host.trim()
@@ -50,16 +72,11 @@ export function canCopyProfileProxyUrl(
 ): boolean {
   if (isProtected(profile)) return false
   if (profileRefusal(profile, 'take_out')) return false
-  if (proxy) return true
-  if (
-    poolProxyEndpoint(profile.proxy_id) !== null ||
-    profile.proxy_id === poolDefaultChoice
-  ) {
-    return true
-  }
+  if (isPoolProxyChoice(profile.proxy_id)) return true
+  if (isRealLibraryProxy(proxy)) return true
   if (isNativeRaccoon()) {
     const nativeWindow = workspace.state.profiles.find((row) => row.id === profile.id)
-    if (nativeWindow?.proxy?.trim()) return true
+    if (isUsableProxyUrl(nativeWindow?.proxy)) return true
   }
   return false
 }
@@ -78,12 +95,7 @@ export async function copyProfileProxyUrl(
   try {
     let url: string | null = null
 
-    if (proxy) {
-      url = formatLibraryProxyUrl(proxy)
-    } else if (
-      poolProxyEndpoint(profile.proxy_id) !== null ||
-      profile.proxy_id === poolDefaultChoice
-    ) {
+    if (isPoolProxyChoice(profile.proxy_id)) {
       const explicitEndpoint = poolProxyEndpoint(profile.proxy_id)
       let targetId =
         explicitEndpoint !== null
@@ -102,22 +114,26 @@ export async function copyProfileProxyUrl(
         return
       }
       const exported = await proxyPoolApi.exportUrls([targetId], null).catch(() => null)
-      if (exported?.urls[0]) {
-        url = exported.urls[0]
+      if (isUsableProxyUrl(exported?.urls[0])) {
+        url = exported.urls[0].trim()
       } else {
         const cached =
           useProxyPoolCache.getState().endpointsById.get(targetId) ??
           (await proxyPoolApi.get(Number(targetId)).catch(() => null))
-        if (cached) url = formatPoolRowProxyUrl(cached)
+        if (cached && cached.host.trim().toLowerCase() !== UNRESOLVED_PROXY_HOST) {
+          url = formatPoolRowProxyUrl(cached)
+        }
       }
+    } else if (isRealLibraryProxy(proxy)) {
+      url = formatLibraryProxyUrl(proxy)
     } else if (isNativeRaccoon()) {
       const nativeWindow = workspace.state.profiles.find((row) => row.id === profile.id)
-      if (nativeWindow?.proxy?.trim()) {
+      if (isUsableProxyUrl(nativeWindow?.proxy)) {
         url = nativeWindow.proxy.trim()
       }
     }
 
-    if (!url) {
+    if (!isUsableProxyUrl(url)) {
       toast.fail({
         title: t('commands.copyFailed'),
         detail: t('raccoon.proxyCopy.unavailable'),

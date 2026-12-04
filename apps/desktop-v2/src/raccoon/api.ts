@@ -89,6 +89,36 @@ export type ShardKernelRelease = {
   platform: string
   checkedAt: number
 }
+export type AliasFontDownload = {
+  phase:
+    | 'idle'
+    | 'preparing'
+    | 'downloading'
+    | 'extracting'
+    | 'verifying'
+    | 'cancelling'
+    | 'cancelled'
+    | 'ready'
+    | 'failed'
+  receivedBytes: number
+  totalBytes: number | null
+  percent: number | null
+  error: string | null
+}
+export type AliasFontPackItem = {
+  os: 'windows' | 'macos' | 'linux'
+  asset: string
+  sizeBytes: number
+  fileCount: number
+  nativeHost: boolean
+  installed: boolean
+  downloading: boolean
+  download: AliasFontDownload
+}
+export type AliasFontPackStatus = {
+  hostOs: string
+  packs: AliasFontPackItem[]
+}
 export type ShardFingerprintStatus = {
   phase:
     | 'idle'
@@ -167,6 +197,114 @@ export function isCamoufoxVersion(value: unknown): value is string {
     }
   }
   return true
+}
+
+export function isAliasModeChromiumVersion(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64) return false
+  const match = /^(\d{3,9})\.(\d{1,9})\.(\d{1,9})\.(\d{1,9})-aliasmode\.(\d{1,9})$/.exec(
+    value,
+  )
+  return Boolean(match && Number(match[1]) >= 100)
+}
+
+export function isAliasModeFirefoxVersion(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 80) return false
+  if (!value.startsWith('aliasmode-runtime-')) return false
+  const body = value.slice('aliasmode-runtime-'.length)
+  const revIndex = body.lastIndexOf('-r')
+  if (revIndex <= 0) return false
+  const coreAndPre = body.slice(0, revIndex)
+  const rev = body.slice(revIndex + 2)
+  if (!/^\d{1,9}$/.test(rev)) return false
+  return isCamoufoxVersion(coreAndPre)
+}
+
+function aliasmodeKernelRelease(
+  value: unknown,
+  engine: 'chromium' | 'firefox',
+): ShardKernelRelease {
+  if (!value || typeof value !== 'object') throw new Error('内核版本信息格式无效')
+  const row = value as Record<string, unknown>
+  const valid =
+    engine === 'firefox'
+      ? isAliasModeFirefoxVersion(row.version)
+      : isAliasModeChromiumVersion(row.version)
+  if (
+    typeof row.version !== 'string' ||
+    !valid ||
+    typeof row.platform !== 'string' ||
+    !row.platform ||
+    typeof row.checkedAt !== 'number' ||
+    !Number.isSafeInteger(row.checkedAt) ||
+    row.checkedAt <= 0
+  )
+    throw new Error('内核版本信息格式无效')
+  return {
+    version: row.version,
+    platform: row.platform,
+    checkedAt: row.checkedAt,
+  }
+}
+
+function aliasmodeFontPackStatus(value: unknown): AliasFontPackStatus {
+  if (!value || typeof value !== 'object') throw new Error('字体包状态返回格式无效')
+  const row = value as Record<string, unknown>
+  if (typeof row.hostOs !== 'string' || !Array.isArray(row.packs))
+    throw new Error('字体包状态返回格式无效')
+  const packs: AliasFontPackItem[] = row.packs.map((entry) => {
+    if (!entry || typeof entry !== 'object') throw new Error('字体包条目格式无效')
+    const item = entry as Record<string, unknown>
+    const dl = item.download
+    if (
+      !['windows', 'macos', 'linux'].includes(String(item.os)) ||
+      typeof item.asset !== 'string' ||
+      typeof item.sizeBytes !== 'number' ||
+      typeof item.fileCount !== 'number' ||
+      typeof item.nativeHost !== 'boolean' ||
+      typeof item.installed !== 'boolean' ||
+      typeof item.downloading !== 'boolean' ||
+      !dl ||
+      typeof dl !== 'object'
+    )
+      throw new Error('字体包条目格式无效')
+    const job = dl as Record<string, unknown>
+    if (
+      typeof job.phase !== 'string' ||
+      ![
+        'idle',
+        'preparing',
+        'downloading',
+        'extracting',
+        'verifying',
+        'cancelling',
+        'cancelled',
+        'ready',
+        'failed',
+      ].includes(job.phase) ||
+      typeof job.receivedBytes !== 'number' ||
+      (job.totalBytes !== null && typeof job.totalBytes !== 'number') ||
+      (job.percent !== null && typeof job.percent !== 'number') ||
+      (job.error !== null && typeof job.error !== 'string')
+    )
+      throw new Error('字体包下载状态格式无效')
+    return {
+      os: item.os as AliasFontPackItem['os'],
+      asset: item.asset,
+      sizeBytes: item.sizeBytes,
+      fileCount: item.fileCount,
+      nativeHost: item.nativeHost,
+      installed: item.installed,
+      downloading: item.downloading,
+      download: {
+        phase: job.phase as AliasFontDownload['phase'],
+        receivedBytes: job.receivedBytes,
+        totalBytes: job.totalBytes as number | null,
+        percent: job.percent as number | null,
+        error: job.error as string | null,
+      },
+    }
+  })
+  return { hostOs: row.hostOs, packs }
 }
 
 function shardKernelRelease(value: unknown): ShardKernelRelease {
@@ -490,6 +628,27 @@ export const nativeApi = {
         case 'camoufox_kernel_ensure':
           if (typeof value !== 'string' || !isCamoufoxVersion(value))
             throw new Error('内核准备回执无效')
+          return value
+        case 'aliasmode_kernel_status':
+          return kernels(value)
+        case 'aliasmode_kernel_check_latest':
+          return aliasmodeKernelRelease(
+            value,
+            args?.engine === 'firefox' ? 'firefox' : 'chromium',
+          )
+        case 'aliasmode_kernel_ensure': {
+          const valid =
+            args?.engine === 'firefox'
+              ? isAliasModeFirefoxVersion(value)
+              : isAliasModeChromiumVersion(value)
+          if (typeof value !== 'string' || !valid) throw new Error('内核准备回执无效')
+          return value
+        }
+        case 'aliasmode_font_pack_status':
+          return aliasmodeFontPackStatus(value)
+        case 'aliasmode_font_pack_ensure':
+          if (typeof value !== 'string' || !value.trim())
+            throw new Error('字体包准备回执无效')
           return value
         case 'shardbrowser_fingerprint_status':
           return shardFingerprintStatus(value)

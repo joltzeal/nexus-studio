@@ -109,18 +109,18 @@ rtk proxy pnpm run market:publish --catalog catalog-v2.json --dry-run
 
 | 插件 ID                    | 包版本  | 插件最低主程序版本 | 付费门禁 |
 | -------------------------- | ------- | ------------------ | -------- |
-| `studio.account-pool`      | `1.0.0` | `0.2.15`           | 是       |
-| `studio.address-generator` | `1.3.0` | `0.1.43`           | 是       |
-| `studio.ai-image`          | `1.6.5` | `0.1.38`           | 是       |
-| `studio.email`             | `1.2.1` | `0.1.35`           | 是       |
-| `studio.products`          | `1.1.1` | `0.1.35`           | 是       |
-| `studio.proxy-pool`        | `1.3.2` | `0.1.35`           | 是       |
-| `studio.sales-agent`       | `1.1.2` | `0.1.35`           | 是       |
-| `studio.shared-supply`     | `1.0.3` | `0.1.35`           | 是       |
-| `studio.sim8`              | `1.0.6` | `0.1.35`           | 是       |
-| `studio.vinted-accounts`   | `1.6.0` | `0.1.43`           | 是       |
-| `studio.vinted-monitor`    | `1.1.5` | `0.1.35`           | 是       |
-| `studio.virtual-cards`     | `1.0.0` | `0.2.15`           | 是       |
-| `studio.window-sync`       | `1.0.2` | `0.1.35`           | 是       |
+| `studio.account-pool`      | `1.0.1` | `0.2.15`           | 是       |
+| `studio.address-generator` | `1.3.2` | `0.1.43`           | 是       |
+| `studio.ai-image`          | `1.6.6` | `0.1.38`           | 是       |
+| `studio.email`             | `1.3.0` | `0.1.35`           | 是       |
+| `studio.products`          | `1.1.2` | `0.1.35`           | 是       |
+| `studio.proxy-pool`        | `1.3.3` | `0.1.35`           | 是       |
+| `studio.sales-agent`       | `1.1.3` | `0.1.35`           | 是       |
+| `studio.shared-supply`     | `1.0.4` | `0.1.35`           | 是       |
+| `studio.sim8`              | `1.0.7` | `0.1.35`           | 是       |
+| `studio.vinted-accounts`   | `1.6.1` | `0.1.43`           | 是       |
+| `studio.vinted-monitor`    | `1.1.6` | `0.1.35`           | 是       |
+| `studio.virtual-cards`     | `1.0.1` | `0.2.15`           | 是       |
+| `studio.window-sync`       | `1.0.3` | `0.1.35`           | 是       |
 
 插件最低版本与目录版本是两项独立条件。宿主通过目录签名身份识别官方插件发布者，授权地址、发行方和租约公钥来自签名目录。官方签名目录继续使用已有的设备键、租约及插件私有目录，并验证官方服务已签发的省略 `issuerId` 的租约。第三方签名市场的租约必须携带对应的 `issuerId`。

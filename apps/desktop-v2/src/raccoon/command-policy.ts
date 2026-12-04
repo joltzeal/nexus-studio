@@ -182,7 +182,8 @@ export function nativeCommandVisible(command: Command): boolean {
     return (
       provider === 'bitbrowser' ||
       provider === 'shardbrowser' ||
-      provider === 'cloakbrowser'
+      provider === 'cloakbrowser' ||
+      provider === 'aliasmode'
     )
   if (command.id === 'profile.syncAllVendor') return !!connection?.capabilities.attach
   if (BITBROWSER_ONLY_COMMANDS.has(command.id)) return provider === 'bitbrowser'
@@ -248,7 +249,8 @@ export function nativeCommandReason(command: Command, subject: Subject): string 
     CDP_COMMANDS.has(command.id) &&
     provider !== 'shardbrowser' &&
     provider !== 'cloakbrowser' &&
-    provider !== 'bitbrowser'
+    provider !== 'bitbrowser' &&
+    provider !== 'aliasmode'
   ) {
     const label =
       provider === 'adspower'
@@ -317,6 +319,13 @@ export function nativeCommandReason(command: Command, subject: Subject): string 
   )
     return t('raccoon.commandPolicy.selectWorkspaceWithProfiles')
   const profiles = workspace.state.profiles.filter((row) => subject.ids.includes(row.id))
+  if (
+    provider === 'aliasmode' &&
+    (CDP_COMMANDS.has(command.id) || command.id === 'profile.startHeadless') &&
+    profiles.some((row) => row.settings.aliasEngine === 'firefox')
+  ) {
+    return t('raccoon.commandPolicy.aliasFirefoxUnsupported')
+  }
   if (profiles.some((row) => workspace.state.busy.has(row.id)))
     return t('raccoon.rowActions.busy')
   if (command.id === 'profile.saveAsTemplate' && profiles.some((row) => row.protected))

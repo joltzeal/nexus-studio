@@ -129,6 +129,7 @@ export default defineConfig({
           exclude: [
             '**/node_modules/**',
             '**/.git/**',
+            'apps/desktop-v2/src/raccoon/aliasmode-form-adapter.vitest.ts',
             'apps/desktop-v2/src/raccoon/cloak-form-adapter.vitest.ts',
             'apps/desktop-v2/src/raccoon/companion-ui.test.ts',
             'apps/desktop-v2/src/features/manage-extensions/lib/stopAndUpdate.vitest.ts',
@@ -147,6 +148,7 @@ export default defineConfig({
           testTimeout: 10_000,
           restoreMocks: true,
           include: [
+            'apps/desktop-v2/src/raccoon/aliasmode-form-adapter.vitest.ts',
             'apps/desktop-v2/src/raccoon/cloak-form-adapter.vitest.ts',
             'apps/desktop-v2/src/raccoon/companion-ui.test.ts',
             'apps/desktop-v2/src/features/manage-extensions/lib/stopAndUpdate.vitest.ts',

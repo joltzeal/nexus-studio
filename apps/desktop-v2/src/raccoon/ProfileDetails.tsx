@@ -21,6 +21,8 @@ export function NativeProfileDetails() {
   const fingerprint = profile.settings.shardbrowser
   const bit = profile.settings.bitbrowser
   const camoufox = profile.settings.camoufox
+  const alias = profile.settings.aliasmode
+  const aliasEngine = profile.settings.aliasEngine === 'firefox' ? 'firefox' : 'chromium'
   const navigator = fingerprint?.navigator
   const text = (value: unknown, fallback = t('raccoon.bitForm.auto')) =>
     typeof value === 'string' && value && value !== 'auto' ? value : fallback
@@ -107,6 +109,53 @@ export function NativeProfileDetails() {
               ? t('raccoon.camoufoxForm.webrtcBlock')
               : t('raccoon.camoufoxForm.webrtcAuto'),
           ],
+        ]
+      : []),
+    ...(profile.providerId === 'aliasmode'
+      ? [
+          [
+            t('raccoon.profileDetails.browserEngine'),
+            aliasEngine === 'firefox'
+              ? 'Firefox'
+              : t('raccoon.aliasForm.engineChromiumTitle'),
+          ],
+          [
+            t('raccoon.profileDetails.platformIdentity'),
+            profile.settings.operatingSystem === 'host'
+              ? t('raccoon.otherForm.followHostOs')
+              : profile.settings.operatingSystem,
+          ],
+          [
+            'GPU',
+            aliasEngine === 'firefox'
+              ? text(
+                  alias?.webglRenderer ?? alias?.webglVendor,
+                  t('raccoon.bitForm.auto'),
+                )
+              : alias?.nativeFingerprint
+                ? t('raccoon.aliasForm.nativeFingerprintLabel')
+                : text(
+                    alias?.gpuAnchor ?? alias?.gpuRenderer ?? alias?.gpuVendor,
+                    t('raccoon.bitForm.auto'),
+                  ),
+          ],
+          [
+            'WebRTC',
+            aliasEngine === 'firefox'
+              ? alias?.webrtc === 'block'
+                ? t('raccoon.camoufoxForm.webrtcBlock')
+                : t('raccoon.camoufoxForm.webrtcAuto')
+              : alias?.webrtcUdp === 'block'
+                ? t('raccoon.aliasForm.webrtcUdpBlock')
+                : alias?.webrtcUdp === 'direct'
+                  ? t('raccoon.aliasForm.webrtcUdpDirect')
+                  : alias?.webrtcIp
+                    ? alias.webrtcIp
+                    : t('raccoon.aliasForm.webrtcUdpAuto'),
+          ],
+          ...(alias?.windowLabel
+            ? [[t('raccoon.aliasForm.windowLabel'), alias.windowLabel]]
+            : []),
         ]
       : []),
     [

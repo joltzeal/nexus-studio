@@ -12,16 +12,16 @@ import {
   problemsOf,
   useProfileForm,
   type AdspowerProfileFields,
-  type AliasProfileFields,
   type ProfileFormTab,
 } from '../features/profile-form/model/useProfileForm'
 import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
-import { nativeApi, nativeError } from './api'
+import { nativeError } from './api'
 import { cancelNativeProfileFormOpen } from './profile-form-adapter'
 import { cancelCloakProfileFormOpen } from './cloak-form-adapter'
 import { cancelBitProfileFormOpen } from './bit-form-adapter'
 import { cancelCamoufoxProfileFormOpen } from './camoufox-form-adapter'
+import { cancelAliasModeProfileFormOpen } from './aliasmode-form-adapter'
 import { workspace } from './store'
 import { nativeTagApi } from './tag-api'
 import {
@@ -36,7 +36,7 @@ import {
   readProfileTagIds,
 } from './profile-metadata'
 
-export type OtherFormProvider = 'adspower' | 'aliasmode'
+export type OtherFormProvider = 'adspower'
 
 export const useOtherProviderForm = create<{
   connectionId: string | null
@@ -44,23 +44,17 @@ export const useOtherProviderForm = create<{
   operationId: string
   loading: boolean
   error: string | null
-  aliasKernels: { chromium: string[]; firefox: string[] }
 }>(() => ({
   connectionId: null,
   provider: null,
   operationId: '',
   loading: false,
   error: null,
-  aliasKernels: { chromium: [], firefox: [] },
 }))
 
 let opening = 0
 export function cancelOtherProfileFormOpen() {
   opening++
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
 function formOf(profile: BrowserWindow | null, proxyId: string | null): ProfileForm {
@@ -74,54 +68,9 @@ function formOf(profile: BrowserWindow | null, proxyId: string | null): ProfileF
   }
 }
 
-function parseAliasInstalled(value: unknown): string[] {
-  if (!isRecord(value) || !Array.isArray(value.installed)) return []
-  return value.installed.flatMap((row) =>
-    isRecord(row) && typeof row.version === 'string' && row.version ? [row.version] : [],
-  )
-}
-
 const blankAdspower = (): AdspowerProfileFields => ({
   startUrl: '',
 })
-
-function blankAlias(kernels: {
-  chromium: string[]
-  firefox: string[]
-}): AliasProfileFields {
-  const aliasEngine: 'chromium' | 'firefox' =
-    kernels.chromium.length > 0 || kernels.firefox.length === 0 ? 'chromium' : 'firefox'
-  return {
-    aliasEngine,
-    kernel: kernels[aliasEngine][0] ?? '',
-    operatingSystem: 'host',
-    viewport: 'default',
-    cpuCores: '',
-    seed: '',
-    startUrl: '',
-    geoip: true,
-    timezone: '',
-    locale: '',
-  }
-}
-
-function aliasOf(profile: BrowserWindow): AliasProfileFields {
-  return {
-    aliasEngine: profile.settings.aliasEngine === 'firefox' ? 'firefox' : 'chromium',
-    kernel: profile.kernelVersion ?? t('raccoon.formCommon.unassignedEngine'),
-    operatingSystem: profile.settings.operatingSystem,
-    viewport: profile.settings.viewport,
-    cpuCores: profile.settings.cpuCores !== null ? String(profile.settings.cpuCores) : '',
-    seed:
-      profile.settings.fingerprintSeed !== null
-        ? String(profile.settings.fingerprintSeed)
-        : '',
-    startUrl: profile.settings.startUrl,
-    geoip: profile.settings.geoip,
-    timezone: profile.settings.timezone,
-    locale: profile.settings.locale,
-  }
-}
 
 export async function openOtherProviderProfileForm(
   provider: OtherFormProvider,
@@ -133,6 +82,7 @@ export async function openOtherProviderProfileForm(
   cancelCloakProfileFormOpen()
   cancelBitProfileFormOpen()
   cancelCamoufoxProfileFormOpen()
+  cancelAliasModeProfileFormOpen()
   if (provider === 'adspower' && opts.mode === 'edit') {
     toast.fail({
       title: t('raccoon.otherForm.cannotEditTitle'),
@@ -163,7 +113,7 @@ export async function openOtherProviderProfileForm(
   if (!connection || connection.providerId !== provider) {
     openShell()
     const error = t('raccoon.formCommon.selectWorkspaceProvider', {
-      provider: provider === 'adspower' ? 'AdsPower' : 'AliasMode',
+      provider: 'AdsPower',
     })
     useOtherProviderForm.setState({
       connectionId,
@@ -175,23 +125,6 @@ export async function openOtherProviderProfileForm(
     useProfileForm.setState({ status: 'error', error })
     return
   }
-  const profile =
-    opts.mode === 'edit'
-      ? workspace.state.profiles.find((row) => row.id === opts.id)
-      : null
-  if (opts.mode === 'edit' && !profile) {
-    openShell()
-    const missing = t('raccoon.commandPolicy.profileMissing')
-    useOtherProviderForm.setState({
-      connectionId,
-      provider,
-      operationId: '',
-      loading: false,
-      error: missing,
-    })
-    useProfileForm.setState({ status: 'error', error: missing })
-    return
-  }
   openShell()
   const operationId = crypto.randomUUID()
   useOtherProviderForm.setState({
@@ -200,22 +133,10 @@ export async function openOtherProviderProfileForm(
     operationId,
     loading: true,
     error: null,
-    aliasKernels: { chromium: [], firefox: [] },
   })
   useProfileForm.setState({ cloakLoading: true })
   try {
-    const kernelsPromise =
-      provider === 'aliasmode' && opts.mode === 'create'
-        ? Promise.all([
-            nativeApi.call('aliasmode_kernel_status', { engine: 'chromium' }),
-            nativeApi.call('aliasmode_kernel_status', { engine: 'firefox' }),
-          ])
-        : Promise.resolve(null)
-    const [rawKernels] = await Promise.all([
-      kernelsPromise,
-      useProxy.getState().reload(),
-      useTags.getState().reload(),
-    ])
+    await Promise.all([useProxy.getState().reload(), useTags.getState().reload()])
     if (
       request !== opening ||
       workspace.state.connectionId !== connectionId ||
@@ -223,48 +144,23 @@ export async function openOtherProviderProfileForm(
     ) {
       return
     }
-    const aliasKernels = rawKernels
-      ? {
-          chromium: parseAliasInstalled(rawKernels[0]),
-          firefox: parseAliasInstalled(rawKernels[1]),
-        }
-      : { chromium: [], firefox: [] }
-    const current =
-      opts.mode === 'edit'
-        ? (workspace.state.profiles.find((row) => row.id === opts.id) ?? null)
-        : null
-    if (opts.mode === 'edit' && !current)
-      throw new Error(t('raccoon.commandPolicy.profileMissing'))
     const listFolder = useProfileUi.getState().folder
-    const knownTags = new Set(useTags.getState().tags.map((tag) => tag.id))
-    const profileTags = current
-      ? (readProfileTagIds(current, useTags.getState().byProfile) ?? [])
-      : []
     const draft = {
       form: {
-        ...formOf(current, opts.mode === 'create' ? (opts.proxyId ?? null) : null),
-        color: readProfileColor(current) ?? '',
+        ...formOf(null, opts.mode === 'create' ? (opts.proxyId ?? null) : null),
+        color: '',
       },
-      folder: current?.groupId
-        ? (workspace.state.folders.find((row) => row.id === current.groupId)?.name ?? '')
-        : opts.mode === 'create' && listFolder !== 'all'
-          ? listFolder
-          : '',
-      tagIds: profileTags.filter((id) => knownTags.has(id)),
+      folder: opts.mode === 'create' && listFolder !== 'all' ? listFolder : '',
+      tagIds: [],
       newTags: [],
       newProxyLine: '',
       cookies: null,
       cloak: null,
       bit: null,
-      adspower: provider === 'adspower' ? blankAdspower() : null,
-      alias:
-        provider === 'aliasmode'
-          ? current
-            ? aliasOf(current)
-            : blankAlias(aliasKernels)
-          : null,
+      adspower: blankAdspower(),
+      alias: null,
     }
-    useOtherProviderForm.setState({ loading: false, error: null, aliasKernels })
+    useOtherProviderForm.setState({ loading: false, error: null })
     useProfileForm.setState({
       draft,
       saved: structuredClone(draft),
@@ -284,9 +180,7 @@ export function otherFormProblem(): string | null {
   const context = useOtherProviderForm.getState()
   const state = useProfileForm.getState()
   if (context.loading || state.cloakLoading) {
-    return context.provider === 'aliasmode'
-      ? t('raccoon.formCommon.loadingAliasMode')
-      : t('raccoon.formCommon.loadingAdsPower')
+    return t('raccoon.formCommon.loadingAdsPower')
   }
   if (context.connectionId !== workspace.state.connectionId) {
     return t('raccoon.formCommon.workspaceSwitched')
@@ -304,10 +198,6 @@ export function otherFormProblem(): string | null {
       return t('raccoon.formCommon.adspowerNoProxyPool')
     }
   }
-  if (state.provider === 'aliasmode') {
-    const first = problems.alias && Object.values(problems.alias)[0]
-    if (first) return first
-  }
   if (workspace.state.pendingCreateId === context.operationId) {
     return t('raccoon.formCommon.pendingCreateReconcile')
   }
@@ -321,30 +211,22 @@ export async function saveOtherProfileForm(): Promise<boolean> {
   const draft = state.draft
   const problem = otherFormProblem()
   if (!draft || problem) return false
-  if (state.provider !== 'adspower' && state.provider !== 'aliasmode') return false
+  if (state.provider !== 'adspower') return false
   const session = state.session
   const current = () => useProfileForm.getState().session === session
   const profile = state.id
     ? workspace.state.profiles.find((row) => row.id === state.id)
     : null
-  if (state.mode === 'edit' && !profile) {
+  if (state.mode === 'edit') {
     useProfileForm.setState({
       status: 'error',
-      error: t('raccoon.commandPolicy.profileMissing'),
+      error: t('raccoon.otherForm.adspowerEditInApp'),
     })
     return false
   }
-  if (state.mode === 'create') {
-    const blocked = workspace.createBlockReason()
-    if (blocked) {
-      useProfileForm.setState({ status: 'error', error: blocked })
-      return false
-    }
-  } else if (profile?.state !== 'stopped') {
-    useProfileForm.setState({
-      status: 'error',
-      error: t('raccoon.formCommon.stopProfileFirst'),
-    })
+  const blocked = workspace.createBlockReason()
+  if (blocked) {
+    useProfileForm.setState({ status: 'error', error: blocked })
     return false
   }
   useProfileForm.setState({
@@ -370,7 +252,7 @@ export async function saveOtherProfileForm(): Promise<boolean> {
         })
       }
     }
-    if (state.provider === 'adspower' && isPoolProxyChoice(proxyId)) {
+    if (isPoolProxyChoice(proxyId)) {
       throw new Error(t('raccoon.formCommon.adspowerNoProxyPool'))
     }
     let folder = workspace.state.folders.find((row) => row.name === draft.folder)
@@ -403,54 +285,21 @@ export async function saveOtherProfileForm(): Promise<boolean> {
     const uniqueTagIds = [...new Set(tagIds)]
     const normalizedColor = normalizeProfileColor(draft.form.color)
     const pinned = profile ? readProfilePinned(profile) : false
-    const settings =
-      state.provider === 'adspower'
-        ? WindowSettingsSchema.parse({
-            platform: '其他',
-            note: draft.form.notes,
-            geoip: true,
-            timezone: '',
-            locale: '',
-            viewport: 'default',
-            fingerprintSeed: null,
-            aliasEngine: null,
-            operatingSystem: 'host',
-            cpuCores: null,
-            startUrl: draft.adspower?.startUrl.trim() ?? '',
-            extraLaunchArgs: '',
-            shardbrowser: null,
-          })
-        : WindowSettingsSchema.parse({
-            platform: profile?.settings.platform ?? '其他',
-            note: draft.form.notes,
-            geoip: draft.alias!.geoip,
-            timezone: draft.alias!.timezone,
-            locale: draft.alias!.locale,
-            viewport: draft.alias!.viewport,
-            fingerprintSeed:
-              state.mode === 'edit'
-                ? (profile?.settings.fingerprintSeed ?? null)
-                : draft.alias!.seed.trim() === ''
-                  ? null
-                  : Number(draft.alias!.seed.trim()),
-            aliasEngine:
-              state.mode === 'edit'
-                ? (profile?.settings.aliasEngine ?? 'chromium')
-                : draft.alias!.aliasEngine,
-            operatingSystem:
-              state.mode === 'edit'
-                ? (profile?.settings.operatingSystem ?? 'host')
-                : draft.alias!.operatingSystem,
-            cpuCores:
-              state.mode === 'edit'
-                ? (profile?.settings.cpuCores ?? null)
-                : draft.alias!.cpuCores.trim() === ''
-                  ? null
-                  : Number(draft.alias!.cpuCores.trim()),
-            startUrl: draft.alias!.startUrl.trim(),
-            extraLaunchArgs: '',
-            shardbrowser: null,
-          })
+    const settings = WindowSettingsSchema.parse({
+      platform: '其他',
+      note: draft.form.notes,
+      geoip: true,
+      timezone: '',
+      locale: '',
+      viewport: 'default',
+      fingerprintSeed: null,
+      aliasEngine: null,
+      operatingSystem: 'host',
+      cpuCores: null,
+      startUrl: draft.adspower?.startUrl.trim() ?? '',
+      extraLaunchArgs: '',
+      shardbrowser: null,
+    })
     const input = {
       name: draft.form.name.trim(),
       color: normalizedColor,
@@ -460,30 +309,21 @@ export async function saveOtherProfileForm(): Promise<boolean> {
       groupId: folder?.id ?? null,
       ...profileProxyBinding(proxyId, profile),
     }
-    if (state.mode === 'edit' && profile) {
-      await workspace.update({ id: profile.id, ...input })
-    } else {
-      const created = await workspace.create({
-        operationId: context.operationId,
-        connectionId: context.connectionId!,
-        kernelVersion:
-          state.provider === 'aliasmode' ? draft.alias!.kernel.trim() || null : null,
-        ...input,
+    const created = await workspace.create({
+      operationId: context.operationId,
+      connectionId: context.connectionId!,
+      kernelVersion: null,
+      ...input,
+    })
+    if (current()) {
+      useProfileForm.setState({
+        mode: 'edit',
+        id: created.id,
+        draft: { ...draft, form: { ...draft.form, id: created.id } },
       })
-      if (current()) {
-        useProfileForm.setState({
-          mode: 'edit',
-          id: created.id,
-          draft: { ...draft, form: { ...draft.form, id: created.id } },
-        })
-      }
     }
     await useTags.getState().reload()
-    toast.saved(
-      t(state.mode === 'edit' ? 'profileForm.saved' : 'profileForm.created', {
-        name: draft.form.name.trim(),
-      }),
-    )
+    toast.saved(t('profileForm.created', { name: draft.form.name.trim() }))
     if (current()) closeProfileForm()
     return true
   } catch (cause) {
@@ -496,3 +336,5 @@ export async function saveOtherProfileForm(): Promise<boolean> {
     return false
   }
 }
+
+export { readProfileColor, readProfileTagIds }

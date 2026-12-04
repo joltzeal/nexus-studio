@@ -163,12 +163,14 @@ export function buildBatchTemplate(
     stored._meta = { ...meta, pinned: false, raccoon_tag_ids: tagIds }
     settings.shardbrowser = stored
     settings.camoufox = null
+    settings.aliasmode = null
     if (!context.kernels.includes(fields.kernelVersion))
       throw new Error('请选择已安装的完整内核版本')
   } else if (connection.providerId === 'cloakbrowser') {
     settings.shardbrowser = null
     settings.bitbrowser = null
     settings.camoufox = null
+    settings.aliasmode = null
     if (
       fields.kernelVersion !== '__latest' &&
       !/^\d+(?:\.\d+){3,4}$/.test(fields.kernelVersion)
@@ -178,15 +180,28 @@ export function buildBatchTemplate(
     settings.shardbrowser = null
     settings.cloakbrowser = null
     settings.bitbrowser = null
+    settings.aliasmode = null
     if (!context.kernels.includes(fields.kernelVersion))
       throw new Error('请选择已安装的完整内核版本')
   } else {
     settings.shardbrowser = null
     settings.cloakbrowser = null
     settings.camoufox = null
-    if (connection.providerId === 'adspower') settings.bitbrowser = null
+    if (connection.providerId === 'adspower') {
+      settings.bitbrowser = null
+      settings.aliasmode = null
+    }
+    if (connection.providerId === 'bitbrowser') {
+      settings.aliasmode = null
+    }
     if (connection.providerId === 'aliasmode') {
       settings.bitbrowser = null
+      if (source && source.settings.aliasEngine !== fields.aliasEngine) {
+        settings.aliasmode = null
+      }
+      if (fields.aliasEngine === 'firefox') {
+        settings.extraLaunchArgs = ''
+      }
       if (
         fields.kernelVersion !== '__latest' &&
         !validBatchKernel('aliasmode', fields.aliasEngine, fields.kernelVersion)

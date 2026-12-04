@@ -29,6 +29,10 @@ import {
   openOtherProviderProfileForm,
 } from './other-provider-form-adapter'
 import {
+  cancelAliasModeProfileFormOpen,
+  openAliasModeProfileForm,
+} from './aliasmode-form-adapter'
+import {
   cancelCamoufoxProfileFormOpen,
   openCamoufoxProfileForm,
 } from './camoufox-form-adapter'
@@ -90,9 +94,17 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
     )
     return
   }
-  if (provider === 'adspower' || provider === 'aliasmode') {
+  if (provider === 'adspower') {
     await openOtherProviderProfileForm(
       provider,
+      opts.mode === 'edit'
+        ? { mode: 'edit', id: opts.id, tab: opts.tab }
+        : { mode: 'create', proxyId: opts.proxyId ?? null, tab: opts.tab },
+    )
+    return
+  }
+  if (provider === 'aliasmode') {
+    await openAliasModeProfileForm(
       opts.mode === 'edit'
         ? { mode: 'edit', id: opts.id, tab: opts.tab }
         : { mode: 'create', proxyId: opts.proxyId ?? null, tab: opts.tab },
@@ -111,6 +123,7 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
     cancelCloakProfileFormOpen()
     cancelBitProfileFormOpen()
     cancelOtherProfileFormOpen()
+    cancelAliasModeProfileFormOpen()
     cancelCamoufoxProfileFormOpen()
     toast.fail({
       title: t('raccoon.formAdapter.openFailed'),
@@ -139,6 +152,7 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
   cancelCloakProfileFormOpen()
   cancelBitProfileFormOpen()
   cancelOtherProfileFormOpen()
+  cancelAliasModeProfileFormOpen()
   cancelCamoufoxProfileFormOpen()
   const request = ++openingRequest
   try {

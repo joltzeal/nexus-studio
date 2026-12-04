@@ -6,6 +6,7 @@ import {
   ALIAS_FORM_TABS,
   aliasChangedTabs,
   aliasProblems,
+  aliasTabProblems,
   BIT_FORM_TABS,
   bitChangedTabs,
   bitProblems,
@@ -251,7 +252,7 @@ test('BitBrowser fingerprint changes stay on the Fingerprint tab', () => {
 
 const alias = (changes: Partial<AliasProfileFields> = {}): AliasProfileFields => ({
   aliasEngine: 'chromium',
-  kernel: '156.0.8065.10',
+  kernel: '159.0.7812.0-aliasmode.1',
   operatingSystem: 'host',
   viewport: 'default',
   cpuCores: '',
@@ -260,6 +261,30 @@ const alias = (changes: Partial<AliasProfileFields> = {}): AliasProfileFields =>
   geoip: true,
   timezone: '',
   locale: '',
+  screenWidth: '',
+  screenHeight: '',
+  latitude: '',
+  longitude: '',
+  accuracy: '',
+  windowLabel: '',
+  nativeFingerprint: false,
+  gpuMode: 'auto',
+  gpuAnchor: '',
+  gpuVendor: '',
+  gpuRenderer: '',
+  deviceMemory: '',
+  noise: true,
+  webrtcIp: '',
+  webrtcUdp: '',
+  closedLoopbackPorts: '',
+  extensionPaths: [],
+  extraLaunchArgs: '',
+  webglVendor: '',
+  webglRenderer: '',
+  devicePixelRatio: '',
+  webrtc: 'auto',
+  doNotTrack: false,
+  blockMedia: false,
   ...changes,
 })
 
@@ -276,15 +301,76 @@ test('AdsPower and AliasMode validation and changed-tab tracking cover provider 
   assert.ok(aliasProblems(alias({ cpuCores: '65' })).cpuCores)
   assert.ok(aliasProblems(alias({ seed: '0' })).seed)
   assert.ok(aliasProblems(alias({ timezone: 'bad tz!' })).timezone)
+  assert.ok(
+    aliasProblems(alias({ operatingSystem: 'macos' }), 'Windows').operatingSystem,
+  )
+  assert.ok(
+    aliasProblems(
+      alias({
+        operatingSystem: 'windows',
+        gpuMode: 'anchor',
+        gpuAnchor: 'macos-metal-apple-850a91233555',
+      }),
+      'macOS',
+    ).gpuAnchor,
+  )
+  assert.ok(
+    aliasProblems(alias({ closedLoopbackPorts: '9340-9333' })).closedLoopbackPorts,
+  )
+  assert.ok(
+    aliasProblems(alias({ extraLaunchArgs: '--aliasmode-window-label=foo' }))
+      .extraLaunchArgs,
+  )
+  assert.ok(
+    aliasProblems(
+      alias({ aliasEngine: 'firefox', webglVendor: 'NVIDIA Corporation' }),
+    ).webglRenderer,
+  )
+  assert.equal(
+    aliasTabProblems(
+      aliasProblems(alias({ closedLoopbackPorts: '99999' })),
+      'fingerprint',
+    ),
+    true,
+  )
+  assert.equal(
+    aliasTabProblems(aliasProblems(alias({ windowLabel: 'x'.repeat(65) })), 'basics'),
+    true,
+  )
   assert.deepEqual(
     aliasProblems(
       alias({
+        operatingSystem: 'windows',
         cpuCores: '8',
         seed: '42069',
         timezone: 'Europe/Paris',
         locale: 'fr-FR',
         startUrl: 'https://vinted.fr',
+        gpuMode: 'anchor',
+        gpuAnchor: 'windows-d3d11-nvidia-0947761dfbe9',
+        closedLoopbackPorts: '9222,9333-9340',
+        extraLaunchArgs: '--disable-http2',
       }),
+      'macOS',
+    ),
+    {},
+  )
+  assert.deepEqual(
+    aliasProblems(
+      alias({
+        aliasEngine: 'firefox',
+        kernel: 'aliasmode-runtime-156.0.1-beta.36-r4',
+        operatingSystem: 'macos',
+        webglVendor: 'Apple',
+        webglRenderer: 'Apple M2',
+        screenWidth: '1440',
+        screenHeight: '900',
+        devicePixelRatio: '2',
+        webrtc: 'block',
+        doNotTrack: true,
+        blockMedia: true,
+      }),
+      'Windows',
     ),
     {},
   )

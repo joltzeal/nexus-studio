@@ -22,7 +22,7 @@ import type { FolderMeta } from '../entities/profile/lib/folderMeta'
 export type NativeApi = {
   call(command: string, args?: Record<string, unknown>): Promise<unknown>
 }
-export type ManagedProvider = 'cloakbrowser' | 'shardbrowser' | 'camoufox'
+export type ManagedProvider = 'cloakbrowser' | 'shardbrowser' | 'camoufox' | 'aliasmode'
 export type WorkspaceState = {
   connections: BrowserConnection[]
   connectionId: string | null
@@ -33,6 +33,8 @@ export type WorkspaceState = {
   kernels: KernelStatus | null
   cloakKernels: CloakKernelStatus | null
   camoufoxKernels: KernelStatus | null
+  aliasChromiumKernels: KernelStatus | null
+  aliasFirefoxKernels: KernelStatus | null
   loading: boolean
   error: string | null
   pendingCreateId: string | null
@@ -250,6 +252,8 @@ export class NativeWorkspace {
     kernels: null,
     cloakKernels: null,
     camoufoxKernels: null,
+    aliasChromiumKernels: null,
+    aliasFirefoxKernels: null,
     loading: true,
     error: null,
     pendingCreateId: null,
@@ -505,6 +509,14 @@ export class NativeWorkspace {
         'camoufox_kernel_status',
       )) as KernelStatus
       this.publish({ camoufoxKernels })
+      return
+    }
+    if (provider === 'aliasmode') {
+      const [aliasChromiumKernels, aliasFirefoxKernels] = (await Promise.all([
+        this.api.call('aliasmode_kernel_status', { engine: 'chromium' }),
+        this.api.call('aliasmode_kernel_status', { engine: 'firefox' }),
+      ])) as [KernelStatus, KernelStatus]
+      this.publish({ aliasChromiumKernels, aliasFirefoxKernels })
       return
     }
     const kernels = (await this.api.call('shardbrowser_kernel_status')) as KernelStatus
@@ -895,7 +907,9 @@ export class NativeWorkspace {
         ? 'browser_managed_cloakbrowser_set'
         : provider === 'camoufox'
           ? 'browser_managed_camoufox_set'
-          : 'browser_managed_shardbrowser_set'
+          : provider === 'aliasmode'
+            ? 'browser_managed_aliasmode_set'
+            : 'browser_managed_shardbrowser_set'
     const connection = (await this.api.call(command, {
       enabled,
     })) as BrowserConnection

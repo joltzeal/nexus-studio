@@ -253,6 +253,128 @@ export const CamoufoxFingerprintSchema = z
       (v.latitude !== undefined) === (v.longitude !== undefined),
   )
 
+export const ALIASMODE_GPU_ANCHORS = [
+  'windows-d3d11-intel-79dfeb5b4f99',
+  'windows-d3d11-nvidia-0947761dfbe9',
+  'windows-d3d11-qualcomm-6388f9914f3f',
+  'macos-metal-apple-850a91233555',
+  'linux-vulkan-nvidia-adf287b8f0ee',
+  'linux-swiftshader-google-6922d61bab83',
+] as const
+
+const validPortList = (value: string) => {
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 256) return false
+  const parts = trimmed.split(',')
+  if (parts.length > 32) return false
+  return parts.every((raw) => {
+    const item = raw.trim()
+    const match = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(item)
+    if (!match) return false
+    const start = Number(match[1])
+    const end = match[2] !== undefined ? Number(match[2]) : start
+    return start >= 1 && start <= 65_535 && end >= start && end <= 65_535
+  })
+}
+
+export const AliasModeFingerprintSchema = z
+  .strictObject({
+    // Shared fields (Chromium & Firefox)
+    screenWidth: z.number().int().min(800).max(7680).optional(),
+    screenHeight: z.number().int().min(600).max(4320).optional(),
+    latitude: z
+      .string()
+      .min(1)
+      .max(32)
+      .refine((v) => validDecimalInRange(v, -90, 90))
+      .optional(),
+    longitude: z
+      .string()
+      .min(1)
+      .max(32)
+      .refine((v) => validDecimalInRange(v, -180, 180))
+      .optional(),
+    accuracy: z.number().int().min(1).max(100_000).optional(),
+    windowLabel: z
+      .string()
+      .min(1)
+      .max(64)
+      .refine((v) => v.trim().length > 0 && !hasControlChars(v))
+      .optional(),
+    // Chromium-only fields
+    nativeFingerprint: z.boolean().optional(),
+    gpuMode: z.enum(['auto', 'host', 'anchor']).optional(),
+    gpuAnchor: z.enum(ALIASMODE_GPU_ANCHORS).optional(),
+    gpuVendor: z
+      .string()
+      .min(1)
+      .max(128)
+      .refine((v) => v.trim().length > 0 && !hasControlChars(v))
+      .optional(),
+    gpuRenderer: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine((v) => v.trim().length > 0 && !hasControlChars(v))
+      .optional(),
+    deviceMemory: z.number().int().min(1).max(64).optional(),
+    noise: z.boolean().optional(),
+    webrtcIp: z
+      .string()
+      .max(45)
+      .refine((value) => value === 'auto' || /^[0-9a-f:.]+$/i.test(value))
+      .optional(),
+    webrtcUdp: z.enum(['direct', 'block']).optional(),
+    closedLoopbackPorts: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine(validPortList)
+      .optional(),
+    extensionPaths: z
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(1024)
+          .refine((value) => !hasControlChars(value)),
+      )
+      .max(16)
+      .optional(),
+    // Firefox-only fields
+    webglVendor: z
+      .string()
+      .min(1)
+      .max(128)
+      .refine((v) => v.trim().length > 0 && !hasControlChars(v))
+      .optional(),
+    webglRenderer: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine((v) => v.trim().length > 0 && !hasControlChars(v))
+      .optional(),
+    devicePixelRatio: z.enum(['1', '1.5', '2']).optional(),
+    webrtc: z.enum(['auto', 'block']).optional(),
+    doNotTrack: z.boolean().optional(),
+    blockMedia: z.boolean().optional(),
+  })
+  .refine(
+    (v) =>
+      (v.screenWidth !== undefined) === (v.screenHeight !== undefined) &&
+      (v.latitude !== undefined) === (v.longitude !== undefined) &&
+      (v.webglVendor !== undefined) === (v.webglRenderer !== undefined) &&
+      !(v.gpuMode === 'host' && v.gpuAnchor !== undefined) &&
+      !(
+        v.nativeFingerprint === true &&
+        ((v.gpuMode !== undefined && v.gpuMode !== 'auto') ||
+          v.gpuAnchor !== undefined ||
+          v.gpuVendor !== undefined ||
+          v.gpuRenderer !== undefined ||
+          v.deviceMemory !== undefined)
+      ),
+  )
+
 export const WindowSettingsSchema = z.strictObject({
   platform: z.enum(['Vinted', 'Poshmark', '其他']),
   note: z.string().refine((value) => Array.from(value).length <= 120),
@@ -271,6 +393,7 @@ export const WindowSettingsSchema = z.strictObject({
   cloakbrowser: CloakFingerprintSchema.nullable().optional(),
   bitbrowser: BitBrowserFingerprintSchema.nullable().optional(),
   camoufox: CamoufoxFingerprintSchema.nullable().optional(),
+  aliasmode: AliasModeFingerprintSchema.nullable().optional(),
 })
 
 const TemplateNoiseSchema = z.enum(['real', 'auto'])
@@ -583,6 +706,8 @@ export type BrowserProviderId = z.infer<typeof BrowserProviderIdSchema>
 export type WindowState = z.infer<typeof WindowStateSchema>
 export type ProxyMode = z.infer<typeof ProxyModeSchema>
 export type CamoufoxFingerprint = z.infer<typeof CamoufoxFingerprintSchema>
+export type AliasModeGpuAnchor = (typeof ALIASMODE_GPU_ANCHORS)[number]
+export type AliasModeFingerprint = z.infer<typeof AliasModeFingerprintSchema>
 export type WindowSettings = z.infer<typeof WindowSettingsSchema>
 export type BrowserProfileTemplateSettings = z.infer<
   typeof BrowserProfileTemplateSettingsSchema

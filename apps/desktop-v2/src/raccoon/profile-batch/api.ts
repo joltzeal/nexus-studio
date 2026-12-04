@@ -220,6 +220,15 @@ export const profileBatchApi = {
     )
       throw new Error(probe.message || '本批 Workspace 尚未恢复可用状态')
   },
+  async ensureAliasKernel(engine: 'chromium' | 'firefox'): Promise<string> {
+    const ensured = await nativeApi.call('aliasmode_kernel_ensure', {
+      engine,
+      version: null,
+    })
+    if (typeof ensured !== 'string' || !ensured)
+      throw new Error('AliasMode 内核准备回执无效')
+    return ensured
+  },
   async create(
     input: Parameters<ProfileBatchPorts['create']>[0],
   ): Promise<RaccoonWindow> {

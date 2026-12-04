@@ -234,6 +234,7 @@ export function NativeSettingsPage() {
     if (draftAliasEnabled === true) setDraftAliasEnabled(null)
     if (draftCamoufoxEnabled === true) setDraftCamoufoxEnabled(null)
     setDeleteBlocked(false)
+    setAliasBlocked(false)
     setCamoufoxBlocked(false)
   }, [
     labLicensed,
@@ -243,6 +244,7 @@ export function NativeSettingsPage() {
     draftCamoufoxEnabled,
   ])
   const [deleteBlocked, setDeleteBlocked] = useState(false)
+  const [aliasBlocked, setAliasBlocked] = useState(false)
   const [camoufoxBlocked, setCamoufoxBlocked] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -532,18 +534,7 @@ export function NativeSettingsPage() {
         setDraftCloakEnabled(null)
       }
       if (draftAliasEnabled !== null) {
-        const result = await nativeApi.call('browser_managed_aliasmode_set', {
-          enabled: aliasEnabled,
-        })
-        if (
-          !result ||
-          typeof result !== 'object' ||
-          !('id' in result) ||
-          typeof result.id !== 'string'
-        ) {
-          throw new Error('AliasMode 接入保存回执无效')
-        }
-        await workspace.reloadConnections(aliasEnabled ? result.id : null)
+        await workspace.enable('aliasmode', aliasEnabled)
         setDraftAliasEnabled(null)
       }
       if (draftEnabled !== null) {
@@ -1069,6 +1060,7 @@ export function NativeSettingsPage() {
                             setDraftAliasEnabled(value)
                             setSaveError(null)
                           }}
+                          onBlockChange={setAliasBlocked}
                         />
                       </TabPanel>
                     )}
@@ -1395,7 +1387,7 @@ export function NativeSettingsPage() {
         error={saveError}
         held={
           probeProblem ??
-          (kernelAction !== null || deleteBlocked || camoufoxBlocked
+          (kernelAction !== null || deleteBlocked || aliasBlocked || camoufoxBlocked
             ? t('raccoon.settings.waitForEngineOp')
             : null)
         }

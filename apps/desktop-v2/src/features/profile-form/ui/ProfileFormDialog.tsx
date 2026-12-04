@@ -16,6 +16,7 @@ import {
   formTabs,
   formDirty,
   openProfileForm,
+  patchAlias,
   patchBit,
   patchCloak,
   passwordProblemOf,
@@ -50,6 +51,10 @@ import { cloakFormProblem } from '../../../raccoon/cloak-form-adapter'
 import { bitFormProblem } from '../../../raccoon/bit-form-adapter'
 import { otherFormProblem } from '../../../raccoon/other-provider-form-adapter'
 import {
+  aliasModeFormProblem,
+  useAliasModeForm,
+} from '../../../raccoon/aliasmode-form-adapter'
+import {
   camoufoxFormProblem,
   useCamoufoxForm,
 } from '../../../raccoon/camoufox-form-adapter'
@@ -58,11 +63,12 @@ import { CloakFingerprintTab } from './CloakFingerprintTab'
 import { CloakProxyTab } from './CloakProxyTab'
 import { BitBasicsTab } from './BitBasicsTab'
 import { BitFingerprintTab } from './BitFingerprintTab'
+import { AdspowerBasicsTab } from './OtherProviderTabs'
 import {
-  AdspowerBasicsTab,
   AliasBasicsTab,
+  AliasEngineHeader,
   AliasFingerprintTab,
-} from './OtherProviderTabs'
+} from './AliasModeTabs'
 import { CamoufoxBasicsTab, CamoufoxFingerprintTab } from './CamoufoxTabs'
 import {
   adspowerTabProblems,
@@ -111,6 +117,7 @@ export function ProfileFormDialog() {
   const nativeAllowlist = useNativeSettings(
     (state) => state.value?.shardbrowserLaunchArgAllowlist ?? '',
   )
+  useAliasModeForm()
   useCamoufoxForm()
   const { open, mode, tab, draft, status, error, session } = s
   const [argsOpen, setArgsOpen] = useState(false)
@@ -264,8 +271,10 @@ export function ProfileFormDialog() {
       <span data-cloak-problem>{cloakFormProblem()}</span>
     ) : isBit && bitFormProblem() ? (
       <span>{bitFormProblem()}</span>
-    ) : (isAdspower || isAlias) && otherFormProblem() ? (
+    ) : isAdspower && otherFormProblem() ? (
       <span>{otherFormProblem()}</span>
+    ) : isAlias && aliasModeFormProblem() ? (
+      <span>{aliasModeFormProblem()}</span>
     ) : isCamoufox && camoufoxFormProblem() ? (
       <span>{camoufoxFormProblem()}</span>
     ) : isNativeRaccoon() && !isProvider && nativeFormProblem() ? (
@@ -315,6 +324,7 @@ export function ProfileFormDialog() {
     >
       {draft ? (
         <div data-profile-form className="flex flex-col">
+          {isAlias && draft.alias && <AliasEngineHeader draft={draft} />}
           {/* The tabs stay in view while a long tab scrolls under them. */}
           <div className="sticky top-0 z-[1] flex items-center gap-3 bg-bg-raised">
             <div className="min-w-0 flex-1">
@@ -329,22 +339,30 @@ export function ProfileFormDialog() {
             </div>
             {(() => {
               const showShardArgs = isNativeRaccoon() && !isProvider
+              const isAliasChromium = isAlias && draft?.alias?.aliasEngine === 'chromium'
               const showExtraArgs =
-                !readOnly && !hidden && !!draft && (showShardArgs || isCloak || isBit)
+                !readOnly &&
+                !hidden &&
+                !!draft &&
+                (showShardArgs || isCloak || isBit || isAliasChromium)
               const extraArgsError = showShardArgs
                 ? launchArgsProblem(nativeContext.extraLaunchArgs, nativeAllowlist)
                 : isCloak
                   ? problems.cloak?.extraLaunchArgs ?? null
                   : isBit
                     ? problems.bit?.launchArgs ?? null
-                    : null
+                    : isAliasChromium
+                      ? problems.alias?.extraLaunchArgs ?? null
+                      : null
               const extraArgsFilled = showShardArgs
                 ? nativeContext.extraLaunchArgs.trim().length > 0
                 : isCloak
                   ? Boolean(draft?.cloak?.extraLaunchArgs.trim())
                   : isBit
                     ? Boolean(draft?.bit?.launchArgs.trim())
-                    : false
+                    : isAliasChromium
+                      ? Boolean(draft?.alias?.extraLaunchArgs.trim())
+                      : false
               return showExtraArgs ? (
                 <>
                   <Button
@@ -414,6 +432,21 @@ export function ProfileFormDialog() {
                         error={problems.bit?.launchArgs}
                         onChange={(event) =>
                           patchBit({ launchArgs: event.target.value })
+                        }
+                      />
+                    ) : isAliasChromium && draft?.alias ? (
+                      <Textarea
+                        aria-label={t('raccoon.cloakForm.extraArgsLabel')}
+                        label={t('raccoon.cloakForm.extraArgsLabel')}
+                        rows={3}
+                        className="mono"
+                        spellCheck={false}
+                        maxLength={8192}
+                        placeholder={t('raccoon.cloakForm.extraArgsHint')}
+                        value={draft.alias.extraLaunchArgs}
+                        error={problems.alias?.extraLaunchArgs}
+                        onChange={(event) =>
+                          patchAlias({ extraLaunchArgs: event.target.value })
                         }
                       />
                     ) : null}

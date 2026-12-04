@@ -183,6 +183,7 @@ async function confirmNativeDirect(profiles: BrowserWindow[]): Promise<boolean> 
     (profile) =>
       (profile.providerId === 'shardbrowser' ||
         profile.providerId === 'cloakbrowser' ||
+        profile.providerId === 'aliasmode' ||
         profile.providerId === 'camoufox') &&
       profile.proxyMode === 'direct',
   )

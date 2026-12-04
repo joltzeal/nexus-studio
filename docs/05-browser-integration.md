@@ -151,42 +151,62 @@ CloakBrowser、AliasMode、ShardBrowser、Camoufox 等实验接入。当前接�
     比特浏览器仍不使用 Raccoon 指纹库或数字种子，侧边栏不显示 ShardBrowser 专属的指纹、
     书签和扩展入口。源码与受控 mock 单元测试已完成，Rust 编译与真实比特客户端双平台联调待验收。
 
-## AliasMode Chromium / Firefox（0.2 开发中）
+## AliasMode Chromium / Firefox（0.2 源码已接入）
 
-实验室使用 CloakBrowser、AliasMode、ShardBrowser、Camoufox 标签页；AliasMode 内再按 Chromium / Firefox 管理；
-两个已接入提供方的本机已安装版本均可从对应标签页删除，存在窗口绑定或待确认操作时
-由后端阻止删除。页面不显示本机缓存目录。AliasMode Chromium 官方仓库明确说明
-发行版基于 Apostate，并应用自己的 Chromium 补丁，不是原版 Chromium。
+实验室使用 CloakBrowser、AliasMode、ShardBrowser、Camoufox 标签页；AliasMode 保持单一
+Workspace（`builtin-aliasmode-chromium`，显示名 `AliasMode`），在实验室与创建 Profile
+表单内统一管理 **Chromium** 与 **Firefox** 双引擎。新建 Profile 表单顶部提供显眼的
+双引擎单选卡片（默认 **Chrome（Chromium）**），创建后引擎与内核版本固定不可更改；
+两个引擎的已安装版本均可从实验室删除，存在窗口绑定或待确认操作时由后端阻止删除。
+页面不显示本机缓存目录。AliasMode Chromium 官方仓库明确说明发行版基于 Apostate 并对
+Chromium 打补丁，不是原版 Chromium。
 
-实验室开关写入 SQLite 中的 `builtin-aliasmode-chromium` 接入；内核下载由
-`aliasmode_kernels.rs` 查询官方 GitHub Releases，并按 `SHA256SUMS.txt`
-核验发行包，保留不同完整发行版本和对应的可执行文件摘要。当前支持
-macOS arm64 和 Windows x64。窗口由独立的 `AliasModeProvider` 创建，
-绑定本机已安装的固定版本、随机指纹种子和专属 `profiles/aliasmode/<uuid>`，
-启动时核对可执行文件摘要；代理缺失或在线出口查询失败时阻断启动。
-普通人工点击启动时不传 `--remote-debugging-*`，以 `PID + SingletonLock` 探活
-（运行收据 `port = 0`）；仅在自动化任务或按需启用调试时开放 loopback CDP。
-
-受管进程启动时写入 PID、profile 和调试端口收据（纯人工模式为 `0`）。应用重启后核对命令行
-的用户目录，并按模式核对 `SingletonLock` 或端口与 Chromium 调试端点 ID 再标记为运行；已核对的进程可从窗口页停止。
-无法确认身份时标记 `unknown` 并阻止重复启动，进程退出后才核查
-Chromium 锁文件。所有 SOCKS5 代理及 HTTP 认证代理通过仅监听 loopback 的 HTTP
-中继转发，不将凭据传给 Chromium 启动参数；浏览器始终向中继发送 HTTP
-代理请求，由中继建立上游 SOCKS5 隧道或注入 HTTP 代理认证；HTTPS 认证代理在启动前
-明确阻断。应用退出时中继会停止，仍存活的浏览器虽然可以在重新打开
-Raccoon 后停止，但代理不会自动重新接管；应停止并重新打开该窗口以恢复联网。
-首装下载、macOS 包内符号链接、
-Windows 下载与代理、真实登录态及多窗口并发尚未实际验证；
-源码接入不等于发行版已通过双平台验收。
-
-Firefox 使用 `aliasmode/aliasmode-firefox` 官方发行的单独包和 `SHA256SUMS`，
-按固定引擎与完整版本创建独立目录。启动按官方 `CAMOU_CONFIG_n` /
-`CAMOU_PREFS_n` 传入配置，窗口可选屏幕尺寸、操作系统、CPU 数量与固定种子。
-Firefox 不启用 CDP，也不向 Agent 提供浏览器自动化；仅支持人工窗口启停。
-Chromium 按官方启动方式设置 `GOOGLE_API_KEY`、`GOOGLE_DEFAULT_CLIENT_ID`、
-`GOOGLE_DEFAULT_CLIENT_SECRET` 为 `no`，抑制缺少 Google API Key 横幅。
-Firefox 的原生启动、跨平台偏好、代理隔离和关闭后的状态恢复仍需实机核对，
-不能因内核已安装或进程启动就承诺网页指纹和流量均符合官方 Manager。
+- **双引擎内核与按需跨系统字体包**：
+  - `aliasmode_kernels.rs` 通过 `NetworkProxyStore`（代理不可用时严格阻断，不回退直连）
+    分别查询 `aliasmode/aliasmode-chromium` 与 `aliasmode/aliasmode-firefox` 官方
+    GitHub Releases，支持 **macOS arm64 / macOS x64 / Windows x64**，按数字/SemVer
+    比较版本并校验 `SHA256SUMS(.txt)` 或 GitHub `asset.digest`，解压至
+    `v2/aliasmode-kernels/` 与 `v2/aliasmode-firefox-kernels/` 并维护可执行文件及
+    Firefox `properties.json` 摘要缓存（`OnceLock` `(len, mtime)` 缓存）。支持后台静默
+    更新（仅对本机已安装引擎自动拉取更新）、前台抢占准备（`aliasmode_kernel_ensure`）、
+    取消下载（`aliasmode_kernel_cancel`）及无绑定校验后的版本删除。
+  - `aliasmode_fonts.rs` 管理 Firefox 跨系统伪装所需的按需字体包，固定官方发布
+    `aliasmode-runtime-156.0.1-beta.36-r4` 下的 `windows` / `macos` / `linux` 字体包
+    SHA-256 与文件数校验，解压至 `v2/aliasmode-firefox-fonts/`。同系统伪装无需下载；
+    跨系统伪装可在实验室提前下载，也可在首次启动时由 `AliasModeProvider` 前台自动下载
+    并通过 Firefox 沙箱白名单偏好注入给内容进程。
+- **确定性身份冻结与双引擎参数隔离**：
+  - `packages/contracts` 与 `window_store.rs` 新增 `settings.aliasmode` 结构化配置，
+    按引擎严格区分字段：Chromium 支持本机真实指纹（`--fingerprint=host`，与其他伪装项
+    互斥）、GPU 模式（`auto / host / anchor` 及 6 个官方硬件锚点）、自定义 GPU Vendor /
+    Renderer、设备内存、画布/WebGL/音频噪声、WebRTC IP / UDP 策略、屏蔽回环端口、本地
+    解压 Chrome 扩展目录与额外启动参数（屏蔽 `--aliasmode-` 受管前缀）；Firefox 支持
+    WebGL Vendor/Renderer、设备像素比、WebRTC 策略、DNT 与拦截多媒体（拒绝
+    `extraLaunchArgs` 与 Chromium 专属字段）。
+  - `aliasmode_identity.rs` 在创建 Profile 时冻结 `frozen-identity.json`（含主机 GPU
+    家族适配、Intel Mac 规则、Windows 上拒绝 Chromium 伪装 macOS、1–5 km 确定性地理
+    偏移与 1024 px 最小窗口下限），Firefox 路径在创建与启动前对照该版本 `properties.json`
+    （附带 `engine/159-port` 内置回退 schema）完成键名与类型校验，过滤已移除与已弃用键。
+- **启动、代理防泄漏、CDP 与自动化边界**：
+  - Chromium 启动按官方 Apostate v159 约定注入 `GOOGLE_API_KEY` /
+    `GOOGLE_DEFAULT_CLIENT_ID` / `GOOGLE_DEFAULT_CLIENT_SECRET=no`、`TZ`、合并 DBSC /
+    Dice `--disable-features`、窗口标题标签（`--aliasmode-window-label`）与缓存上限；
+    普通人工启动不传 `--remote-debugging-*`（收据 `port = 0`，以 `PID + SingletonLock`
+    探活），仅在无头启动（`--headless=new`）、自动化任务或按需调用 `copyCdp` /
+    `showWindow` 时开放 loopback CDP。
+  - Firefox 启动写入受管 `user.js` 与纯 ASCII `\uXXXX` 转义并按 2047 字节切分的
+    `CAMOU_CONFIG_n` / `CAMOU_PREFS_n`（含官方 `firefoxStartupPrefs`、`personaOsPrefs`
+    与跨系统字体包沙箱白名单），同时支持 `socks5h` 带认证代理经本地 loopback HTTP 中继
+    转发与多源 GeoIP 探测（`get.geojs.io` -> `ipwho.is` -> `api.ip.sb`）；代理缺失、HTTPS
+    上游认证代理或出口验证失败时均阻断启动。应用退出时中继停止，仍存活的浏览器重开
+    Raccoon 后可停止但需重启以恢复中继联网。
+  - **Firefox 自动化预留占位**：AliasMode Firefox 当前仅用于人工启停与浏览，不暴露 CDP；
+    `automation_session`、`start_profile_headless`、`cdp_info`、`profile.copyCdp` 与
+    `profile.showWindow` 均明确返回不支持，后续视需要再单独扩展非 CDP 自动化方案。
+- **当前验证边界**：源码接入、契约 Schema、前后端表单/命令策略单测、三语与样式静态检查及
+  Rust `rustfmt` 已在本地通过；Rust 编译 / `cargo test` / Clippy、官方 GitHub 发行包与
+  跨系统字体包真实下载、macOS / Windows 双平台实机启停、真实代理流量隔离与重启恢复仍待
+  独立验收，不能将源码接入等同于双平台实机验收通过。
 
 ## Camoufox 受管 Firefox 内核接入（0.2 源码已接入）
 

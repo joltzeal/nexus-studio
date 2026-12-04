@@ -2,9 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   KernelAutoUpdater,
+  compareAliasModeChromiumVersions,
+  compareAliasModeFirefoxVersions,
   compareCamoufoxVersions,
   compareKernelVersions,
   highestKernelVersion,
+  isAliasModeChromiumKernelVersion,
+  isAliasModeFirefoxKernelVersion,
   isCamoufoxKernelVersion,
   resolveKernelUpdate,
   type KernelUpdateApi,
@@ -358,4 +362,83 @@ test('compares Camoufox release and beta versions and auto-updates missing build
   assert.equal(downloaded, true)
   assert.equal(update.snapshot('camoufox').phase, 'downloading')
   assert.equal(update.snapshot('camoufox').latestVersion, '135.0.1-beta.24')
+})
+
+test('compares AliasMode Chromium and Firefox versions and only background-downloads already-installed engines', async () => {
+  assert.equal(isAliasModeChromiumKernelVersion('159.0.7812.0-aliasmode.1'), true)
+  assert.equal(isAliasModeChromiumKernelVersion('159.0.7812.0'), false)
+  assert.equal(
+    compareAliasModeChromiumVersions(
+      '159.0.7812.0-aliasmode.10',
+      '159.0.7812.0-aliasmode.2',
+    ),
+    1,
+  )
+  assert.equal(
+    isAliasModeFirefoxKernelVersion('aliasmode-runtime-156.0.1-beta.36-r4'),
+    true,
+  )
+  assert.equal(isAliasModeFirefoxKernelVersion('156.0.1-beta.36'), false)
+  assert.equal(
+    compareAliasModeFirefoxVersions(
+      'aliasmode-runtime-156.0.1-beta.36-r10',
+      'aliasmode-runtime-156.0.1-beta.36-r4',
+    ),
+    1,
+  )
+  assert.equal(
+    compareAliasModeFirefoxVersions(
+      'aliasmode-runtime-159.0.0-r1',
+      'aliasmode-runtime-159.0.0-beta.2-r9',
+    ),
+    1,
+  )
+
+  const downloads: string[] = []
+  const update = updater(async (command, args) => {
+    const engine = args?.engine as string | undefined
+    if (command === 'aliasmode_kernel_status') {
+      return engine === 'chromium'
+        ? shardStatus(['159.0.7812.0-aliasmode.1'])
+        : shardStatus([])
+    }
+    if (command === 'aliasmode_kernel_check_latest') {
+      return engine === 'chromium'
+        ? {
+            version: '159.0.7812.0-aliasmode.2',
+            platform: 'macos-arm64',
+            checkedAt: 1_800_000_000_000,
+          }
+        : {
+            version: 'aliasmode-runtime-156.0.1-beta.36-r4',
+            platform: 'mac.arm64',
+            checkedAt: 1_800_000_000_000,
+          }
+    }
+    if (command === 'aliasmode_kernel_download') {
+      downloads.push(engine ?? '')
+      return new Promise(() => {})
+    }
+    throw new Error(`unexpected ${command}`)
+  })
+
+  await update.sync([{ providerId: 'aliasmode', enabled: true }])
+
+  assert.deepEqual(downloads, ['chromium'])
+  assert.equal(update.snapshot('aliasmode:chromium').phase, 'downloading')
+  assert.equal(
+    update.snapshot('aliasmode:chromium').latestVersion,
+    '159.0.7812.0-aliasmode.2',
+  )
+  // Uninstalled Firefox engine stays idle in background sync (no forced download)
+  assert.equal(update.snapshot('aliasmode:firefox').phase, 'idle')
+  assert.equal(
+    update.snapshot('aliasmode:firefox').latestVersion,
+    'aliasmode-runtime-156.0.1-beta.36-r4',
+  )
+
+  // Explicit checkNow reports update availability without forcing a download
+  await update.checkNow('aliasmode:firefox')
+  assert.deepEqual(downloads, ['chromium'])
+  assert.equal(update.snapshot('aliasmode:firefox').phase, 'update_available')
 })

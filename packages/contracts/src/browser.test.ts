@@ -272,6 +272,89 @@ describe('browser boundary contracts', () => {
     }
   })
 
+  it('accepts bounded AliasMode Chromium and Firefox fingerprint overrides and rejects invalid combinations', () => {
+    const aliasChromium = {
+      screenWidth: 1920,
+      screenHeight: 1080,
+      latitude: '48.8566',
+      longitude: '2.3522',
+      accuracy: 40,
+      windowLabel: 'Shop FR 01',
+      gpuMode: 'anchor',
+      gpuAnchor: 'windows-d3d11-nvidia-0947761dfbe9',
+      gpuVendor: 'Google Inc. (NVIDIA)',
+      gpuRenderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11)',
+      deviceMemory: 8,
+      noise: false,
+      webrtcIp: 'auto',
+      webrtcUdp: 'block',
+      closedLoopbackPorts: '9222,9333-9340',
+      extensionPaths: ['/opt/extensions/ublock'],
+    }
+    expect(
+      BrowserWindowSchema.parse({
+        ...window,
+        providerId: 'aliasmode',
+        connectionId: 'builtin-aliasmode-chromium',
+        settings: {
+          ...settings,
+          aliasEngine: 'chromium',
+          operatingSystem: 'windows',
+          cpuCores: 8,
+          aliasmode: aliasChromium,
+        },
+      }).settings.aliasmode,
+    ).toEqual(aliasChromium)
+
+    const aliasFirefox = {
+      screenWidth: 1440,
+      screenHeight: 900,
+      webglVendor: 'NVIDIA Corporation',
+      webglRenderer: 'NVIDIA GeForce RTX 3060/PCIe/SSE2',
+      devicePixelRatio: '2',
+      webrtc: 'block',
+      doNotTrack: true,
+      blockMedia: true,
+    }
+    expect(
+      BrowserWindowSchema.parse({
+        ...window,
+        providerId: 'aliasmode',
+        connectionId: 'builtin-aliasmode-chromium',
+        settings: {
+          ...settings,
+          aliasEngine: 'firefox',
+          operatingSystem: 'linux',
+          aliasmode: aliasFirefox,
+        },
+      }).settings.aliasmode,
+    ).toEqual(aliasFirefox)
+
+    for (const invalid of [
+      { ...aliasChromium, extraKey: true },
+      { ...aliasChromium, screenHeight: undefined },
+      { ...aliasChromium, longitude: undefined },
+      { ...aliasChromium, nativeFingerprint: true, gpuMode: 'anchor' },
+      { ...aliasChromium, nativeFingerprint: true, gpuAnchor: 'windows-d3d11-nvidia-0947761dfbe9' },
+      { ...aliasChromium, nativeFingerprint: true, deviceMemory: 8 },
+      { ...aliasChromium, gpuAnchor: 'unknown-anchor' },
+      { ...aliasChromium, closedLoopbackPorts: '9222,70000' },
+      { ...aliasChromium, closedLoopbackPorts: '9340-9333' },
+      { ...aliasFirefox, webglRenderer: undefined },
+      { ...aliasFirefox, devicePixelRatio: '1.25' },
+      { ...aliasFirefox, webrtc: 'direct' },
+    ]) {
+      expect(
+        BrowserWindowSchema.safeParse({
+          ...window,
+          providerId: 'aliasmode',
+          connectionId: 'builtin-aliasmode-chromium',
+          settings: { ...settings, aliasEngine: 'chromium', aliasmode: invalid },
+        }).success,
+      ).toBe(false)
+    }
+  })
+
   it('requires a scoped, nonempty and unique batch of window UUIDs for moving groups', () => {
     const move = {
       connectionId: 'ads-1',

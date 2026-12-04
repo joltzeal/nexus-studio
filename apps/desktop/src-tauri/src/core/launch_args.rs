@@ -111,6 +111,7 @@ fn switch_name(argument: &str) -> Option<&str> {
 fn managed(name: &str) -> bool {
     MANAGED.contains(&name)
         || name.starts_with("--shardx-")
+        || name.starts_with("--aliasmode-")
         || name.starts_with("--remote-debugging-")
         || name.starts_with("--proxy-")
         || name.starts_with("--fingerprint-")

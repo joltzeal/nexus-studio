@@ -1,5 +1,11 @@
 # 邮箱插件
 
+## 高密度表格重构、分片加载与错误分类更新（2026-12-04）
+
+- **容量与分片传输**：`studio.email`（`1.3.0`）单库容量上限提升至 `10,000` 个邮箱，只读查询走零拷贝内存视图投影；桌面端 `emailApi.listAllMailboxes` 按每页 `200` 条自动分片拉取（旧版插件自动回退每页 `50` 条），批量导入（最高 `10,000` 行 / `8 MiB`）、批量删除、批量导出与收信/刷新排队均在客户端自动切片提交，避免触发宿主单行 `1 MiB` RPC 上限。
+- **高密度千级虚拟列表**：`EmailPage` 对齐 `全部配置` 与 `虚拟卡` 的 ShardX 高密度表格体系（`PageHeader` 搜索、`FilterMenu` 实时分面计数、`FilterChips`、`EmailColumnsMenu` 列显隐/顺序/排序持久化、`useListLayout` 抽样列宽测量、`LIST_ROW_HEIGHT = 36px` 虚拟化 `DataList` 与底部横向滚动条），并通过单次扫描预计算 Graph 本机已读增量（`buildGraphReadDeltaMap`）与静默后台轮询，保证数千条记录流畅滚动与零抖动筛选。
+- **错误文案修正**：`email/api.ts` 与 `email/parse.ts` 补齐 `UNAVAILABLE`、`INVALID_REQUEST`、`PROTOCOL_ERROR`、`CANCELLED` 及旧版插件数据结构不匹配的明确升级/网络指引，移除已退役的“应用代理”字样。
+
 ## desktop-v2 页面接入（2026-11-19）
 
 新页面位于 `apps/desktop-v2/src/pages/plugins/email`，适配器位于

@@ -83,7 +83,7 @@ export interface MailboxView {
   createdAt: string
   updatedAt: string
 }
-export type MailboxPageSize = 20 | 50 | 2000
+export type MailboxPageSize = 20 | 50 | 200 | 2000
 export interface MailboxQuery {
   query?: string
   status?: MailboxStatus
@@ -137,16 +137,18 @@ export const STATUS_LABELS: Record<MailboxStatus, string> = {
   error: '刷新失败',
   paused: '已暂停',
 }
+const MAIL_TIME_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+
 export function formatMailTime(value: string | null) {
   if (value === null) return '—'
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(new Date(value))
+  return MAIL_TIME_FORMATTER.format(new Date(value))
 }
 export interface MailAddress {
   name: string

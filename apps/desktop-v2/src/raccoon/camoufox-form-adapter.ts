@@ -26,6 +26,7 @@ import { cancelNativeProfileFormOpen } from './profile-form-adapter'
 import { cancelCloakProfileFormOpen } from './cloak-form-adapter'
 import { cancelBitProfileFormOpen } from './bit-form-adapter'
 import { cancelOtherProfileFormOpen } from './other-provider-form-adapter'
+import { cancelAliasModeProfileFormOpen } from './aliasmode-form-adapter'
 import { workspace } from './store'
 import { nativeTagApi } from './tag-api'
 import { profileProxyBinding, profileProxyChoice } from './profile-proxy'
@@ -179,6 +180,7 @@ export async function openCamoufoxProfileForm(
   cancelCloakProfileFormOpen()
   cancelBitProfileFormOpen()
   cancelOtherProfileFormOpen()
+  cancelAliasModeProfileFormOpen()
   const request = ++opening
   const connectionId = workspace.state.connectionId
   const connection = workspace.state.connections.find((row) => row.id === connectionId)

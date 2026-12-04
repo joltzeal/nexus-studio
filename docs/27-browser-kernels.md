@@ -158,16 +158,32 @@ Rust SDK 先解压到工作目录，逐个校验常规文件、JSON 对象、大
 不替换现有内核，也不要求激活码。最新版本与本地清单的等价判定由前端共享协调器完成；
 后端不因“检查成功”自动安装，自动安装由该协调器在确认本机版本较低后触发。
 
-AliasMode Chromium 使用独立的 `aliasmode_kernel_status`、`aliasmode_kernel_job`、
-`aliasmode_kernel_check_latest`、`aliasmode_kernel_download` 和
-`aliasmode_kernel_delete` 命令管理官方发行包；该发行版基于 Apostate 并对
-Chromium 打补丁，不是未修改的通用 Chromium 编译产物。
-源码和构建说明见 [AliasMode Chromium 官方仓库](https://github.com/aliasmode/aliasmode-chromium)。
-同一组命令通过 `engine: "chromium" | "firefox"` 分别管理独立目录和下载任务；
-Firefox 的官方发行仓库为 [AliasMode Firefox](https://github.com/aliasmode/aliasmode-firefox)，
-标签使用完整 `aliasmode-runtime-<版本>-r<修订>`，校验文件为 `SHA256SUMS`。
-已创建窗口的引擎、内核版本、操作系统、CPU 数量与种子固定；删除内核前检查
-该引擎下的窗口绑定。Firefox 不提供 CDP 自动化能力。
+AliasMode 通过同一组带 `engine: "chromium" | "firefox"` 参数的独立命令管理
+[AliasMode Chromium](https://github.com/aliasmode/aliasmode-chromium)（基于 Apostate 补丁）
+与 [AliasMode Firefox](https://github.com/aliasmode/aliasmode-firefox) 官方发行包，支持
+macOS arm64、macOS x64 与 Windows x64：
+
+| 命令                             | 输入                          | 结果                                                                           |
+| -------------------------------- | ----------------------------- | ------------------------------------------------------------------------------ |
+| `aliasmode_kernel_status`        | `engine`                      | 平台、已安装完整版本清单、活动下载阶段、字节进度和错误                         |
+| `aliasmode_kernel_job`           | `engine`                      | 读取当前或上次下载任务状态快照                                                 |
+| `aliasmode_kernel_check_latest`  | `engine`                      | 读取官方 GitHub Releases 最新支持构建 `{ version, platform, checkedAt }`       |
+| `aliasmode_kernel_download`      | `engine, version?, priority?` | 后台或前台下载、校验 `SHA256SUMS(.txt)` / `asset.digest` 并落盘                |
+| `aliasmode_kernel_ensure`        | `engine, version?`            | 前台解析可用内核；显式版本须已安装，空选择可等待前台下载完成并返回完整版本号   |
+| `aliasmode_kernel_cancel`        | `engine`                      | 请求取消活动下载并清理临时目录进入 `cancelled`                                 |
+| `aliasmode_kernel_delete`        | `engine, version`             | 确认该引擎下无 Profile 绑定与待确认操作后删除本机版本                          |
+| `aliasmode_font_pack_status`     | 无                            | 查询 Firefox 跨系统字体包（`windows / macos / linux`）的本机标记、安装与进度   |
+| `aliasmode_font_pack_download`   | `os`                          | 下载并校验固定版本 `aliasmode-fonts-<os>-1.zip` SHA-256 与文件数量             |
+| `aliasmode_font_pack_ensure`     | `os`                          | 前台确保目标系统字体包已就绪并返回解压目录（同系统直接跳过）                   |
+| `aliasmode_font_pack_cancel`     | `os`                          | 取消进行中的字体包下载并清理暂存目录                                           |
+| `aliasmode_font_pack_delete`     | `os`                          | 删除已安装的跨系统字体包目录                                                   |
+
+前端 `KernelAutoUpdater` 使用 `aliasmode:chromium` 与 `aliasmode:firefox` 两个独立通道，
+仅对本机**已安装至少一个版本**的引擎执行后台静默更新下载；未安装的引擎在后台轮询中保持
+`idle`，避免强行后台拉取双引擎安装包，但可通过实验室显式「检查更新 / 下载最新版」或在创建
+Profile（含批量创建）选择「最新稳定版」时前台按需准备。Firefox 标签使用完整
+`aliasmode-runtime-<版本>-r<修订>`，已创建 Profile 的引擎、内核版本、操作系统、CPU 核数、
+GPU/WebGL 身份与种子均固定；Firefox 不提供 CDP 自动化能力（预留接口返回 `unsupported`）。
 
 Camoufox 使用独立命令管理官方 [daijro/camoufox](https://github.com/daijro/camoufox) 发行包（无需激活码，支持 SemVer 预发布版本如 `135.0.1-beta.24` / `146.0-beta.25`）：
 
@@ -200,9 +216,9 @@ Camoufox 使用独立命令管理官方 [daijro/camoufox](https://github.com/dai
 读取清单不会占用准备锁；轮询当前任务使用内存状态，不在每次轮询时启动 Node。
 任务状态是内存状态，内核文件保存在磁盘，激活码继续由 Rust 从明文 SQLite 读取。
 
-桌面 v2 的 Tauri 标识固定为 `com.raccoon.desktop`，实验室内核位于系统应用数据目录的
+桌面 v2 的 Tauri 标识固定为 `com.raccoon.desktop`，实验室内核与字体资源位于系统应用数据目录的
 `v2/cloakbrowser/`、`v2/shardbrowser-kernels/`、`v2/aliasmode-kernels/`、
-`v2/aliasmode-firefox-kernels/` 和 `v2/camoufox-kernels/`。macOS 的根目录为
+`v2/aliasmode-firefox-kernels/`、`v2/aliasmode-firefox-fonts/` 和 `v2/camoufox-kernels/`。macOS 的根目录为
 `~/Library/Application Support/com.raccoon.desktop/v2/`。同一标识启动的 dev 实例重用这些目录，
 退出应用不会删除已完成并通过完整性检查的内核；下载进度与临时解压目录不作为已安装版本保留。
 这只保存内核文件，不改变 Profile、SQLite、授权或其他应用数据的目录与归属。

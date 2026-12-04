@@ -19,6 +19,7 @@ use super::browser::{
     session_store::SessionStore,
 };
 use super::{
+    aliasmode_fonts::AliasModeFontPackService,
     aliasmode_kernels::{AliasEngine, AliasModeKernelService},
     camoufox_kernels::CamoufoxKernelService,
     laboratory_gate::LaboratoryGate,
@@ -813,10 +814,15 @@ impl WindowService {
             None,
             AliasEngine::Firefox,
         ));
+        let alias_font_packs = Arc::new(AliasModeFontPackService::new(
+            kernels_root.join("aliasmode-firefox-fonts"),
+            None,
+        ));
         let alias = Arc::new(AliasModeProvider::new(
             store.root().join("aliasmode"),
             alias_kernels,
             firefox_kernels,
+            alias_font_packs,
         ));
         let shard_kernels = Arc::new(ShardKernelService::new(
             kernels_root.join("shardbrowser-kernels"),
@@ -917,10 +923,15 @@ impl WindowService {
             network.clone(),
             AliasEngine::Firefox,
         ));
+        let alias_font_packs = Arc::new(AliasModeFontPackService::new(
+            self.kernels_root.join("aliasmode-firefox-fonts"),
+            network.clone(),
+        ));
         self.alias = Arc::new(AliasModeProvider::new(
             self.store.root().join("aliasmode"),
             alias_kernels,
             firefox_kernels,
+            alias_font_packs,
         ));
         self.registry.register(self.alias.clone());
         let camoufox_kernels = Arc::new(CamoufoxKernelService::new(
@@ -3034,7 +3045,9 @@ impl WindowService {
                 BrowserProviderId::ShardBrowser => {
                     self.shard.with_profile_cdp(&connection, &record, Ok)
                 }
-                BrowserProviderId::CloakBrowser | BrowserProviderId::BitBrowser => {
+                BrowserProviderId::CloakBrowser
+                | BrowserProviderId::BitBrowser
+                | BrowserProviderId::AliasMode => {
                     let endpoint = self
                         .registry
                         .get(record.binding.provider_id)?
@@ -3051,7 +3064,7 @@ impl WindowService {
                     })
                 }
                 _ => Err(BrowserError::unsupported(
-                    "调试地址读取当前仅支持 ShardBrowser、CloakBrowser 与比特浏览器",
+                    "调试地址读取当前仅支持 ShardBrowser、CloakBrowser、AliasMode Chromium 与比特浏览器",
                 )),
             }
         })
@@ -3708,12 +3721,32 @@ impl WindowService {
             .camoufox
             .as_ref()
             .map(|c| (c.webgl_vendor.as_deref(), c.webgl_renderer.as_deref()));
+        let previous_alias_identity = previous.settings.aliasmode.as_ref().map(|c| {
+            (
+                c.native_fingerprint,
+                c.gpu_mode.as_deref(),
+                c.gpu_anchor.as_deref(),
+                c.webgl_vendor.as_deref(),
+                c.webgl_renderer.as_deref(),
+            )
+        });
+        let input_alias_identity = input.settings.aliasmode.as_ref().map(|c| {
+            (
+                c.native_fingerprint,
+                c.gpu_mode.as_deref(),
+                c.gpu_anchor.as_deref(),
+                c.webgl_vendor.as_deref(),
+                c.webgl_renderer.as_deref(),
+            )
+        });
         if previous.settings.fingerprint_seed != input.settings.fingerprint_seed
             || previous.settings.alias_engine != input.settings.alias_engine
             || previous.settings.operating_system != input.settings.operating_system
             || previous.settings.cpu_cores != input.settings.cpu_cores
             || (previous.binding.provider_id == BrowserProviderId::Camoufox
                 && previous_camoufox_gpu != input_camoufox_gpu)
+            || (previous.binding.provider_id == BrowserProviderId::AliasMode
+                && previous_alias_identity != input_alias_identity)
         {
             return Err(BrowserError::new(
                 "invalid_config",

@@ -364,6 +364,7 @@ pub fn stub_of(record: &WindowRecord) -> WindowRecord {
         cloakbrowser: None,
         bitbrowser: None,
         camoufox: None,
+        aliasmode: None,
     };
     stub
 }

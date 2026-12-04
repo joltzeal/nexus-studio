@@ -1,5 +1,22 @@
 # 质量门禁与验证记录
 
+## 2026-12-04 AliasMode（Chromium + Firefox）双引擎完整接入与按需跨系统字体包
+
+- **共享契约、Rust 双引擎核心、按需字体包与命令接通**：
+  - `packages/contracts/src/browser.ts` 与 `apps/desktop/src-tauri/src/core/window_store.rs` 新增 `AliasModeFingerprintSchema` / `AliasModeFingerprintConfig`（`settings.aliasmode`）与 6 个官方硬件 GPU 锚点枚举，按 `aliasEngine` 严格隔离 Chromium 与 Firefox 专属字段及 `extraLaunchArgs`，并阻止 `nativeFingerprint` 与其他伪装项冲突。
+  - 升级 `apps/desktop/src-tauri/src/core/aliasmode_kernels.rs`（新增 `macos-x64` / `mac.x86_64`、数字/SemVer 版本排序、`SHA256SUMS` + `asset.digest` 双重校验、`(len, mtime)` 摘要缓存、后台/前台队列、`aliasmode_kernel_ensure` / `aliasmode_kernel_cancel`，并修复旧命令 `State<'_, FirefoxKernelService>` 类型不匹配隐患）；新增 `apps/desktop/src-tauri/src/core/aliasmode_fonts.rs` 管理固定版本 `aliasmode-fonts-{windows,macos,linux}-1.zip` 的按需下载、SHA-256 与文件数校验及取消/删除命令。
+  - 新增 `apps/desktop/src-tauri/src/core/browser/providers/aliasmode_identity.rs` 并重写 `providers/aliasmode.rs`：落地双引擎 `frozen-identity.json` 确定性冻结、Chromium Apostate v159 启动参数/按需 CDP/无头模式与 `showWindow`/`copyCdp`、Firefox `properties.json`（含 `engine/159-port` 内置回退）校验、按需跨系统字体包加载及内容进程沙箱白名单、`socks5h` 认证代理中继与多源 GeoIP 探测；Firefox `automation_session` 与 `start_profile_headless` 显式返回 `unsupported` 占位；`connection_store.rs` 将内置连接显示名统一为 `AliasMode`；`launch_args.rs` / `launch-args.ts` 禁止用户覆盖 `--aliasmode-` 前缀。
+- **前端 `desktop-v2` 实验室、顶部显眼引擎单选创建表单、详情/批量与三语文案**：
+  - 重构 `apps/desktop-v2/src/raccoon/AliasModeLab.tsx` 并接入 `KernelAutoUpdater`（`aliasmode:chromium` / `aliasmode:firefox`，未安装引擎不强制后台拉取），Firefox 页签新增「Firefox 跨系统字体包」管理区；更新 `api.ts`、`controller.ts` 与 `Settings.tsx`。
+  - 新增 `apps/desktop-v2/src/raccoon/aliasmode-form-adapter.ts` 与 `apps/desktop-v2/src/features/profile-form/ui/AliasModeTabs.tsx`：在 `ProfileFormDialog.tsx` 最顶部新增基于 ShardX UI Kit `<Radio>` 的双引擎单选卡片（默认 `Chrome (Chromium)`，编辑态只读锁定），支持未装内核时选择「最新稳定版」并在保存时前台自动准备；同步补齐 `ProfileDetails.tsx`、`profile-adapter.ts`（直连确认）、`command-policy.ts`（Chromium 放行无头/CDP/显示窗口，Firefox 明确禁用提示）、`profile-batch/` 批量创建及 `en` / `zh` / `ru` 三语词典（共 `4,853` 词条）。
+- **实际执行检查结果（经用户明确授权执行本地编译、Rust 测试/Clippy 与 macOS arm64 DMG 打包）**：
+  - 全量静态门禁：`node scripts/check-public-boundary.mjs`、`pnpm run lint`（全仓 `eslint --max-warnings 0` 0 错误 0 警告、`check-classes` 312 类 0 豁免、`check-errors`、`check-allowlist` 0 豁免、`check-i18n` **4,853 keys, all called, all translated**、`check-contrast` 2,416 组）与 `git diff --check` **全部通过**。
+  - 前端与工作区构建：`pnpm run build:v2`（`build:packages` + `build:ui-kit` + `tsc` + `vite build`）**全部通过**；同步修复 `copy-profile-proxy-url.vitest.ts` 缺失的 `mobile` 字段。
+  - 单元测试：`apps/desktop-v2` `pnpm run test:unit` **370/370 通过**；Vitest（`packages/contracts/src/browser.test.ts`、`aliasmode-form-adapter.vitest.ts`、`cloak-form-adapter.vitest.ts`、`copy-profile-proxy-url.vitest.ts`、`EmailPage.test.tsx`）**全部通过**。
+  - Rust 编译、测试与 Lint：`pnpm run rust:test` **711/711 通过**（含新增 9 项 AliasMode 内核/字体包/身份单测）；`pnpm run rust:lint`（`cargo fmt --check` + `cargo clippy --locked --all-targets -- -D warnings`）**0 警告通过**。
+  - macOS arm64 本地打包与校验：`pnpm run runtime:stage` 装配受管 Node `24.18.0` 与 `@nexus/browser-runtime`，以 `tauri.v2.conf.json` + `tauri.release.v2.conf.json` + `tauri.release.macos.conf.json`（本地关闭 updater 签名产物生成）打包产出 `apps/desktop/src-tauri/target/release/bundle/macos/Raccoon.app`（`182.94 MiB`）与 `dmg/Raccoon_0.2.26_aarch64.dmg`（`64.50 MiB`，SHA-256 `e71d23bf836ded817903051c52df2d0459756f35f87da297da2b46f035cd5995`）；`pnpm run runtime:verify-packaged`、`codesign --verify --deep --strict` 与 `hdiutil verify` **全部通过**。
+  - 未执行项：本次本地打包仅覆盖 macOS arm64（ad-hoc 签名、未公证），未在本地验证 macOS x64 / Windows x64 构建、官方 GitHub AliasMode 内核与跨系统字体包真实下载、真实代理出口流量隔离与实机启停；三平台正式安装包与 `raccoon-v2` 更新清单由 `v0.2.26` 标签触发的 GitHub Actions 统一构建和发布。
+
 ## 2026-11-29 全 Workspace 侧边栏拖拽归档、三选一删除撤销、表格行内重命名与通用交互对齐
 
 - **全部 5 类 Workspace（`BitBrowser` / `AdsPower` / `ShardBrowser` / `CloakBrowser` / `AliasMode`）通用交互补齐**：

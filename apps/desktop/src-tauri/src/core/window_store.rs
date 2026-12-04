@@ -42,6 +42,96 @@ pub struct WindowSettings {
     pub bitbrowser: Option<BitBrowserFingerprintConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camoufox: Option<CamoufoxFingerprintConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aliasmode: Option<AliasModeFingerprintConfig>,
+}
+
+pub const ALIASMODE_GPU_ANCHORS: &[&str] = &[
+    "windows-d3d11-intel-79dfeb5b4f99",
+    "windows-d3d11-nvidia-0947761dfbe9",
+    "windows-d3d11-qualcomm-6388f9914f3f",
+    "macos-metal-apple-850a91233555",
+    "linux-vulkan-nvidia-adf287b8f0ee",
+    "linux-swiftshader-google-6922d61bab83",
+];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AliasModeFingerprintConfig {
+    // Shared fields (Chromium & Firefox)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_width: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_height: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latitude: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longitude: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_label: Option<String>,
+    // Chromium-only fields
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_fingerprint: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_anchor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_renderer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_memory: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webrtc_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webrtc_udp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_loopback_ports: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_paths: Option<Vec<String>>,
+    // Firefox-only fields
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webgl_vendor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webgl_renderer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_pixel_ratio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webrtc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub do_not_track: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_media: Option<bool>,
+}
+
+impl AliasModeFingerprintConfig {
+    pub fn has_chromium_only_fields(&self) -> bool {
+        self.native_fingerprint.is_some()
+            || self.gpu_mode.is_some()
+            || self.gpu_anchor.is_some()
+            || self.gpu_vendor.is_some()
+            || self.gpu_renderer.is_some()
+            || self.device_memory.is_some()
+            || self.noise.is_some()
+            || self.webrtc_ip.is_some()
+            || self.webrtc_udp.is_some()
+            || self.closed_loopback_ports.is_some()
+            || self.extension_paths.is_some()
+    }
+
+    pub fn has_firefox_only_fields(&self) -> bool {
+        self.webgl_vendor.is_some()
+            || self.webgl_renderer.is_some()
+            || self.device_pixel_ratio.is_some()
+            || self.webrtc.is_some()
+            || self.do_not_track.is_some()
+            || self.block_media.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +338,7 @@ impl Default for WindowSettings {
             cloakbrowser: None,
             bitbrowser: None,
             camoufox: None,
+            aliasmode: None,
         }
     }
 }
@@ -1409,12 +1500,13 @@ pub fn validate_draft(record: &WindowRecord) -> Result<(), StoreError> {
     {
         return Err(StoreError::InvalidSettings);
     }
-    if !record.settings.extra_launch_args.is_empty()
-        && !matches!(
-            record.binding.provider_id,
-            BrowserProviderId::ShardBrowser | BrowserProviderId::CloakBrowser
-        )
-    {
+    let extra_launch_args_allowed = matches!(
+        record.binding.provider_id,
+        BrowserProviderId::ShardBrowser | BrowserProviderId::CloakBrowser
+    ) || (record.binding.provider_id
+        == BrowserProviderId::AliasMode
+        && record.settings.alias_engine.as_deref() == Some("chromium"));
+    if !record.settings.extra_launch_args.is_empty() && !extra_launch_args_allowed {
         return Err(StoreError::InvalidSettings);
     }
     if record
@@ -1441,6 +1533,21 @@ pub fn validate_draft(record: &WindowRecord) -> Result<(), StoreError> {
         && record.binding.provider_id != BrowserProviderId::Camoufox
     {
         return Err(StoreError::InvalidSettings);
+    }
+    if record.settings.aliasmode.is_some()
+        && record.binding.provider_id != BrowserProviderId::AliasMode
+    {
+        return Err(StoreError::InvalidSettings);
+    }
+    if record.binding.provider_id == BrowserProviderId::AliasMode
+        && let Some(alias) = &record.settings.aliasmode
+    {
+        let is_firefox = record.settings.alias_engine.as_deref() == Some("firefox");
+        if (is_firefox && alias.has_chromium_only_fields())
+            || (!is_firefox && alias.has_firefox_only_fields())
+        {
+            return Err(StoreError::InvalidSettings);
+        }
     }
     if record.binding.provider_id == BrowserProviderId::BitBrowser
         && record.kernel_version.as_deref().is_some_and(|version| {
@@ -1553,6 +1660,9 @@ pub fn validate_settings(settings: &WindowSettings) -> Result<(), StoreError> {
     }
     if let Some(config) = &settings.camoufox {
         validate_camoufox_fingerprint(config)?;
+    }
+    if let Some(config) = &settings.aliasmode {
+        validate_aliasmode_fingerprint(config)?;
     }
     if settings.note.chars().count() > 120
         || !["Vinted", "Poshmark", "其他"].contains(&settings.platform.as_str())
@@ -1719,6 +1829,159 @@ pub fn validate_camoufox_fingerprint(config: &CamoufoxFingerprintConfig) -> Resu
             .as_deref()
             .is_some_and(|v| !decimal_coord(v, -180.0, 180.0))
         || config.accuracy.is_some_and(|v| !(1..=100_000).contains(&v))
+    {
+        return Err(StoreError::InvalidSettings);
+    }
+    Ok(())
+}
+
+fn valid_port_list(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return false;
+    }
+    let parts: Vec<&str> = trimmed.split(',').collect();
+    if parts.len() > 32 {
+        return false;
+    }
+    let valid_digits = |part: &str| {
+        !part.is_empty() && part.len() <= 5 && part.bytes().all(|b| b.is_ascii_digit())
+    };
+    parts.into_iter().all(|raw| {
+        let item = raw.trim();
+        let mut iter = item.split('-');
+        let Some(first) = iter.next() else {
+            return false;
+        };
+        let second = iter.next();
+        if iter.next().is_some() || !valid_digits(first) {
+            return false;
+        }
+        let Ok(start) = first.parse::<u16>() else {
+            return false;
+        };
+        let end = match second {
+            Some(part) => {
+                if !valid_digits(part) {
+                    return false;
+                }
+                match part.parse::<u16>() {
+                    Ok(value) => value,
+                    Err(_) => return false,
+                }
+            }
+            None => start,
+        };
+        start >= 1 && end >= start
+    })
+}
+
+pub fn validate_aliasmode_fingerprint(
+    config: &AliasModeFingerprintConfig,
+) -> Result<(), StoreError> {
+    let bounded = |value: &str, max: usize| {
+        !value.trim().is_empty()
+            && value.chars().count() <= max
+            && !value.chars().any(char::is_control)
+    };
+    let decimal_coord = |value: &str, low: f64, high: f64| {
+        !value.is_empty()
+            && value.len() <= 32
+            && !value.starts_with('+')
+            && !value.starts_with('.')
+            && !value.ends_with('.')
+            && value
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b.is_ascii_digit() || b == b'.' || (i == 0 && b == b'-'))
+            && value.bytes().filter(|&b| b == b'.').count() <= 1
+            && value
+                .parse::<f64>()
+                .is_ok_and(|parsed| parsed.is_finite() && (low..=high).contains(&parsed))
+    };
+    let host_conflict = config.native_fingerprint == Some(true)
+        && (matches!(config.gpu_mode.as_deref(), Some("host" | "anchor"))
+            || config.gpu_anchor.is_some()
+            || config.gpu_vendor.is_some()
+            || config.gpu_renderer.is_some()
+            || config.device_memory.is_some());
+    if config.screen_width.is_some() != config.screen_height.is_some()
+        || config.latitude.is_some() != config.longitude.is_some()
+        || config.webgl_vendor.is_some() != config.webgl_renderer.is_some()
+        || (config.gpu_mode.as_deref() == Some("host") && config.gpu_anchor.is_some())
+        || host_conflict
+        || config
+            .screen_width
+            .is_some_and(|v| !(800..=7680).contains(&v))
+        || config
+            .screen_height
+            .is_some_and(|v| !(600..=4320).contains(&v))
+        || config
+            .latitude
+            .as_deref()
+            .is_some_and(|v| !decimal_coord(v, -90.0, 90.0))
+        || config
+            .longitude
+            .as_deref()
+            .is_some_and(|v| !decimal_coord(v, -180.0, 180.0))
+        || config.accuracy.is_some_and(|v| !(1..=100_000).contains(&v))
+        || config
+            .window_label
+            .as_deref()
+            .is_some_and(|v| !bounded(v, 64))
+        || !matches!(
+            config.gpu_mode.as_deref(),
+            None | Some("auto" | "host" | "anchor")
+        )
+        || config
+            .gpu_anchor
+            .as_deref()
+            .is_some_and(|v| !ALIASMODE_GPU_ANCHORS.contains(&v))
+        || config
+            .gpu_vendor
+            .as_deref()
+            .is_some_and(|v| !bounded(v, 128))
+        || config
+            .gpu_renderer
+            .as_deref()
+            .is_some_and(|v| !bounded(v, 256))
+        || config.device_memory.is_some_and(|v| !(1..=64).contains(&v))
+        || config.webrtc_ip.as_deref().is_some_and(|value| {
+            value.len() > 45 || (value != "auto" && value.parse::<std::net::IpAddr>().is_err())
+        })
+        || !matches!(
+            config.webrtc_udp.as_deref(),
+            None | Some("direct" | "block")
+        )
+        || config
+            .closed_loopback_ports
+            .as_deref()
+            .is_some_and(|v| !valid_port_list(v))
+        || config.extension_paths.as_ref().is_some_and(|paths| {
+            paths.len() > 16
+                || paths.iter().any(|entry| {
+                    entry.is_empty()
+                        || entry.len() > 1024
+                        || entry.chars().any(char::is_control)
+                        || !Path::new(entry).is_absolute()
+                        || Path::new(entry)
+                            .components()
+                            .any(|part| matches!(part, std::path::Component::ParentDir))
+                })
+        })
+        || config
+            .webgl_vendor
+            .as_deref()
+            .is_some_and(|v| !bounded(v, 128))
+        || config
+            .webgl_renderer
+            .as_deref()
+            .is_some_and(|v| !bounded(v, 256))
+        || !matches!(
+            config.device_pixel_ratio.as_deref(),
+            None | Some("1" | "1.5" | "2")
+        )
+        || !matches!(config.webrtc.as_deref(), None | Some("auto" | "block"))
     {
         return Err(StoreError::InvalidSettings);
     }

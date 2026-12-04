@@ -13,6 +13,7 @@ pub mod widevine;
 pub mod providers {
     pub mod adspower;
     pub mod aliasmode;
+    pub mod aliasmode_identity;
     mod aliasmode_proxy;
     pub mod bitbrowser;
     pub mod camoufox;

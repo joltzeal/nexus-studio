@@ -20,6 +20,7 @@ import { nativeError } from './api'
 import { cancelNativeProfileFormOpen } from './profile-form-adapter'
 import { cancelCloakProfileFormOpen } from './cloak-form-adapter'
 import { cancelOtherProfileFormOpen } from './other-provider-form-adapter'
+import { cancelAliasModeProfileFormOpen } from './aliasmode-form-adapter'
 import { cancelCamoufoxProfileFormOpen } from './camoufox-form-adapter'
 import { workspace } from './store'
 import { nativeTagApi } from './tag-api'
@@ -267,6 +268,7 @@ export async function openBitProfileForm(
   cancelNativeProfileFormOpen()
   cancelCloakProfileFormOpen()
   cancelOtherProfileFormOpen()
+  cancelAliasModeProfileFormOpen()
   cancelCamoufoxProfileFormOpen()
   const request = ++opening
   const connectionId = workspace.state.connectionId

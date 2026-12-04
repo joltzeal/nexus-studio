@@ -16,6 +16,10 @@ import {
   saveOtherProfileForm,
 } from '../../../raccoon/other-provider-form-adapter'
 import {
+  aliasModeFormProblem,
+  saveAliasModeProfileForm,
+} from '../../../raccoon/aliasmode-form-adapter'
+import {
   camoufoxFormProblem,
   saveCamoufoxProfileForm,
 } from '../../../raccoon/camoufox-form-adapter'
@@ -394,7 +398,7 @@ export function problemsOf(d: ProfileFormDraft | null): ProfileFormProblems {
     if (Object.keys(adspower).length > 0) out.adspower = adspower
   }
   if (d.alias) {
-    const alias = aliasProblems(d.alias)
+    const alias = aliasProblems(d.alias, HOST_OS)
     if (Object.keys(alias).length > 0) out.alias = alias
   }
   if (d.camoufox) {
@@ -1049,8 +1053,8 @@ export function canSave(s: ProfileFormState = get()): boolean {
     return false
   if (s.provider === 'cloakbrowser' && cloakFormProblem()) return false
   if (s.provider === 'bitbrowser' && bitFormProblem()) return false
-  if ((s.provider === 'adspower' || s.provider === 'aliasmode') && otherFormProblem())
-    return false
+  if (s.provider === 'adspower' && otherFormProblem()) return false
+  if (s.provider === 'aliasmode' && aliasModeFormProblem()) return false
   if (s.provider === 'camoufox' && camoufoxFormProblem()) return false
   if (
     isNativeRaccoon() &&
@@ -1138,8 +1142,8 @@ export async function saveProfileForm(): Promise<boolean> {
   if (rightsProblem(s)) return false
   if (s.provider === 'cloakbrowser') return saveCloakProfileForm()
   if (s.provider === 'bitbrowser') return saveBitProfileForm()
-  if (s.provider === 'adspower' || s.provider === 'aliasmode')
-    return saveOtherProfileForm()
+  if (s.provider === 'adspower') return saveOtherProfileForm()
+  if (s.provider === 'aliasmode') return saveAliasModeProfileForm()
   if (s.provider === 'camoufox') return saveCamoufoxProfileForm()
   if (isNativeRaccoon()) return saveNativeProfileForm()
   const session = s.session

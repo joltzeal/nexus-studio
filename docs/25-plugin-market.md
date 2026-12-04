@@ -753,42 +753,34 @@ node scripts/sign-market.mjs market/package-index.json market/market-config.json
 
 上传前使用 `pnpm market:publish --dry-run` 核对目录签名与本地包的 SHA-256。
 
-### 6.4 上传 Cloudflare R2
+### 6.4 上传 Cloudflare R2（`cf` CLI）
 
 一次性准备：
 
 ```bash
-npx wrangler login                          # 浏览器授权
-npx wrangler r2 bucket create nexus-studio-market
-npx wrangler r2 bucket list                 # 确认桶在远端存在
+cf auth login                                     # 浏览器授权（已取代旧版 wrangler）
+cf auth whoami                                    # 确认当前登录账户
+cf r2 buckets create-by-name nexus-studio-market
+cf r2 buckets list                                # 确认桶在远端存在
 ```
 
-日常上传用仓库脚本，它按 catalog 只传最新包，先传包再传 catalog，缓存头也写好了：
+日常上传用仓库脚本，它按签名 catalog 只传最新包，先传包再传 catalog：
 
 ```bash
 pnpm market:publish                      # 默认桶 nexus-studio-market
-pnpm market:publish -- --dry-run         # 只打印命令，不真的上传
+pnpm market:publish -- --dry-run         # 只打印 cf 命令，不真的上传
 pnpm market:publish -- --bucket 其他桶名
+pnpm market:publish -- --profile 指定配置
 ```
 
-> **必须带 `--remote`。** Wrangler 4 把 `r2 object put/get/delete` 默认指向本地模拟器，
-> 不带 `--remote` 时命令会「成功」，但文件只写进仓库下的 `.wrangler/state/v3/r2/`，
-> 真实桶里什么都没有。脚本已经内置 `--remote`；手敲命令时别漏。
+> `cf r2 buckets objects upload` 默认直接写入远端 R2（`--local` 默认 `false`）。
 
 上传后可以回读目录，并用本地签名目录的 SHA-256 核对：
 
 ```bash
-npx wrangler r2 object get nexus-studio-market/catalog-v2.json --remote --file /tmp/catalog-v2.json
+cf r2 buckets objects get catalog-v2.json --bucket-name nexus-studio-market > /tmp/catalog-v2.json
 shasum -a 256 market/catalog-v2.json /tmp/catalog-v2.json
 ```
-
-本地模拟器留下的 `.wrangler/` 可以直接删掉，它不影响任何东西，并且已经在 `.gitignore` 里。
-
-> **`npx` 报 `EBADDEVENGINES`**：`package.json` 的 `devEngines.packageManager` 声明了 pnpm，
-> 而 npm 只认识 `onFail` 的 `warn` / `error` / `ignore` 三个值。历史上这里写的是 pnpm 专用的
-> `download`，npm 会把它当成非法配置直接报错，导致仓库内任何 `npx` 都跑不起来。
-> 现已改为 `warn`：版本不匹配时 pnpm 只提示而不自动下载，npm 也能正常执行 `npx`。
-> 如果你的分支还是旧值，改成 `warn` 即可，或改用 `pnpm dlx wrangler@4 …`。
 
 开放读取（二选一）：
 

@@ -84,6 +84,7 @@ function isManaged(name: string): boolean {
   return (
     MANAGED_LAUNCH_ARGS.has(name) ||
     name.startsWith('--shardx-') ||
+    name.startsWith('--aliasmode-') ||
     name.startsWith('--remote-debugging-') ||
     name.startsWith('--proxy-') ||
     name.startsWith('--fingerprint-')

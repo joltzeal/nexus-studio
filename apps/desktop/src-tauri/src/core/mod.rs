@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod aliasmode_fonts;
 pub mod aliasmode_kernels;
 pub mod automation;
 pub mod browser;

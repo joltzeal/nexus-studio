@@ -706,7 +706,9 @@ pub async fn shardbrowser_profile_focus(
             .map_err(|_| BrowserError::new("not_found", "Profile 不存在"))?;
         if matches!(
             target.binding.provider_id,
-            BrowserProviderId::CloakBrowser | BrowserProviderId::BitBrowser
+            BrowserProviderId::CloakBrowser
+                | BrowserProviderId::BitBrowser
+                | BrowserProviderId::AliasMode
         ) {
             let info = state.cdp_info(&connection_id, &profile_id)?;
             return focus_cdp(info);

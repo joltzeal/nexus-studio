@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  MAX_MAILBOX_IMPORT_FILE_BYTES,
   mailboxImportInput,
   readMailboxImportFile,
   readMailboxImportPreview,
@@ -108,7 +109,7 @@ test('file import preserves credentials as text while checking UTF-8 TXT and siz
   )
   for (const file of [
     { name: 'mailboxes.xlsx', size: 10, text: async () => '' },
-    { name: 'mailboxes.txt', size: 512 * 1024 + 1, text: async () => '' },
+    { name: 'mailboxes.txt', size: MAX_MAILBOX_IMPORT_FILE_BYTES + 1, text: async () => '' },
     { name: 'mailboxes.txt', size: 3, text: async () => '\uFFFD' },
   ])
     await assert.rejects(readMailboxImportFile(file))

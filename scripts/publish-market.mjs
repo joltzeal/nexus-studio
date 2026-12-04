@@ -5,18 +5,18 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { resolveBuildSecret } from './lib/build-secrets.mjs'
+
 /**
- * Uploads `market/` to an R2 bucket through wrangler.
+ * Uploads `market/` to an R2 bucket through the official Cloudflare CLI (`cf`).
  *
  * Packages go first and the selected catalog last: an interrupted run leaves the
  * published catalog pointing only at files that already exist.
  *
- * Every write passes `--remote`. Wrangler 4 defaults R2 object commands to the
- * local simulator, which silently "succeeds" into `.wrangler/state` and leaves
- * the real bucket empty.
+ * `cf` targets remote Cloudflare R2 by default (`--local` defaults to `false`).
  */
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
-const WRANGLER = 'wrangler@4'
+const CF_BIN = process.env.CF_CLI_BIN || 'cf'
 const CATALOG = 'catalog-v2.json'
 
 function parseArgs(argv) {
@@ -24,6 +24,7 @@ function parseArgs(argv) {
     bucket: 'nexus-studio-market',
     market: join(root, 'market'),
     catalog: CATALOG,
+    profile: null,
     dryRun: false,
   }
   for (let index = 0; index < argv.length; index += 1) {
@@ -31,6 +32,7 @@ function parseArgs(argv) {
     if (argument === '--bucket') options.bucket = argv[++index]
     else if (argument === '--market') options.market = resolve(argv[++index])
     else if (argument === '--catalog') options.catalog = argv[++index]
+    else if (argument === '--profile') options.profile = argv[++index] ?? null
     else if (argument === '--dry-run') options.dryRun = true
     else if (argument !== '--') throw new Error(`未知参数：${argument}`)
   }
@@ -90,34 +92,92 @@ function keyFor(market, file) {
   return relative(market, file).split(sep).join('/')
 }
 
-function put({ bucket, market, file, cacheControl, contentType, dryRun }) {
+function detectMacSystemHttpProxy() {
+  if (process.platform !== 'darwin') return ''
+  const out = spawnSync('/usr/sbin/scutil', ['--proxy'], { encoding: 'utf8' })
+  if (out.status !== 0 || !out.stdout) return ''
+  const httpsEnabled = /\bHTTPSEnable\s*:\s*1\b/.test(out.stdout)
+  const httpsHost = /\bHTTPSProxy\s*:\s*(\S+)/.exec(out.stdout)?.[1]
+  const httpsPort = /\bHTTPSPort\s*:\s*(\d+)/.exec(out.stdout)?.[1]
+  if (httpsEnabled && httpsHost && httpsPort) {
+    return `http://${httpsHost}:${httpsPort}`
+  }
+  const httpEnabled = /\bHTTPEnable\s*:\s*1\b/.test(out.stdout)
+  const httpHost = /\bHTTPProxy\s*:\s*(\S+)/.exec(out.stdout)?.[1]
+  const httpPort = /\bHTTPPort\s*:\s*(\d+)/.exec(out.stdout)?.[1]
+  if (httpEnabled && httpHost && httpPort) {
+    return `http://${httpHost}:${httpPort}`
+  }
+  return ''
+}
+
+function buildCfChildEnv() {
+  const apiToken = resolveBuildSecret({
+    root,
+    envNames: ['CLOUDFLARE_API_TOKEN'],
+    operatorSlot: 'market/CLOUDFLARE_API_TOKEN',
+  })
+  const accountId = resolveBuildSecret({
+    root,
+    envNames: ['CLOUDFLARE_ACCOUNT_ID'],
+    operatorSlot: 'market/CLOUDFLARE_ACCOUNT_ID',
+  })
+  const explicitHttpProxy =
+    process.env.HTTPS_PROXY ||
+    process.env.https_proxy ||
+    process.env.HTTP_PROXY ||
+    process.env.http_proxy ||
+    ''
+  const allProxy = process.env.ALL_PROXY || process.env.all_proxy || ''
+  const bridgedProxy =
+    explicitHttpProxy ||
+    (/^https?:\/\//i.test(allProxy) ? allProxy : '') ||
+    detectMacSystemHttpProxy()
+
+  return {
+    ...process.env,
+    ...(apiToken ? { CLOUDFLARE_API_TOKEN: apiToken } : {}),
+    ...(accountId ? { CLOUDFLARE_ACCOUNT_ID: accountId } : {}),
+    ...(bridgedProxy
+      ? {
+          NODE_USE_ENV_PROXY: process.env.NODE_USE_ENV_PROXY || '1',
+          HTTPS_PROXY: process.env.HTTPS_PROXY || bridgedProxy,
+          HTTP_PROXY: process.env.HTTP_PROXY || bridgedProxy,
+        }
+      : {}),
+  }
+}
+
+const cfEnv = buildCfChildEnv()
+
+function put({ bucket, market, file, contentType, profile, dryRun }) {
+  const objectKey = keyFor(market, file)
   const args = [
+    ...(profile ? ['--profile', profile] : []),
+    '-q',
     'r2',
-    'object',
-    'put',
-    `${bucket}/${keyFor(market, file)}`,
-    '--file',
-    file,
+    'buckets',
+    'objects',
+    'upload',
+    objectKey,
+    '--bucket-name',
+    bucket,
     '--content-type',
     contentType,
-    '--cache-control',
-    cacheControl,
-    // Wrangler 4 writes R2 objects to the local simulator unless this is set.
-    // Without it an "upload" only lands in `.wrangler/state` on this machine.
-    '--remote',
+    '--file',
+    file,
   ]
   if (dryRun) {
     const quoted = args.map((argument) =>
       argument.includes(' ') ? JSON.stringify(argument) : argument,
     )
-    console.log(`npx --yes ${WRANGLER} ${quoted.join(' ')}`)
+    console.log(`${CF_BIN} ${quoted.join(' ')}`)
     return 0
   }
-  const command = process.platform === 'win32' ? 'npx.cmd' : 'npx'
-  const result = spawnSync(command, ['--yes', WRANGLER, ...args], {
+  const result = spawnSync(CF_BIN, args, {
     cwd: root,
     stdio: 'inherit',
-    env: process.env,
+    env: cfEnv,
   })
   if (result.error) throw result.error
   return result.status ?? 1
@@ -167,10 +227,9 @@ for (const file of wanted.sort()) {
     ...options,
     file,
     contentType: 'application/octet-stream',
-    cacheControl: 'public, max-age=31536000, immutable',
   })
   if (status !== 0) {
-    console.error('上传失败。先确认已登录：npx wrangler login')
+    console.error('上传失败。先确认已登录：cf auth login（并可通过 cf auth whoami 核对）')
     process.exit(status)
   }
 }
@@ -180,7 +239,6 @@ const status = put({
   ...options,
   file: catalogPath,
   contentType: 'application/json',
-  cacheControl: 'public, max-age=60',
 })
 if (status !== 0) process.exit(status)
 console.log(`完成。商店中填写 ${options.catalog} 的完整公开 HTTPS 地址`)

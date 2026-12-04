@@ -604,6 +604,7 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     app.manage(super::aliasmode_kernels::FirefoxKernelService(Arc::clone(
         &windows.alias.firefox_kernels,
     )));
+    app.manage(Arc::clone(&windows.alias.font_packs));
     windows.watch_sessions();
     let windows_for_sync = Arc::clone(&windows);
     app.manage(windows);

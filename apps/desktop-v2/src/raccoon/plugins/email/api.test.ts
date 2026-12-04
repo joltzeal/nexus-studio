@@ -52,7 +52,13 @@ test('validates mailbox lists and sanitizes unsafe error text', async () => {
     parse(
       method === 'email.accounts.list'
         ? {
-            items: [{ ...mailbox, lastError: 'token=secret' }],
+            items: [
+              {
+                ...mailbox,
+                lastError: 'token=secret',
+                lastErrorCode: 'UNAVAILABLE',
+              },
+            ],
             total: 1,
             page: 1,
             pageSize: 20,
@@ -62,8 +68,56 @@ test('validates mailbox lists and sanitizes unsafe error text', async () => {
     ),
   )
   const result = await api.listMailboxes({ page: 1, pageSize: 20 })
-  assert.equal(result.items[0]?.lastError, '刷新未成功，请检查授权和应用代理后重试。')
+  assert.equal(
+    result.items[0]?.lastError,
+    '无法连接 Microsoft 服务，请检查本机网络后重试。',
+  )
   assert.equal(JSON.stringify(result).includes('token=secret'), false)
+  assert.equal(JSON.stringify(result).includes('应用代理'), false)
+})
+
+test('listAllMailboxes paginates in 200-item chunks and maps version mismatch errors clearly', async () => {
+  const pagesRequested: { page: number; pageSize: number }[] = []
+  const total = 450
+  const allRows = Array.from({ length: total }, (_, idx) => ({
+    ...mailbox,
+    id: `mail-${idx + 1}`,
+    email: `user${idx + 1}@example.test`,
+  }))
+  const api = createEmailApi(async (_id, _capability, method, payload, parse) => {
+    assert.equal(method, 'email.accounts.list')
+    const p = payload as { page: number; pageSize: number }
+    pagesRequested.push({ page: p.page, pageSize: p.pageSize })
+    const start = (p.page - 1) * p.pageSize
+    return parse({
+      items: allRows.slice(start, start + p.pageSize),
+      total,
+      page: p.page,
+      pageSize: p.pageSize,
+      storageDurable: true,
+    })
+  })
+  const loaded = await api.listAllMailboxes()
+  assert.equal(loaded.items.length, 450)
+  assert.deepEqual(pagesRequested, [
+    { page: 1, pageSize: 200 },
+    { page: 2, pageSize: 200 },
+    { page: 3, pageSize: 200 },
+  ])
+
+  const outdatedStoreApi = createEmailApi(async () => {
+    throw Object.assign(
+      new Error('邮箱存储读取失败，请检查插件数据文件；原数据未被清空'),
+      { code: 'UNAVAILABLE' },
+    )
+  })
+  await assert.rejects(
+    outdatedStoreApi.listAllMailboxes(),
+    (cause: unknown) =>
+      cause instanceof Error &&
+      cause.message.includes('插件中心') &&
+      !cause.message.includes('应用代理'),
+  )
 })
 
 test('rejects malformed message pages, cursors, and credential-bearing mailbox DTOs', async () => {

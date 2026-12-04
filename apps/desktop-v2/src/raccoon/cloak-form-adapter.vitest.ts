@@ -11,6 +11,7 @@ import { loadNativeProfileForm, openNativeProfileForm } from './profile-form-ada
 import { saveCloakProfileForm } from './cloak-form-adapter'
 import { saveBitProfileForm } from './bit-form-adapter'
 import { saveOtherProfileForm } from './other-provider-form-adapter'
+import { saveAliasModeProfileForm } from './aliasmode-form-adapter'
 import { nativeApi } from './api'
 import { nativeCommandReason } from './command-policy'
 import { command } from '../features/commands'
@@ -255,7 +256,9 @@ it('writes top-level color and tagIds with settings.shardbrowser === null for Bi
     const ok =
       providerId === 'bitbrowser'
         ? await saveBitProfileForm()
-        : await saveOtherProfileForm()
+        : providerId === 'aliasmode'
+          ? await saveAliasModeProfileForm()
+          : await saveOtherProfileForm()
     expect(ok).toBe(true)
     expect(create).toHaveBeenLastCalledWith(
       expect.objectContaining({

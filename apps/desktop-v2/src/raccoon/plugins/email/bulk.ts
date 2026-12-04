@@ -72,11 +72,16 @@ export function mailboxImportInput(
   }
 }
 
+export const MAX_MAILBOX_IMPORT_FILE_BYTES = 8 * 1024 * 1024
+
 export async function readMailboxImportFile(file: Pick<File, 'name' | 'size' | 'text'>) {
-  if (!/\.txt$/i.test(file.name) || file.size < 1 || file.size > 512 * 1024)
-    throw new Error('请选择不超过 512 KiB 的 UTF-8 TXT 四段资料文件')
+  if (!/\.txt$/i.test(file.name) || file.size < 1 || file.size > MAX_MAILBOX_IMPORT_FILE_BYTES)
+    throw new Error('请选择不超过 8 MiB 的 UTF-8 TXT 四段资料文件')
   const text = await file.text()
-  if (new TextEncoder().encode(text).byteLength > 512 * 1024 || text.includes('\uFFFD'))
-    throw new Error('文件不是有效的 UTF-8 四段资料，或超过 512 KiB')
+  if (
+    new TextEncoder().encode(text).byteLength > MAX_MAILBOX_IMPORT_FILE_BYTES ||
+    text.includes('\uFFFD')
+  )
+    throw new Error('文件不是有效的 UTF-8 四段资料，或超过 8 MiB')
   return text.replace(/^\uFEFF/u, '')
 }

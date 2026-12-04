@@ -2,7 +2,12 @@ import type { BrowserConnection } from '@nexus/contracts/browser'
 import { isKernelVersion } from './cloakbrowser-contract.ts'
 import type { CloakKernelStatus, KernelStatus, ShardKernelRelease } from './api.ts'
 
-export type KernelProvider = 'shardbrowser' | 'cloakbrowser' | 'camoufox'
+export type KernelProvider =
+  | 'shardbrowser'
+  | 'cloakbrowser'
+  | 'camoufox'
+  | 'aliasmode:chromium'
+  | 'aliasmode:firefox'
 export type KernelUpdatePhase =
   | 'idle'
   | 'checking'
@@ -42,7 +47,26 @@ type KernelUpdateOptions = {
 
 const CACHE_KEY = 'raccoon.kernelUpdates.v1'
 const SIX_HOURS = 6 * 60 * 60 * 1000
-const PROVIDERS: KernelProvider[] = ['shardbrowser', 'cloakbrowser', 'camoufox']
+const PROVIDERS: KernelProvider[] = [
+  'shardbrowser',
+  'cloakbrowser',
+  'camoufox',
+  'aliasmode:chromium',
+  'aliasmode:firefox',
+]
+
+function connectionProviderOf(provider: KernelProvider): BrowserConnection['providerId'] {
+  if (provider === 'aliasmode:chromium' || provider === 'aliasmode:firefox') {
+    return 'aliasmode'
+  }
+  return provider
+}
+
+function aliasEngineOf(provider: KernelProvider): 'chromium' | 'firefox' | null {
+  if (provider === 'aliasmode:chromium') return 'chromium'
+  if (provider === 'aliasmode:firefox') return 'firefox'
+  return null
+}
 
 export const KERNEL_UPDATE_CHECK_INTERVAL_MS = SIX_HOURS
 
@@ -154,8 +178,77 @@ export function compareCamoufoxVersions(left: string, right: string): number | n
   return 0
 }
 
+export function isAliasModeChromiumKernelVersion(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64) return false
+  const match = /^(\d{3,9})\.(\d{1,9})\.(\d{1,9})\.(\d{1,9})-aliasmode\.(\d{1,9})$/.exec(
+    value,
+  )
+  return Boolean(match && Number(match[1]) >= 100)
+}
+
+export function isAliasModeFirefoxKernelVersion(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 80) return false
+  if (!value.startsWith('aliasmode-runtime-')) return false
+  const body = value.slice('aliasmode-runtime-'.length)
+  const revIndex = body.lastIndexOf('-r')
+  if (revIndex <= 0) return false
+  const coreAndPre = body.slice(0, revIndex)
+  const rev = body.slice(revIndex + 2)
+  if (!/^\d{1,9}$/.test(rev)) return false
+  return isCamoufoxKernelVersion(coreAndPre)
+}
+
+export function compareAliasModeChromiumVersions(
+  left: string,
+  right: string,
+): number | null {
+  if (
+    !isAliasModeChromiumKernelVersion(left) ||
+    !isAliasModeChromiumKernelVersion(right)
+  )
+    return null
+  const parse = (raw: string) => {
+    const [coreRaw, revRaw] = raw.split('-aliasmode.')
+    return [...coreRaw!.split('.').map(Number), Number(revRaw)]
+  }
+  const a = parse(left)
+  const b = parse(right)
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return a[i]! > b[i]! ? 1 : -1
+  }
+  return 0
+}
+
+export function compareAliasModeFirefoxVersions(
+  left: string,
+  right: string,
+): number | null {
+  if (
+    !isAliasModeFirefoxKernelVersion(left) ||
+    !isAliasModeFirefoxKernelVersion(right)
+  )
+    return null
+  const split = (raw: string) => {
+    const body = raw.slice('aliasmode-runtime-'.length)
+    const revIndex = body.lastIndexOf('-r')
+    return {
+      base: body.slice(0, revIndex),
+      rev: Number(body.slice(revIndex + 2)),
+    }
+  }
+  const a = split(left)
+  const b = split(right)
+  const baseCmp = compareCamoufoxVersions(a.base, b.base)
+  if (baseCmp === null) return null
+  if (baseCmp !== 0) return baseCmp
+  return a.rev === b.rev ? 0 : a.rev > b.rev ? 1 : -1
+}
+
 function validVersionForProvider(provider: KernelProvider, value: unknown): value is string {
-  return provider === 'camoufox' ? isCamoufoxKernelVersion(value) : isKernelVersion(value)
+  if (provider === 'camoufox') return isCamoufoxKernelVersion(value)
+  if (provider === 'aliasmode:chromium') return isAliasModeChromiumKernelVersion(value)
+  if (provider === 'aliasmode:firefox') return isAliasModeFirefoxKernelVersion(value)
+  return isKernelVersion(value)
 }
 
 function compareVersionsForProvider(
@@ -163,9 +256,12 @@ function compareVersionsForProvider(
   left: string,
   right: string,
 ): number | null {
-  return provider === 'camoufox'
-    ? compareCamoufoxVersions(left, right)
-    : compareKernelVersions(left, right)
+  if (provider === 'camoufox') return compareCamoufoxVersions(left, right)
+  if (provider === 'aliasmode:chromium')
+    return compareAliasModeChromiumVersions(left, right)
+  if (provider === 'aliasmode:firefox')
+    return compareAliasModeFirefoxVersions(left, right)
+  return compareKernelVersions(left, right)
 }
 
 function highestVersionForProvider(
@@ -280,6 +376,8 @@ export class KernelAutoUpdater {
     shardbrowser: 0,
     cloakbrowser: 0,
     camoufox: 0,
+    'aliasmode:chromium': 0,
+    'aliasmode:firefox': 0,
   }
   private cache: KernelUpdateCache
   private snapshots: Record<KernelProvider, KernelUpdateSnapshot>
@@ -312,6 +410,16 @@ export class KernelAutoUpdater {
         latestVersion: this.cache.camoufox?.latestVersion ?? null,
         checkedAt: this.cache.camoufox?.checkedAt ?? null,
       },
+      'aliasmode:chromium': {
+        ...emptySnapshot(),
+        latestVersion: this.cache['aliasmode:chromium']?.latestVersion ?? null,
+        checkedAt: this.cache['aliasmode:chromium']?.checkedAt ?? null,
+      },
+      'aliasmode:firefox': {
+        ...emptySnapshot(),
+        latestVersion: this.cache['aliasmode:firefox']?.latestVersion ?? null,
+        checkedAt: this.cache['aliasmode:firefox']?.checkedAt ?? null,
+      },
     }
   }
 
@@ -341,9 +449,11 @@ export class KernelAutoUpdater {
         .filter((connection) => connection.enabled)
         .map((connection) => connection.providerId),
     )
-    const providers = PROVIDERS.filter((provider) => enabled.has(provider))
+    const providers = PROVIDERS.filter((provider) =>
+      enabled.has(connectionProviderOf(provider)),
+    )
     for (const provider of PROVIDERS) {
-      if (enabled.has(provider)) continue
+      if (enabled.has(connectionProviderOf(provider))) continue
       this.generations[provider] += 1
       this.attempts.delete(provider)
       this.queuedForce.delete(provider)
@@ -411,6 +521,12 @@ export class KernelAutoUpdater {
     if (provider === 'camoufox') {
       return (await this.api.call('camoufox_kernel_status')) as KernelStatus
     }
+    const aliasEngine = aliasEngineOf(provider)
+    if (aliasEngine) {
+      return (await this.api.call('aliasmode_kernel_status', {
+        engine: aliasEngine,
+      })) as KernelStatus
+    }
     return (await this.api.call('kernel_status', {
       refresh: false,
     })) as CloakKernelStatus
@@ -432,6 +548,7 @@ export class KernelAutoUpdater {
       error: null,
     })
     try {
+      const aliasEngine = aliasEngineOf(provider)
       const release =
         provider === 'shardbrowser'
           ? ((await this.api.call(
@@ -441,9 +558,13 @@ export class KernelAutoUpdater {
             ? ((await this.api.call(
                 'camoufox_kernel_check_latest',
               )) as ShardKernelRelease)
-            : ((await this.api.call('kernel_check_latest')) as {
-                version: string
-              })
+            : aliasEngine
+              ? ((await this.api.call('aliasmode_kernel_check_latest', {
+                  engine: aliasEngine,
+                })) as ShardKernelRelease)
+              : ((await this.api.call('kernel_check_latest')) as {
+                  version: string
+                })
       if (!validVersionForProvider(provider, release.version))
         throw new Error('最新内核版本信息无效')
       if (this.generations[provider] !== generation) return null
@@ -485,12 +606,18 @@ export class KernelAutoUpdater {
       checkedAt,
       error: null,
     })
+    const aliasEngine = aliasEngineOf(provider)
     const request =
       provider === 'shardbrowser'
         ? this.api.call('shardbrowser_kernel_download', { priority: 'background' })
         : provider === 'camoufox'
           ? this.api.call('camoufox_kernel_download', { priority: 'background' })
-          : this.api.call('kernel_download')
+          : aliasEngine
+            ? this.api.call('aliasmode_kernel_download', {
+                engine: aliasEngine,
+                priority: 'background',
+              })
+            : this.api.call('kernel_download')
     this.downloads.set(provider, request)
     void request.then(
       () => {
@@ -625,6 +752,19 @@ export class KernelAutoUpdater {
         return
       }
 
+      // AliasMode ships two independent engines (Chromium & Firefox): only auto-download
+      // updates in the background for engines that already have at least one local install.
+      if (aliasEngineOf(provider) && installed.length === 0 && !force) {
+        this.patch(provider, {
+          phase: 'idle',
+          latestVersion: release.latestVersion,
+          installedVersion: null,
+          checkedAt: release.checkedAt,
+          error: null,
+        })
+        return
+      }
+
       this.patch(provider, {
         phase: 'update_available',
         latestVersion: release.latestVersion,
@@ -632,6 +772,11 @@ export class KernelAutoUpdater {
         checkedAt: release.checkedAt,
         error: null,
       })
+      if (aliasEngineOf(provider) && installed.length === 0) {
+        // Explicit "Check Latest" on an uninstalled AliasMode engine reports availability
+        // without forcing an unexpected ~180MB background download.
+        return
+      }
       this.startDownload(provider, release.latestVersion, generation)
     } catch (error) {
       if (this.generations[provider] === generation) {

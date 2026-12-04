@@ -1460,6 +1460,7 @@ fn converted_to_cloak_settings(
                     cloakbrowser: Some(cloak),
                     bitbrowser: None,
                     camoufox: None,
+                    aliasmode: None,
                 },
                 warnings,
             ))
@@ -1518,6 +1519,7 @@ fn converted_to_cloak_settings(
                     cloakbrowser: has_overrides.then_some(cloak),
                     bitbrowser: None,
                     camoufox: None,
+                    aliasmode: None,
                 },
                 warnings,
             ))
@@ -2576,6 +2578,7 @@ pub(crate) fn prepare(service: &WindowService, input: PrepareCopyInput) -> Brows
                     cloakbrowser: None,
                     bitbrowser: None,
                     camoufox: None,
+                    aliasmode: None,
                 },
                 warnings,
             )

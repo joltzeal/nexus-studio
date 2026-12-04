@@ -524,6 +524,15 @@ export function adspowerTabProblems(
   return tab === 'basics' && !!problems.startUrl
 }
 
+export type AliasGpuAnchorOption =
+  | ''
+  | 'windows-d3d11-intel-79dfeb5b4f99'
+  | 'windows-d3d11-nvidia-0947761dfbe9'
+  | 'windows-d3d11-qualcomm-6388f9914f3f'
+  | 'macos-metal-apple-850a91233555'
+  | 'linux-vulkan-nvidia-adf287b8f0ee'
+  | 'linux-swiftshader-google-6922d61bab83'
+
 export type AliasProfileFields = {
   aliasEngine: 'chromium' | 'firefox'
   kernel: string
@@ -535,6 +544,33 @@ export type AliasProfileFields = {
   geoip: boolean
   timezone: string
   locale: string
+  // Shared fingerprint/window fields
+  screenWidth: string
+  screenHeight: string
+  latitude: string
+  longitude: string
+  accuracy: string
+  windowLabel: string
+  // Chromium-only fields
+  nativeFingerprint: boolean
+  gpuMode: 'auto' | 'host' | 'anchor'
+  gpuAnchor: AliasGpuAnchorOption
+  gpuVendor: string
+  gpuRenderer: string
+  deviceMemory: string
+  noise: boolean
+  webrtcIp: string
+  webrtcUdp: '' | 'direct' | 'block'
+  closedLoopbackPorts: string
+  extensionPaths: string[]
+  extraLaunchArgs: string
+  // Firefox-only fields
+  webglVendor: string
+  webglRenderer: string
+  devicePixelRatio: '' | '1' | '1.5' | '2'
+  webrtc: 'auto' | 'block'
+  doNotTrack: boolean
+  blockMedia: boolean
 }
 
 export type AliasProblems = Partial<Record<keyof AliasProfileFields, string>>
@@ -546,6 +582,10 @@ const ALIAS_BASICS_FIELDS = [
   'aliasEngine',
   'kernel',
   'startUrl',
+  'windowLabel',
+  'extensionPaths',
+  'extraLaunchArgs',
+  'blockMedia',
 ] as const satisfies readonly (keyof AliasProfileFields)[]
 
 const ALIAS_FINGERPRINT_FIELDS = [
@@ -556,30 +596,163 @@ const ALIAS_FINGERPRINT_FIELDS = [
   'geoip',
   'timezone',
   'locale',
+  'screenWidth',
+  'screenHeight',
+  'latitude',
+  'longitude',
+  'accuracy',
+  'nativeFingerprint',
+  'gpuMode',
+  'gpuAnchor',
+  'gpuVendor',
+  'gpuRenderer',
+  'deviceMemory',
+  'noise',
+  'webrtcIp',
+  'webrtcUdp',
+  'closedLoopbackPorts',
+  'webglVendor',
+  'webglRenderer',
+  'devicePixelRatio',
+  'webrtc',
+  'doNotTrack',
 ] as const satisfies readonly (keyof AliasProfileFields)[]
 
-export function aliasProblems(alias: AliasProfileFields): AliasProblems {
+function validLoopbackPortList(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 256) return false
+  const parts = trimmed.split(',')
+  if (parts.length > 32) return false
+  return parts.every((raw) => {
+    const item = raw.trim()
+    const match = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(item)
+    if (!match) return false
+    const start = Number(match[1])
+    const end = match[2] !== undefined ? Number(match[2]) : start
+    return start >= 1 && start <= 65_535 && end >= start && end <= 65_535
+  })
+}
+
+export function aliasProblems(
+  alias: AliasProfileFields,
+  hostOs: 'Windows' | 'macOS' | 'Linux' = 'macOS',
+): AliasProblems {
   const out: AliasProblems = {}
-  if (!alias.kernel.trim()) out.kernel = '请先在实验室下载并选择内核版本'
-  if (alias.cpuCores.trim() !== '') {
-    const cores = Number(alias.cpuCores)
-    if (!Number.isInteger(cores) || cores < 1 || cores > 64) {
-      out.cpuCores = '应为 1 至 64 的整数'
+  const integer = (
+    field: keyof AliasProfileFields,
+    value: string,
+    low: number,
+    high: number,
+  ) => {
+    if (!value.trim()) return
+    const parsed = Number(value)
+    if (!Number.isInteger(parsed) || parsed < low || parsed > high) {
+      out[field] = `应为 ${low} 至 ${high} 的整数`
     }
   }
-  if (alias.seed.trim() !== '') {
-    const seed = Number(alias.seed)
-    if (!Number.isInteger(seed) || seed < 1 || seed > 2_147_483_647) {
-      out.seed = '应为 1 至 2147483647 的整数'
-    }
+  if (!alias.kernel.trim()) out.kernel = '请选择内核版本'
+  integer('cpuCores', alias.cpuCores, 1, 64)
+  integer('seed', alias.seed, 1, 2_147_483_647)
+  integer('screenWidth', alias.screenWidth, 800, 7680)
+  integer('screenHeight', alias.screenHeight, 600, 4320)
+  if (!!alias.screenWidth.trim() !== !!alias.screenHeight.trim()) {
+    if (!alias.screenWidth.trim()) out.screenWidth = '请同时填写屏幕宽'
+    if (!alias.screenHeight.trim()) out.screenHeight = '请同时填写屏幕高'
   }
-  if (Array.from(alias.timezone).length > 64) out.timezone = '最多 64 个字符'
-  else if (alias.timezone && !/^[A-Za-z0-9/_+-]+$/.test(alias.timezone)) {
-    out.timezone = '不是有效的 IANA 时区标识'
+  if (Array.from(alias.timezone).length > 128) out.timezone = '最多 128 个字符'
+  else if (alias.timezone.trim() && !validIanaTimezone(alias.timezone.trim())) {
+    out.timezone = '请输入有效的 IANA 时区，例如 Europe/London'
   }
-  if (Array.from(alias.locale).length > 35) out.locale = '最多 35 个字符'
+  if (Array.from(alias.locale).length > 64) out.locale = '最多 64 个字符'
+  else if (alias.locale.trim() && !validLocaleList(alias.locale.trim())) {
+    out.locale = '请输入有效语言标签，例如 en-US'
+  }
+  const decimal = (value: string) => value.trim() !== '' && Number.isFinite(Number(value))
+  if (
+    alias.latitude &&
+    (!decimal(alias.latitude) ||
+      Number(alias.latitude) < -90 ||
+      Number(alias.latitude) > 90)
+  ) {
+    out.latitude = '应为 -90 至 90 的数字'
+  }
+  if (
+    alias.longitude &&
+    (!decimal(alias.longitude) ||
+      Number(alias.longitude) < -180 ||
+      Number(alias.longitude) > 180)
+  ) {
+    out.longitude = '应为 -180 至 180 的数字'
+  }
+  if (!!alias.latitude.trim() !== !!alias.longitude.trim()) {
+    if (!alias.latitude.trim()) out.latitude = '请同时填写纬度'
+    if (!alias.longitude.trim()) out.longitude = '请同时填写经度'
+  }
+  integer('accuracy', alias.accuracy, 1, 100_000)
+  if (alias.windowLabel && Array.from(alias.windowLabel).length > 64) {
+    out.windowLabel = '最多 64 个字符'
+  }
   const urlErr = startUrlProblem(alias.startUrl)
   if (urlErr) out.startUrl = urlErr
+
+  const effectiveOs =
+    alias.operatingSystem === 'host'
+      ? hostOs === 'Windows'
+        ? 'windows'
+        : hostOs === 'macOS'
+          ? 'macos'
+          : 'linux'
+      : alias.operatingSystem
+
+  if (alias.aliasEngine === 'chromium') {
+    if (hostOs === 'Windows' && effectiveOs === 'macos') {
+      out.operatingSystem = 'Windows 主机上的 AliasMode Chromium 不支持伪装为 macOS'
+    }
+    if (!alias.nativeFingerprint) {
+      if (alias.gpuMode === 'anchor') {
+        if (!alias.gpuAnchor) {
+          out.gpuAnchor = '请选择 GPU 锚点'
+        } else if (!alias.gpuAnchor.startsWith(`${effectiveOs}-`)) {
+          out.gpuAnchor = '所选 GPU 锚点与目标操作系统不匹配'
+        }
+      }
+      if (alias.gpuVendor && Array.from(alias.gpuVendor).length > 128) {
+        out.gpuVendor = '最多 128 个字符'
+      }
+      if (alias.gpuRenderer && Array.from(alias.gpuRenderer).length > 256) {
+        out.gpuRenderer = '最多 256 个字符'
+      }
+      integer('deviceMemory', alias.deviceMemory, 1, 64)
+    }
+    if (
+      alias.webrtcIp &&
+      alias.webrtcIp !== 'auto' &&
+      !/^[0-9a-f:.]+$/i.test(alias.webrtcIp)
+    ) {
+      out.webrtcIp = '应为 auto 或 IP 地址'
+    }
+    if (alias.closedLoopbackPorts.trim() && !validLoopbackPortList(alias.closedLoopbackPorts)) {
+      out.closedLoopbackPorts = '应为逗号分隔的端口或端口区间，例如 9222,9333-9340'
+    }
+    if (alias.extensionPaths.length > 16) {
+      out.extensionPaths = '最多挂载 16 个 Chrome 扩展目录'
+    } else if (alias.extensionPaths.some((entry) => !validExtensionPath(entry))) {
+      out.extensionPaths = '扩展目录须为本机绝对路径且不含 ..'
+    }
+    const argsProblem = launchArgsProblem(alias.extraLaunchArgs)
+    if (argsProblem) out.extraLaunchArgs = argsProblem
+  } else {
+    if (alias.webglVendor && Array.from(alias.webglVendor).length > 128) {
+      out.webglVendor = '最多 128 个字符'
+    }
+    if (alias.webglRenderer && Array.from(alias.webglRenderer).length > 256) {
+      out.webglRenderer = '最多 256 个字符'
+    }
+    if (!!alias.webglVendor.trim() !== !!alias.webglRenderer.trim()) {
+      if (!alias.webglVendor.trim()) out.webglVendor = '请同时填写 WebGL Vendor'
+      if (!alias.webglRenderer.trim()) out.webglRenderer = '请同时填写 WebGL Renderer'
+    }
+  }
   return out
 }
 
@@ -588,8 +761,17 @@ export function aliasChangedTabs(
   opened: AliasProfileFields,
 ): Set<AliasFormTab> {
   const out = new Set<AliasFormTab>()
-  if (ALIAS_BASICS_FIELDS.some((key) => draft[key] !== opened[key])) out.add('basics')
-  if (ALIAS_FINGERPRINT_FIELDS.some((key) => draft[key] !== opened[key]))
+  if (
+    ALIAS_BASICS_FIELDS.some(
+      (key) => JSON.stringify(draft[key]) !== JSON.stringify(opened[key]),
+    )
+  )
+    out.add('basics')
+  if (
+    ALIAS_FINGERPRINT_FIELDS.some(
+      (key) => JSON.stringify(draft[key]) !== JSON.stringify(opened[key]),
+    )
+  )
     out.add('fingerprint')
   return out
 }

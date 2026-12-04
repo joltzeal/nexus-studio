@@ -112,7 +112,7 @@ impl ConnectionStore {
         self.set_managed(
             ALIASMODE_CONNECTION_ID,
             BrowserProviderId::AliasMode,
-            "AliasMode Chromium",
+            "AliasMode",
             enabled,
         )
     }
@@ -141,11 +141,12 @@ impl ConnectionStore {
     ) -> BrowserResult<BrowserConnection> {
         match self.get(id) {
             Ok(current) if current.provider_id == provider => {
-                if current.enabled == enabled {
+                if current.enabled == enabled && current.name == name {
                     return Ok(current);
                 }
                 let mut updated = current.clone();
                 updated.enabled = enabled;
+                updated.name = name.into();
                 updated.revision = updated
                     .revision
                     .checked_add(1)

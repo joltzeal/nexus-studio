@@ -321,7 +321,18 @@ function BatchSession(props: ProfileBatchDialogProps) {
       let controller = job.current
       if (!controller) {
         if (!context || !fields) return
-        const template = buildBatchTemplate(context, fields, callbacks.current.settings)
+        let template = buildBatchTemplate(context, fields, callbacks.current.settings)
+        if (
+          context.connection.providerId === 'aliasmode' &&
+          fields.kernelVersion === '__latest' &&
+          context.aliasKernels[fields.aliasEngine].length === 0
+        ) {
+          const ensuredVersion = await profileBatchApi.ensureAliasKernel(
+            fields.aliasEngine,
+          )
+          if (!mounted.current) return
+          template = { ...template, kernelVersion: ensuredVersion }
+        }
         controller = await prepareProfileBatch(
           {
             connection: context.connection,

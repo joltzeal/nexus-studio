@@ -4,6 +4,7 @@ import {
   type EmailAuthorizationChallenge,
   type EmailAuthorizationResult,
   type EmailSettings,
+  type MailboxErrorCode,
   type MailboxInput,
   type MailboxPage,
   type MailboxQuery,
@@ -16,9 +17,11 @@ import {
   type MailTransport,
 } from './model.ts'
 
+export const EMAIL_RESPONSE_INVALID_CODE = 'EMAIL_RESPONSE_INVALID'
+
 export const invalidEmailResponse = (
-  message = '邮箱插件返回的数据格式无效，请刷新或更新插件后重试。',
-) => new Error(message)
+  message = '邮箱插件返回的数据格式与当前版本不匹配，请刷新或前往插件中心更新插件后重试。',
+) => Object.assign(new Error(message), { code: EMAIL_RESPONSE_INVALID_CODE })
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw invalidEmailResponse()
@@ -210,17 +213,42 @@ export function parseMailboxPage(value: unknown, input: MailboxQuery): MailboxPa
   }
 }
 
+const REFRESH_ERROR_MESSAGES: Partial<Record<MailboxErrorCode, string>> = {
+  AUTH_FAILED: 'Token 授权已失效，请重新授权或更新 Refresh Token。',
+  PERMISSION_DENIED: '当前通道缺少权限，请更新邮箱授权。',
+  RATE_LIMITED: 'Microsoft 请求受限，将按退避策略自动重试。',
+  TIMEOUT: '连接 Microsoft 超时，请检查本机网络后重试。',
+  UNAVAILABLE: '无法连接 Microsoft 服务，请检查本机网络后重试。',
+  NOT_CONFIGURED: '邮箱凭据配置不完整，请编辑资料后重试。',
+  PROTOCOL_ERROR: 'Microsoft 响应数据异常，请稍后重试。',
+}
+
+const RECEIVE_ERROR_MESSAGES: Partial<Record<MailboxErrorCode, string>> = {
+  AUTH_FAILED: '收信授权已失效，请重新授权或更新凭据。',
+  PERMISSION_DENIED: '当前通道缺少收信权限，请更新邮箱授权。',
+  RATE_LIMITED: '收信请求受限，将按退避策略自动重试。',
+  TIMEOUT: '收信连接超时，请检查本机网络后重试。',
+  UNAVAILABLE: '无法连接邮件服务器，请检查本机网络后重试。',
+  NOT_CONFIGURED: '邮箱凭据配置不完整，请编辑资料后重试。',
+  PROTOCOL_ERROR: '邮件服务器返回数据异常，请稍后重试。',
+}
+
 export function sanitizeMailbox(item: MailboxView): MailboxView {
-  const safeMessage = '刷新未成功，请检查授权和应用代理后重试。'
   return {
     ...item,
-    lastError: item.lastError === null ? null : safeMessage,
+    lastError:
+      item.lastError === null
+        ? null
+        : ((item.lastErrorCode ? REFRESH_ERROR_MESSAGES[item.lastErrorCode] : null) ??
+          '刷新未成功，请检查授权与本机网络后重试。'),
     reception: {
       ...item.reception,
       lastError:
         item.reception.lastError === null
           ? null
-          : '收信未成功，请检查授权和应用代理后重试。',
+          : ((item.reception.lastErrorCode
+              ? RECEIVE_ERROR_MESSAGES[item.reception.lastErrorCode]
+              : null) ?? '收信未成功，请检查授权与本机网络后重试。'),
     },
   }
 }
