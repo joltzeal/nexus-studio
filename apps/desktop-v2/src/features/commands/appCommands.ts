@@ -27,6 +27,7 @@ import { useShortcutSheet } from '../../shared/model/shortcutSheet'
 import { useWhatsNew } from '../../shared/model/whatsNew'
 import type { Theme } from '@proxyshard/shardx-ui-kit'
 import { setThemeFromCommand } from '../../shared/model/theme'
+import { useThemePreset, type ThemePreset } from '../../shared/model/themePreset'
 import { dropPref } from '../../pages/settings/useSettingsDraft'
 import { focusPageFilter, hasPageFilter } from '../../shared/lib/pageFilter'
 import { cycleRegion } from '../../shared/lib/regions'
@@ -51,6 +52,10 @@ const chooseTheme = (theme: Theme) => {
   setThemeFromCommand(theme)
   dropPref('theme')
 }
+const chooseThemePreset = (preset: ThemePreset) => {
+  useThemePreset.getState().setPreset(preset)
+  dropPref('themePreset')
+}
 
 // A page asked for from the keys or the palette gets the keyboard (A11Y-04).
 // Go to Automation, pressed on its own page, leaves the open project for the
@@ -67,6 +72,7 @@ const go = (section: Section) => () => {
 }
 // English words the palette also finds these by, in every language.
 const THEME_WORDS = () => ['theme', 'appearance', 'mode']
+const THEME_PRESET_WORDS = () => ['theme', 'appearance', 'style', 'preset', 'color']
 const APP = { area: 'app', scope: 'global' } as const
 // The palette's own keys, one group so the sheet keeps this order.
 const PALETTE = {
@@ -352,6 +358,66 @@ export const APP_COMMANDS: readonly Command[] = [
     keywords: THEME_WORDS,
     surfaces: ['palette'],
     run: () => chooseTheme('system'),
+  },
+  {
+    ...APP,
+    id: 'app.themePreset',
+    group: 'view',
+    icon: NavPatchLogIcon,
+    label: () => t('commands.changeThemePreset'),
+    keywords: THEME_PRESET_WORDS,
+    surfaces: ['palette'],
+    // No run: the palette opens its five style presets in place.
+  },
+  {
+    ...APP,
+    id: 'app.themePresetDefault',
+    group: 'view',
+    icon: NavPatchLogIcon,
+    label: () => t('commands.themePresetDefault'),
+    keywords: () => [...THEME_PRESET_WORDS(), 'default', 'cobalt', 'blue'],
+    surfaces: ['palette'],
+    run: () => chooseThemePreset('default'),
+  },
+  {
+    ...APP,
+    id: 'app.themePresetGraphite',
+    group: 'view',
+    icon: NavPatchLogIcon,
+    label: () => t('commands.themePresetGraphite'),
+    keywords: () => [...THEME_PRESET_WORDS(), 'graphite', 'gray', 'monochrome', 'minimal'],
+    surfaces: ['palette'],
+    run: () => chooseThemePreset('graphite'),
+  },
+  {
+    ...APP,
+    id: 'app.themePresetOcean',
+    group: 'view',
+    icon: NavPatchLogIcon,
+    label: () => t('commands.themePresetOcean'),
+    keywords: () => [...THEME_PRESET_WORDS(), 'ocean', 'midnight', 'nord', 'slate'],
+    surfaces: ['palette'],
+    run: () => chooseThemePreset('ocean'),
+  },
+  {
+    ...APP,
+    id: 'app.themePresetForest',
+    group: 'view',
+    icon: NavPatchLogIcon,
+    label: () => t('commands.themePresetForest'),
+    keywords: () => [...THEME_PRESET_WORDS(), 'forest', 'emerald', 'pine', 'teal', 'green'],
+    surfaces: ['palette'],
+    run: () => chooseThemePreset('forest'),
+  },
+  {
+    ...APP,
+    id: 'app.themePresetSand',
+    group: 'view',
+    icon: NavPatchLogIcon,
+    label: () => t('commands.themePresetSand'),
+    keywords: () => [...THEME_PRESET_WORDS(), 'sand', 'warm', 'paper', 'sepia', 'espresso'],
+    surfaces: ['palette'],
+    run: () => chooseThemePreset('sand'),
   },
   // Go to: the nav labels (6.2: page names are the nav labels).
   {

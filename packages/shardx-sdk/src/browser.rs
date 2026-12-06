@@ -391,10 +391,59 @@ impl Browser {
             .unwrap_or("");
         let mut geo: Option<GeoInfo> = None;
         if opts.require_proxy_geo && parsed.is_some() {
-            let result = crate::geo::geo_check_via(parsed.as_ref(), geo_source).await?;
-            if result.ip.parse::<std::net::IpAddr>().is_err() || result.timezone.is_empty() {
-                anyhow::bail!("proxy exit identity is unavailable");
+            let max_attempts = crate::geo::GEO_MAX_ATTEMPTS;
+            let mut last_err: Option<anyhow::Error> = None;
+            let mut resolved: Option<GeoInfo> = None;
+            for attempt in 1..=max_attempts {
+                ensure_not_cancelled(cancelled)?;
+                let check =
+                    crate::geo::geo_check_via_with_retry(parsed.as_ref(), geo_source, 1, || {
+                        cancelled.is_some_and(|check| check())
+                    })
+                    .await;
+                match check {
+                    Ok(result)
+                        if result.ip.parse::<std::net::IpAddr>().is_ok()
+                            && !result.timezone.is_empty() =>
+                    {
+                        resolved = Some(result);
+                        break;
+                    }
+                    Ok(_) => {
+                        eprintln!(
+                            "[shardx] proxy exit identity incomplete on attempt {attempt}/{max_attempts}"
+                        );
+                        last_err = Some(anyhow::anyhow!("proxy exit identity is unavailable"));
+                    }
+                    Err(error) => {
+                        if error
+                            .to_string()
+                            .to_ascii_lowercase()
+                            .contains("launch cancelled")
+                        {
+                            return Err(error);
+                        }
+                        eprintln!(
+                            "[shardx] proxy exit check failed on attempt {attempt}/{max_attempts}: {error}"
+                        );
+                        last_err = Some(error);
+                    }
+                }
+                if attempt < max_attempts {
+                    let wait_ms = if attempt == 1 { 800 } else { 1600 };
+                    for _ in 0..(wait_ms / 100) {
+                        ensure_not_cancelled(cancelled)?;
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                }
             }
+            let result = match resolved {
+                Some(info) => info,
+                None => {
+                    return Err(last_err
+                        .unwrap_or_else(|| anyhow::anyhow!("proxy exit identity is unavailable")));
+                }
+            };
             if has_auto_fields(&profile.config) {
                 crate::auto_resolve::apply_geo_fields(&mut profile.config, &result);
             }

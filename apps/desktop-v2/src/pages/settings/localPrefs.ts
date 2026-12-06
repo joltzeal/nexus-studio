@@ -6,15 +6,17 @@ import { useDirectStart } from "../../shared/model/directStart";
 import { useKeyPrefs } from "../../shared/model/keyPrefs";
 import { savedMotion, useMotion } from "../../shared/model/motion";
 import { currentTheme, previewThemeFromSettings, setThemeFromCommand } from "../../shared/model/theme";
+import { savedThemePreset, useThemePreset, type ThemePreset } from "../../shared/model/themePreset";
 
 /// The preferences this window keeps in its own storage rather than in
 /// settings.json. They join the Settings draft (manual save, owner
-/// 2026-10-07): the language, theme, interface size and reduced motion are
-/// shown at once as a preview, and none of them is stored until Save; the
-/// rest change nothing until Save.
+/// 2026-10-07): the language, theme, theme preset, interface size and reduced
+/// motion are shown at once as a preview, and none of them is stored until
+/// Save; the rest change nothing until Save.
 export type LocalPrefs = {
   lang: Lang;
   theme: Theme;
+  themePreset: ThemePreset;
   size: InterfaceSizeChoice;
   reduceMotion: boolean;
   singleKeys: boolean;
@@ -46,6 +48,12 @@ const PREFS: { [K in PrefKey]: Pref<LocalPrefs[K]> } = {
     show: previewThemeFromSettings,
     restore: () => previewThemeFromSettings(null),
     commit: (v) => { setThemeFromCommand(v); previewThemeFromSettings(null); },
+  },
+  themePreset: {
+    stored: savedThemePreset,
+    show: (v) => useThemePreset.getState().previewPreset(v),
+    restore: () => useThemePreset.getState().previewPreset(savedThemePreset()),
+    commit: (v) => useThemePreset.getState().setPreset(v),
   },
   size: {
     stored: savedInterfaceSize,

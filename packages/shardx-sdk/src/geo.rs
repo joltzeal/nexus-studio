@@ -17,6 +17,8 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(6);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(12);
 const STAGGER: Duration = Duration::from_millis(900);
+pub const GEO_MAX_ATTEMPTS: usize = 3;
+const RETRY_BACKOFF_MS: [u64; 2] = [800, 1600];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct GeoInfo {
@@ -346,14 +348,71 @@ async fn geo_race(proxy: Option<ParsedProxy>, chain: Vec<String>) -> Result<GeoI
     Err(anyhow!("every geo source failed — {}", failures.join("; ")))
 }
 
-/// Probe the geo `proxy` exits at, or direct geo when `proxy` is `None`.
-/// The provider argument chooses which source is tried first; the other
-/// built-in sources are always tried as fallbacks.
-pub async fn geo_check_via(proxy: Option<&ParsedProxy>, provider: &str) -> Result<GeoInfo> {
+async fn geo_check_once(proxy: Option<&ParsedProxy>, provider: &str) -> Result<GeoInfo> {
     let chain = provider_chain(provider);
     tokio::time::timeout(TOTAL_TIMEOUT, geo_race(proxy.cloned(), chain))
         .await
         .map_err(|_| anyhow!("geo lookup timed out after {}s", TOTAL_TIMEOUT.as_secs()))?
+}
+
+async fn sleep_cancelable<F>(duration: Duration, is_cancelled: &mut F) -> Result<()>
+where
+    F: FnMut() -> bool,
+{
+    let mut elapsed = Duration::ZERO;
+    let step = Duration::from_millis(100);
+    while elapsed < duration {
+        if is_cancelled() {
+            anyhow::bail!("launch cancelled");
+        }
+        let chunk = step.min(duration - elapsed);
+        tokio::time::sleep(chunk).await;
+        elapsed += chunk;
+    }
+    if is_cancelled() {
+        anyhow::bail!("launch cancelled");
+    }
+    Ok(())
+}
+
+/// Probe the geo `proxy` exits at, retrying up to `max_attempts` rounds on
+/// transient proxy/network failures before returning an error.
+pub async fn geo_check_via_with_retry<F>(
+    proxy: Option<&ParsedProxy>,
+    provider: &str,
+    max_attempts: usize,
+    mut is_cancelled: F,
+) -> Result<GeoInfo>
+where
+    F: FnMut() -> bool,
+{
+    let attempts = max_attempts.max(1);
+    let mut last_error = None;
+    for attempt in 1..=attempts {
+        if is_cancelled() {
+            anyhow::bail!("launch cancelled");
+        }
+        match geo_check_once(proxy, provider).await {
+            Ok(info) => return Ok(info),
+            Err(error) => {
+                eprintln!("[shardx] proxy geo check attempt {attempt}/{attempts} failed: {error}");
+                last_error = Some(error);
+                if attempt < attempts {
+                    let backoff_ms = RETRY_BACKOFF_MS.get(attempt - 1).copied().unwrap_or(1600);
+                    sleep_cancelable(Duration::from_millis(backoff_ms), &mut is_cancelled).await?;
+                }
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("every geo source failed")))
+}
+
+/// Probe the geo `proxy` exits at, or direct geo when `proxy` is `None`.
+/// The provider argument chooses which source is tried first; the other
+/// built-in sources are always tried as fallbacks, retrying up to 3 rounds
+/// on transient network jitter.
+pub async fn geo_check_via(proxy: Option<&ParsedProxy>, provider: &str) -> Result<GeoInfo> {
+    geo_check_via_with_retry(proxy, provider, GEO_MAX_ATTEMPTS, || false).await
 }
 
 #[cfg(test)]

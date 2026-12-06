@@ -115,6 +115,14 @@ export function createDebugKit({
     return { reused: false, cdp: started.cdp, raw: started }
   }
 
+  async function stopProfile(profileId, connectionId) {
+    const scope = requireConnectionId(connectionId, defaultConnectionId)
+    return api(`/profiles/${encodeURIComponent(profileId)}/stop`, {
+      connectionId: scope,
+      method: 'POST',
+    })
+  }
+
   async function listEmails(payload = {}) {
     return callPlugin('studio.email', 'email.accounts.list', payload)
   }
@@ -236,6 +244,7 @@ export function createDebugKit({
     callPlugin,
     getProfileCdp,
     ensureProfileCdp,
+    stopProfile,
     listEmails,
     listSim8Records,
     waitForSim8Sms,

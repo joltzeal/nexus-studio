@@ -26,7 +26,7 @@ export function SettingRow({ id, title, help, control, below }: {
   help?: ReactNode;
   /** `helpId` is the help's id, for `aria-describedby`. */
   control?: (ids: { labelId: string; helpId: string | undefined }) => ReactNode;
-  below?: ReactNode;
+  below?: ReactNode | ((ids: { labelId: string; helpId: string | undefined }) => ReactNode);
 }) {
   const labelId = useId();
   const helpId = useId();
@@ -55,7 +55,11 @@ export function SettingRow({ id, title, help, control, below }: {
           {control({ labelId, helpId: help ? helpId : undefined })}
         </div>
       )}
-      {below && <div data-setting-below className="col-span-2 cursor-auto pt-2.5">{below}</div>}
+      {below && (
+        <div data-setting-below className="col-span-2 cursor-auto pt-2.5">
+          {typeof below === "function" ? below({ labelId, helpId: help ? helpId : undefined }) : below}
+        </div>
+      )}
     </div>
   );
 }

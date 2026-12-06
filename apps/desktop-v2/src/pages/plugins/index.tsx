@@ -23,6 +23,7 @@ import {
   NavExtensionsIcon,
   NavSettingsIcon,
   RefreshIcon,
+  UploadIcon,
 } from '../../shared/icons'
 import { useT, type T } from '../../shared/i18n'
 import { toast } from '../../shared/model/toast'
@@ -50,6 +51,22 @@ import { PluginNavigationIcon } from '../../raccoon/plugins/PluginNavigationIcon
 import { pluginApi } from '../../raccoon/plugins/api'
 import { validatePluginCard } from '../../raccoon/plugins/license-card'
 import { hasUsablePluginLicense } from '../../raccoon/plugins/licensing'
+import type { ScriptPackView } from '@nexus/contracts/script-tasks'
+import {
+  formatScriptTaskError,
+  pickScriptPackDirectory,
+  scriptTasksApi,
+} from '../../raccoon/plugins/script-tasks/api'
+import { useWorkspace } from '../../raccoon/store'
+import {
+  ScriptPackRemoveModal,
+  ScriptTaskPeekPanel,
+  ScriptTaskRunModal,
+  ScriptTasksListSection,
+  flattenScriptTaskRows,
+  useScriptTasksController,
+  type ScriptTaskRow,
+} from './script-tasks/ScriptTasksView'
 import type {
   MarketEntry,
   MarketStatus,
@@ -58,7 +75,8 @@ import type {
   PluginView,
 } from '../../raccoon/plugins/types'
 
-type PluginTab = 'installed' | 'market'
+type PluginRowTab = 'installed' | 'market'
+type PluginTab = PluginRowTab | 'scripts'
 
 const DEFAULT_OFFICIAL_MARKET_URL =
   (import.meta.env.VITE_OFFICIAL_MARKET_URL as string | undefined)?.trim() ||
@@ -66,7 +84,7 @@ const DEFAULT_OFFICIAL_MARKET_URL =
 type PageStatus = 'loading' | 'ready' | 'error'
 
 type PluginRow = {
-  kind: PluginTab
+  kind: PluginRowTab
   id: string
   name: string
   version: string
@@ -154,7 +172,14 @@ export function PluginsPage({
   onOpenPlugin,
 }: { onOpenPlugin?: (id: string) => void } = {}) {
   const t = useT()
+  const ws = useWorkspace()
   const [tab, setTab] = useState<PluginTab>('installed')
+  const scriptCtrl = useScriptTasksController(ws.connectionId)
+  const [scriptOpenedKey, setScriptOpenedKey] = useState<string | null>(null)
+  const [scriptRunTarget, setScriptRunTarget] = useState<ScriptTaskRow | null>(null)
+  const [removingScriptPack, setRemovingScriptPack] = useState<ScriptPackView | null>(
+    null,
+  )
   const [status, setStatus] = useState<PageStatus>('loading')
   const [plugins, setPlugins] = useState<PluginView[]>([])
   const [market, setMarket] = useState<MarketStatus | null>(null)
@@ -337,9 +362,69 @@ export function PluginsPage({
   }, [rows])
 
   const activeRow = useMemo(
-    () => unfilteredRows.find((row) => rowKey(row) === openedKey) ?? null,
-    [openedKey, unfilteredRows],
+    () =>
+      tab === 'scripts'
+        ? null
+        : (unfilteredRows.find((row) => rowKey(row) === openedKey) ?? null),
+    [openedKey, tab, unfilteredRows],
   )
+  const scriptRows = useMemo(
+    () => flattenScriptTaskRows(scriptCtrl.packs, search),
+    [scriptCtrl.packs, search],
+  )
+  const activeScriptRow = useMemo(
+    () =>
+      tab === 'scripts'
+        ? (scriptRows.allRows.find((row) => row.key === scriptOpenedKey) ?? null)
+        : null,
+    [scriptOpenedKey, scriptRows.allRows, tab],
+  )
+
+  useEffect(() => {
+    setScriptRunTarget(null)
+    setRemovingScriptPack(null)
+  }, [ws.connectionId])
+
+  async function handleImportScriptPack() {
+    if (busy !== null) return
+    setBusy('import-script-pack')
+    try {
+      const dir = await pickScriptPackDirectory()
+      if (!dir) return
+      const imported = await scriptTasksApi.importDir(dir)
+      await scriptCtrl.reload()
+      toast.ok(t('raccoon.plugins.scriptPackImported', { name: imported.name }))
+    } catch (cause) {
+      toast.fail({
+        title: t('raccoon.plugins.scriptPackImportFailed'),
+        detail: formatScriptTaskError(cause),
+      })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function handleConfirmRemoveScriptPack() {
+    if (!removingScriptPack || busy !== null) return
+    const target = removingScriptPack
+    setBusy('remove-script-pack')
+    try {
+      await scriptTasksApi.removePack(target.id)
+      setRemovingScriptPack(null)
+      if (scriptOpenedKey?.startsWith(`${target.id}:`)) {
+        setScriptOpenedKey(null)
+      }
+      await scriptCtrl.reload()
+      toast.ok(target.name)
+    } catch (cause) {
+      toast.fail({
+        title: t('raccoon.plugins.actionFailed'),
+        detail: formatScriptTaskError(cause),
+      })
+    } finally {
+      setBusy(null)
+    }
+  }
   const closePeek = useCallback(() => {
     const key = openedKey
     setOpenedKey(null)
@@ -998,11 +1083,20 @@ export function PluginsPage({
       <PageHeader
         title={t('sidebar.navPlugins')}
         count={
-          status === 'ready'
-            ? search.trim()
-              ? { shown: rows.length, total: unfilteredRows.length }
-              : rows.length
-            : undefined
+          tab === 'scripts'
+            ? scriptCtrl.status === 'ready'
+              ? search.trim()
+                ? {
+                    shown: scriptRows.filteredRows.length,
+                    total: scriptRows.allRows.length,
+                  }
+                : scriptRows.filteredRows.length
+              : undefined
+            : status === 'ready'
+              ? search.trim()
+                ? { shown: rows.length, total: unfilteredRows.length }
+                : rows.length
+              : undefined
         }
         filter={{
           value: search,
@@ -1010,59 +1104,83 @@ export function PluginsPage({
           placeholder: t('raccoon.plugins.searchPlaceholder'),
         }}
         actions={
-          <>
-            {tab === 'market' && updateCount > 0 && (
+          tab === 'scripts' ? (
+            <>
+              <Button
+                size="xsmall"
+                leftIcon={<UploadIcon className="size-3.5" />}
+                isLoading={busy === 'import-script-pack'}
+                disabled={busy !== null}
+                onClick={() => void handleImportScriptPack()}
+              >
+                {t('raccoon.plugins.importScriptPack')}
+              </Button>
               <Button
                 size="xsmall"
                 mode="stroke"
                 variant="neutral"
-                leftIcon={<DownloadIcon className="size-3.5" />}
-                isLoading={busy === 'update-all'}
+                leftIcon={<RefreshIcon className="size-3.5" />}
                 disabled={busy !== null}
-                onClick={() => void updateAll()}
+                onClick={() => void scriptCtrl.reload()}
               >
-                {t('raccoon.plugins.updateAll')}
+                {t('raccoon.plugins.refreshScripts')}
               </Button>
-            )}
-            <Button
-              size="xsmall"
-              mode="stroke"
-              variant="neutral"
-              leftIcon={<NavSettingsIcon className="size-3.5" />}
-              disabled={busy !== null}
-              onClick={() => setConfigurationOpen(true)}
-            >
-              {t('raccoon.pluginConfig.title')}
-            </Button>
-            <Button
-              size="xsmall"
-              mode="stroke"
-              variant="neutral"
-              leftIcon={<RefreshIcon className="size-3.5" />}
-              isLoading={busy === 'refresh'}
-              disabled={busy !== null || !market?.storeUrl}
-              onClick={() =>
-                void run(
-                  'refresh',
-                  async () => {
-                    if (market?.storeUrl) setMarket(await pluginApi.refreshMarket())
-                  },
-                  '已检查插件市场更新',
-                )
-              }
-            >
-              {t('raccoon.plugins.checkUpdates')}
-            </Button>
-            <Button
-              size="xsmall"
-              mode="ghost"
-              variant="neutral"
-              disabled={busy !== null}
-              onClick={openStore}
-            >
-              {t('raccoon.plugins.storeSettings')}
-            </Button>
-          </>
+            </>
+          ) : (
+            <>
+              {tab === 'market' && updateCount > 0 && (
+                <Button
+                  size="xsmall"
+                  mode="stroke"
+                  variant="neutral"
+                  leftIcon={<DownloadIcon className="size-3.5" />}
+                  isLoading={busy === 'update-all'}
+                  disabled={busy !== null}
+                  onClick={() => void updateAll()}
+                >
+                  {t('raccoon.plugins.updateAll')}
+                </Button>
+              )}
+              <Button
+                size="xsmall"
+                mode="stroke"
+                variant="neutral"
+                leftIcon={<NavSettingsIcon className="size-3.5" />}
+                disabled={busy !== null}
+                onClick={() => setConfigurationOpen(true)}
+              >
+                {t('raccoon.pluginConfig.title')}
+              </Button>
+              <Button
+                size="xsmall"
+                mode="stroke"
+                variant="neutral"
+                leftIcon={<RefreshIcon className="size-3.5" />}
+                isLoading={busy === 'refresh'}
+                disabled={busy !== null || !market?.storeUrl}
+                onClick={() =>
+                  void run(
+                    'refresh',
+                    async () => {
+                      if (market?.storeUrl) setMarket(await pluginApi.refreshMarket())
+                    },
+                    '已检查插件市场更新',
+                  )
+                }
+              >
+                {t('raccoon.plugins.checkUpdates')}
+              </Button>
+              <Button
+                size="xsmall"
+                mode="ghost"
+                variant="neutral"
+                disabled={busy !== null}
+                onClick={openStore}
+              >
+                {t('raccoon.plugins.storeSettings')}
+              </Button>
+            </>
+          )
         }
       />
       <PluginPageLayout
@@ -1077,6 +1195,8 @@ export function PluginsPage({
               onChange={(value) => {
                 setTab(value as PluginTab)
                 setSelected(new Set())
+                setOpenedKey(null)
+                setScriptOpenedKey(null)
               }}
               items={[
                 {
@@ -1089,36 +1209,43 @@ export function PluginsPage({
                   label: t('raccoon.plugins.tabMarket'),
                   count: market?.entries.length ?? 0,
                 },
+                {
+                  value: 'scripts',
+                  label: t('raccoon.plugins.tabScripts'),
+                  count: scriptRows.allRows.length,
+                },
               ]}
             />
-            <div
-              className="flex flex-wrap items-center gap-4 text-secondary text-text-sub-600"
-              aria-label={t('raccoon.plugins.overviewAria')}
-            >
-              <span>
-                <strong className="font-medium tabular-nums text-text-strong-950">
-                  {runningCount}
-                </strong>{' '}
-                {t('raccoon.profileDetails.stateRunning')}
-              </span>
-              <span>
-                <strong className="font-medium tabular-nums text-text-strong-950">
-                  {unlicensedCount}
-                </strong>{' '}
-                {t('raccoon.plugins.countPendingActivation')}
-              </span>
-              <span>
-                <strong className="font-medium tabular-nums text-text-strong-950">
-                  {updateCount}
-                </strong>{' '}
-                {t('raccoon.plugins.updatableBadge')}
-              </span>
-              {market?.storeUrl && (
-                <span className="text-text-soft-400">
-                  {checkedText(market.lastCheckedAt)}
+            {tab !== 'scripts' && (
+              <div
+                className="flex flex-wrap items-center gap-4 text-secondary text-text-sub-600"
+                aria-label={t('raccoon.plugins.overviewAria')}
+              >
+                <span>
+                  <strong className="font-medium tabular-nums text-text-strong-950">
+                    {runningCount}
+                  </strong>{' '}
+                  {t('raccoon.profileDetails.stateRunning')}
                 </span>
-              )}
-            </div>
+                <span>
+                  <strong className="font-medium tabular-nums text-text-strong-950">
+                    {unlicensedCount}
+                  </strong>{' '}
+                  {t('raccoon.plugins.countPendingActivation')}
+                </span>
+                <span>
+                  <strong className="font-medium tabular-nums text-text-strong-950">
+                    {updateCount}
+                  </strong>{' '}
+                  {t('raccoon.plugins.updatableBadge')}
+                </span>
+                {market?.storeUrl && (
+                  <span className="text-text-soft-400">
+                    {checkedText(market.lastCheckedAt)}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         }
         notice={
@@ -1131,126 +1258,176 @@ export function PluginsPage({
           ) : null
         }
         list={
-          <>
-            <PluginBulkBar
-              count={selectedRows.length}
-              onClear={() => setSelected(new Set())}
-              onClosedWithFocus={() => focusPluginRow()}
-            >
-              {(narrow) => (
-                <>
-                  {batchMarketTargets.length > 0 && (
-                    <PluginBulkAction
-                      label={
-                        tab === 'market'
-                          ? t('raccoon.plugins.installOrUpdateSelected')
-                          : t('raccoon.plugins.updateSelected')
-                      }
-                      icon={<DownloadIcon className="size-3.5" />}
-                      narrow={narrow}
-                      keepLabel
-                      isLoading={busy === 'batch-market'}
-                      disabled={busy !== null}
-                      onClick={() => void installBatchMarket()}
-                    />
-                  )}
-                  {batchLocalTargets.length > 0 && (
-                    <PluginBulkAction
-                      label={t('raccoon.plugins.installLocalPlugin')}
-                      icon={<DownloadIcon className="size-3.5" />}
-                      narrow={narrow}
-                      isLoading={busy === 'batch-local'}
-                      disabled={busy !== null}
-                      onClick={() => void installBatchLocal()}
-                    />
-                  )}
-                  {batchRemoveTargets.length > 0 && (
-                    <PluginBulkAction
-                      label={t('raccoon.plugins.uninstall')}
-                      icon={<DeleteIcon className="size-3.5" />}
-                      narrow={narrow}
-                      danger
-                      keepLabel
-                      disabled={busy !== null}
-                      onClick={() => setRemoving(batchRemoveTargets)}
-                    />
-                  )}
-                </>
-              )}
-            </PluginBulkBar>
-            <DataList<PluginRow>
-              aria-label={
-                tab === 'installed'
-                  ? t('raccoon.plugins.installedListAria')
-                  : t('raccoon.plugins.tabMarket')
-              }
-              items={rows}
-              columns={columns}
-              actionsWidth="104px"
-              rowHeight={58}
-              getId={rowKey}
-              getName={(row) => row.name}
-              selected={selected}
-              onSelectedChange={(next) => {
-                if (busy === null) setSelected(next)
-              }}
-              currentId={activeRow ? rowKey(activeRow) : undefined}
-              bottomInset={bottomInset}
-              openOnClick
-              onOpen={(row) => setOpenedKey(rowKey(row))}
-              labels={{
-                selectAll: t('raccoon.plugins.selectAllPlugins'),
-                select: (name) => t('raccoon.plugins.selectPlugin', { name }),
-                more: t('raccoon.plugins.moreActions'),
-                actions: t('raccoon.plugins.colActions'),
-                selectedCount: (n) => t('bulkActionsBar.selectedCount', { n }),
-                selectionCleared: t('raccoon.plugins.selectionCleared'),
-              }}
-              status={status}
-              loading={<LoadingRows rowHeight={58} inGrid />}
-              error={
-                <EmptyState
-                  icon={<NavExtensionsIcon />}
-                  title={t('raccoon.plugins.loadCatalogFailed')}
-                  hint={error ?? t('raccoon.plugins.tryAgainHint')}
-                  action={{
-                    label: t('raccoon.plugins.reload'),
-                    onClick: () => void initialize(),
-                  }}
-                />
-              }
-              empty={empty}
-              rowActions={primaryAction}
-              menuItems={(row) => menuItems(row)}
-              className="[&_[data-cell=actions]>span]:!visible"
+          tab === 'scripts' ? (
+            <ScriptTasksListSection
+              allRows={scriptRows.allRows}
+              rows={scriptRows.filteredRows}
+              runs={scriptCtrl.runs}
+              status={scriptCtrl.status}
+              error={scriptCtrl.error}
+              search={search}
+              openedKey={scriptOpenedKey}
+              onOpenKey={setScriptOpenedKey}
+              onClearSearch={() => setSearch('')}
+              onImportPack={() => void handleImportScriptPack()}
+              onReload={() => void scriptCtrl.reload()}
+              onRunRow={(row) => setScriptRunTarget(row)}
+              onRemovePack={(pack) => setRemovingScriptPack(pack)}
             />
-          </>
+          ) : (
+            <>
+              <PluginBulkBar
+                count={selectedRows.length}
+                onClear={() => setSelected(new Set())}
+                onClosedWithFocus={() => focusPluginRow()}
+              >
+                {(narrow) => (
+                  <>
+                    {batchMarketTargets.length > 0 && (
+                      <PluginBulkAction
+                        label={
+                          tab === 'market'
+                            ? t('raccoon.plugins.installOrUpdateSelected')
+                            : t('raccoon.plugins.updateSelected')
+                        }
+                        icon={<DownloadIcon className="size-3.5" />}
+                        narrow={narrow}
+                        keepLabel
+                        isLoading={busy === 'batch-market'}
+                        disabled={busy !== null}
+                        onClick={() => void installBatchMarket()}
+                      />
+                    )}
+                    {batchLocalTargets.length > 0 && (
+                      <PluginBulkAction
+                        label={t('raccoon.plugins.installLocalPlugin')}
+                        icon={<DownloadIcon className="size-3.5" />}
+                        narrow={narrow}
+                        isLoading={busy === 'batch-local'}
+                        disabled={busy !== null}
+                        onClick={() => void installBatchLocal()}
+                      />
+                    )}
+                    {batchRemoveTargets.length > 0 && (
+                      <PluginBulkAction
+                        label={t('raccoon.plugins.uninstall')}
+                        icon={<DeleteIcon className="size-3.5" />}
+                        narrow={narrow}
+                        danger
+                        keepLabel
+                        disabled={busy !== null}
+                        onClick={() => setRemoving(batchRemoveTargets)}
+                      />
+                    )}
+                  </>
+                )}
+              </PluginBulkBar>
+              <DataList<PluginRow>
+                aria-label={
+                  tab === 'installed'
+                    ? t('raccoon.plugins.installedListAria')
+                    : t('raccoon.plugins.tabMarket')
+                }
+                items={rows}
+                columns={columns}
+                actionsWidth="104px"
+                rowHeight={58}
+                getId={rowKey}
+                getName={(row) => row.name}
+                selected={selected}
+                onSelectedChange={(next) => {
+                  if (busy === null) setSelected(next)
+                }}
+                currentId={activeRow ? rowKey(activeRow) : undefined}
+                bottomInset={bottomInset}
+                openOnClick
+                onOpen={(row) => setOpenedKey(rowKey(row))}
+                labels={{
+                  selectAll: t('raccoon.plugins.selectAllPlugins'),
+                  select: (name) => t('raccoon.plugins.selectPlugin', { name }),
+                  more: t('raccoon.plugins.moreActions'),
+                  actions: t('raccoon.plugins.colActions'),
+                  selectedCount: (n) => t('bulkActionsBar.selectedCount', { n }),
+                  selectionCleared: t('raccoon.plugins.selectionCleared'),
+                }}
+                status={status}
+                loading={<LoadingRows rowHeight={58} inGrid />}
+                error={
+                  <EmptyState
+                    icon={<NavExtensionsIcon />}
+                    title={t('raccoon.plugins.loadCatalogFailed')}
+                    hint={error ?? t('raccoon.plugins.tryAgainHint')}
+                    action={{
+                      label: t('raccoon.plugins.reload'),
+                      onClick: () => void initialize(),
+                    }}
+                  />
+                }
+                empty={empty}
+                rowActions={primaryAction}
+                menuItems={(row) => menuItems(row)}
+                className="[&_[data-cell=actions]>span]:!visible"
+              />
+            </>
+          )
         }
         peek={
-          <PluginCenterPeek
-            row={activeRow}
-            license={activeRow ? licenses[activeRow.id] : undefined}
-            busy={busy}
-            licensed={activeRow ? licensed(activeRow) : true}
-            needsLicense={activeRow ? needsLicense(activeRow) : false}
-            menuItems={menuItems}
-            onClose={closePeek}
-            onOpenPlugin={onOpenPlugin}
-            onActivate={openLicense}
-            onInstallMarket={(entry) => void installMarket(entry)}
-            onReplace={setReplacing}
-            onInstallLocal={(row) =>
-              void run(
-                `local:${row.id}`,
-                () =>
-                  pluginApi
-                    .installLocal(row.plugin?.sourceDirectory ?? '')
-                    .then(() => {}),
-                `已安装 ${row.name}`,
-              )
-            }
-          />
+          tab === 'scripts' ? (
+            <ScriptTaskPeekPanel
+              row={activeScriptRow}
+              runs={scriptCtrl.runs}
+              onClose={() => setScriptOpenedKey(null)}
+              onRun={(row) => setScriptRunTarget(row)}
+              onCancelRun={(runId) => {
+                void scriptTasksApi
+                  .cancelRun(runId)
+                  .then(() => scriptCtrl.reload())
+                  .catch(() => {})
+              }}
+              onRemovePack={(pack) => setRemovingScriptPack(pack)}
+            />
+          ) : (
+            <PluginCenterPeek
+              row={activeRow}
+              license={activeRow ? licenses[activeRow.id] : undefined}
+              busy={busy}
+              licensed={activeRow ? licensed(activeRow) : true}
+              needsLicense={activeRow ? needsLicense(activeRow) : false}
+              menuItems={menuItems}
+              onClose={closePeek}
+              onOpenPlugin={onOpenPlugin}
+              onActivate={openLicense}
+              onInstallMarket={(entry) => void installMarket(entry)}
+              onReplace={setReplacing}
+              onInstallLocal={(row) =>
+                void run(
+                  `local:${row.id}`,
+                  () =>
+                    pluginApi
+                      .installLocal(row.plugin?.sourceDirectory ?? '')
+                      .then(() => {}),
+                  `已安装 ${row.name}`,
+                )
+              }
+            />
+          )
         }
+      />
+
+      <ScriptTaskRunModal
+        target={scriptRunTarget}
+        onClose={() => setScriptRunTarget(null)}
+        onCompleted={(record) => {
+          setScriptOpenedKey(`${record.packId}:${record.taskId}`)
+          void scriptCtrl.reload()
+        }}
+      />
+
+      <ScriptPackRemoveModal
+        pack={removingScriptPack}
+        busy={busy === 'remove-script-pack'}
+        onCancel={() => setRemovingScriptPack(null)}
+        onConfirm={() => void handleConfirmRemoveScriptPack()}
       />
 
       {configurationOpen && (

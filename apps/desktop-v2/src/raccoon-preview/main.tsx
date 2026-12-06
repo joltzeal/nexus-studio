@@ -6,9 +6,11 @@ import "../app/fonts";
 import "../app/styles/index.css";
 import "../app/styles/app.css";
 import { KitLabels } from "../app/KitLabels";
+import { applyStoredThemePreset } from "../shared/model/themePreset";
 import { RaccoonPreview } from "./preview";
 import { initializePreviewWorkspaces } from "./workspaces";
 
+applyStoredThemePreset();
 initializePreviewWorkspaces();
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

@@ -187,4 +187,24 @@ describe('automation debug kit', () => {
       { method: 'Script.run', params: { source: 'document.title', world: 'isolated' } },
     ])
   })
+
+  it('stops a running profile with explicit connection scope', async () => {
+    const calls = []
+    const kit = createDebugKit({
+      ...baseConfig,
+      fetchImpl: async (url, options) => {
+        calls.push({ path: url.pathname, method: options.method, query: url.search })
+        return Response.json({ stopped: true })
+      },
+    })
+    const result = await kit.stopProfile('prof-9')
+    expect(result).toEqual({ stopped: true })
+    expect(calls).toEqual([
+      {
+        path: '/profiles/prof-9/stop',
+        method: 'POST',
+        query: '?connectionId=builtin-shardbrowser',
+      },
+    ])
+  })
 })

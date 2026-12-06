@@ -6,9 +6,30 @@ import { describe, expect, it } from 'vitest'
 // list behind it (both were #222222). The popover has its own surface token.
 
 const css = readFileSync(join(process.cwd(), 'src/styles/tokens.css'), 'utf8')
+const THEME_PRESETS = ['default', 'graphite', 'ocean', 'forest', 'sand'] as const
 
-/** Every `--name: #rrggbb` declaration of that name, in file order (light block first, then dark). */
-const hexes = (name: string) => [...css.matchAll(new RegExp(`(?<![\\w-])${name}:\\s*(#[0-9a-fA-F]{6})\\b`, 'g'))].map((m) => m[1])
+/** Reads custom properties declared in top-level blocks matching `selector`. */
+function blockTokens(selector: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`(?:^|\\n)${escaped}\\s*\\{([\\s\\S]*?)\\n\\}`, 'g')
+  for (const m of css.matchAll(re)) {
+    const body = m[1].replace(/\/\*[\s\S]*?\*\//g, '')
+    for (const d of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) {
+      out[d[1]] = d[2].trim()
+    }
+  }
+  return out
+}
+
+function tokensFor(theme: 'light' | 'dark', preset: string): Record<string, string> {
+  const out = { ...blockTokens(':root') }
+  if (theme === 'dark') Object.assign(out, blockTokens('[data-theme="dark"]'))
+  if (preset !== 'default') {
+    Object.assign(out, blockTokens(`[data-theme="${theme}"][data-theme-preset="${preset}"]`))
+  }
+  return out
+}
 
 /** OKLab lightness of an sRGB hex. */
 function lightness(hex: string): number {
@@ -24,23 +45,28 @@ function lightness(hex: string): number {
 }
 
 describe('popover surface (clarity fixes, item 10)', () => {
-  it('has one value per theme: white in light, a lighter step than the list tile in dark', () => {
-    expect(hexes('--bg-popover')).toHaveLength(2)
-    const [light] = hexes('--bg-popover')
-    expect(light.toLowerCase()).toBe('#ffffff')
+  it('defines light and dark --bg-popover tokens for every preset, keeping default light pure white', () => {
+    expect(tokensFor('light', 'default')['--bg-popover'].toLowerCase()).toBe('#ffffff')
+    for (const preset of THEME_PRESETS) {
+      expect(tokensFor('light', preset)['--bg-popover']).toMatch(/^#[0-9a-f]{6}$/i)
+      expect(tokensFor('dark', preset)['--bg-popover']).toMatch(/^#[0-9a-f]{6}$/i)
+    }
   })
 
-  it('dark: the popover is at least 0.04 OKLCH lighter than the list tile', () => {
-    const [, popover] = hexes('--bg-popover')
-    const [, tile] = hexes('--bg-tile')
-    expect(tile.toLowerCase()).toBe('#222222')
-    expect(lightness(popover) - lightness(tile)).toBeGreaterThanOrEqual(0.04)
+  it('dark: the popover is at least 0.04 OKLCH lighter than the list tile across every preset', () => {
+    const def = tokensFor('dark', 'default')
+    expect(def['--bg-tile'].toLowerCase()).toBe('#222222')
+    for (const preset of THEME_PRESETS) {
+      const t = tokensFor('dark', preset)
+      expect(lightness(t['--bg-popover']) - lightness(t['--bg-tile'])).toBeGreaterThanOrEqual(0.04)
+    }
   })
 
-  it('dark: the popover is lighter than the hovered row on a tile, not equal to it', () => {
-    const [, popover] = hexes('--bg-popover')
-    const [, hover] = hexes('--bg-row-hover-tile')
-    expect(lightness(popover) - lightness(hover)).toBeGreaterThanOrEqual(0.02)
+  it('dark: the popover is lighter than the hovered row on a tile across every preset', () => {
+    for (const preset of THEME_PRESETS) {
+      const t = tokensFor('dark', preset)
+      expect(lightness(t['--bg-popover']) - lightness(t['--bg-row-hover-tile'])).toBeGreaterThanOrEqual(0.02)
+    }
   })
 
   it('is available as a utility (bg-bg-popover)', () => {

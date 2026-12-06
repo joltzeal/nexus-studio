@@ -1,5 +1,13 @@
 # 桌面发行与应用内更新
 
+## 0.2.28 插件中心脚本任务、外观双极性主题预设与代理出口探测重试（2026-12-06）
+
+桌面主程序升级至 `0.2.28`：插件中心新增「脚本任务」独立页签与原生 CDP 脚本运行器（详见[本地 CDP 脚本任务](59-script-tasks.md)），支持导入、管理、参数表单配置与按需批量执行本地 CDP 浏览器脚本包（`raccoon.script.json`），提供并发上限、实时运行日志抽屉、历史记录回放与中断收尾控制；Rust 宿主实现 Workspace 连接隔离、Profile 独占租约、已运行 Chromium 环境实时 CDP 复用（按需以 `automation_cdp` 启动）、内置 Node + `playwright-core` 共享运行时、受控 `PluginHost` 跨插件桥接（`callPlugin`）及敏感字段 `[REDACTED]` 脱敏；ShardX UI Kit 与「设置 → 外观」新增 `default / graphite / ocean / forest / sand` 5 套 OKLCH 双极性主题预设色板与命令面板快捷切换，并扩展 `check:contrast` 覆盖全部预设 × 明暗极性 × 高对比度组合及暗色浮层阶差；`shardx-sdk` 升级代理出口 GeoIP 探测为最多 3 轮可取消退避重试（`800ms / 1600ms`），降低瞬时网络抖动导致的启动误阻断并保持必需代理失败阻断边界；配套 13 个第一方插件已独立发布新版至 R2。本机先完成 Rust 测试、Clippy 与 macOS arm64 DMG 打包验证，三平台正式安装包与 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.28` 标签全部门禁通过后构建与发布。
+
+## 0.2.27 自动化插件桥接、多 Provider 批量创建配置与全局 Toast 统一（2026-12-05）
+
+桌面主程序升级至 `0.2.27`：本机自动化 API 新增应用级 `GET /plugins`、`POST /plugins/:id/call` 与连接隔离的 `GET /profiles/:id/cdp`，同步扩展 `automation-mcp`（共 67 个工具）与本地 CDP 调试助手，并修复原生 `LiveView` 漏调 `attach` 及 `log` 步骤自我脱敏问题；新建配置表单支持单条/批量创建切换（覆盖 ShardBrowser、CloakBrowser、AliasMode、Camoufox、比特浏览器与 AdsPower）；插件中心与 12 个插件业务页将瞬态操作/错误横幅统一收敛为非阻塞 Toast，仅持久未配置与只读说明态保留页内 Alert。三平台正式安装包与 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.27` 标签全部门禁通过后构建与发布。
+
 ## 0.2.26 AliasMode 双引擎完整接入、跨系统字体包与邮箱高密度表格（2026-12-05）
 
 桌面主程序升级至 `0.2.26`：完整接入实验室受管浏览器 **AliasMode（Chromium + Firefox）**，保持单一 `AliasMode` Workspace 并在新建 Profile 表单最顶部提供显眼的双引擎单选卡片（默认 Chrome / Chromium，创建后固定）；支持官方 `aliasmode-chromium` 与 `aliasmode-firefox` 双引擎版本检查、前后台队列下载、取消与删除、确定性指纹身份冻结（含 Chromium 硬件 GPU 锚点 / 本机真实指纹 / 按需 CDP / 无头启动 / 扩展目录，以及 Firefox `properties.json` 校验、`socks5h` 认证代理中继、多源 GeoIP 与按需跨系统字体包下载及沙箱白名单注入，Firefox 自动化返回 `unsupported` 预留占位）；同时合入邮箱插件高密度千级虚拟列表与分片加载、代理池配置复制真实代理 URL 修复及共享图传优化。本机先完成 Rust 编译测试、Clippy 与 macOS arm64 DMG 打包验证，三平台正式安装包与 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.26` 标签全部门禁通过后构建与发布。

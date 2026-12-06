@@ -268,3 +268,20 @@ test("light flip: soft text keeps 4.5:1 on the white tile, a control on the grou
     }
   }
 });
+
+test("every named theme preset resolves distinct palettes and preserves dark tile opacity", () => {
+  const primaries = new Set();
+  for (const preset of ["default", "graphite", "ocean", "forest", "sand"]) {
+    const light = themeTokens(kit, app, "light", false, preset);
+    const dark = themeTokens(kit, app, "dark", false, preset);
+    primaries.add(light["--color-primary-base"]);
+    assert.equal(light["--bg-tile"], light["--bg-tile-fill"], `${preset}/light tile`);
+    assert.equal(
+      dark["--bg-tile"],
+      toHex(over(parseHex(dark["--bg-tile-fill"]), parseHex(dark["--bg-white-0"])), 1),
+      `${preset}/dark tile matches opaque weak-fill over surface`,
+    );
+  }
+  assert.equal(primaries.size, 5);
+  assert.deepEqual(popoverStepFailures(kit, app), []);
+});

@@ -647,3 +647,13 @@ header[data-compact="3"] [data-title-block] > :not([data-page-title]) {
    the system text color. */
 .brand-mark { color: var(--color-primary-base); }
 @media (forced-colors: active) { .brand-mark { color: CanvasText; } }
+
+/* Two-tone theme preset swatch: diagonal split of the preset's own canvas ground
+   and primary accent resolved via data-theme + data-theme-preset on the swatch. */
+.theme-preset-swatch {
+  background: linear-gradient(
+    135deg,
+    var(--bg-canvas) 0 50%,
+    var(--color-primary-base) 50% 100%
+  );
+}

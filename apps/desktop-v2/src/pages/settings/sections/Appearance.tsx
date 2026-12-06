@@ -2,6 +2,7 @@ import { SegmentControl, Switch, type Theme } from "@proxyshard/shardx-ui-kit";
 import { useT } from "../../../shared/i18n";
 import { INTERFACE_SIZES, useInterfaceSize, type InterfaceSizeChoice } from "../../../shared/model/interfaceSize";
 import { SelectField } from "../../../shared/ui/SelectField";
+import { ThemePresetPicker } from "../../../shared/ui/ThemePresetPicker";
 import { SettingRow, SettingsGroup, type SettingsProps } from "../SettingRow";
 
 // Each shows at once, as a preview, and lives in this window's storage, not in
@@ -27,6 +28,19 @@ export function AppearanceSection({ p, setP }: SettingsProps) {
               { value: "dark", label: t("settings.themeDark") },
               { value: "system", label: t("settings.themeSystem") },
             ]}
+          />
+        )}
+      />
+      <SettingRow
+        id="theme-preset"
+        title={t("settings.themePresetTitle")}
+        help={t("settings.themePresetHelp")}
+        below={({ labelId, helpId }) => (
+          <ThemePresetPicker
+            ariaLabelledBy={labelId}
+            ariaDescribedBy={helpId}
+            value={p.themePreset}
+            onChange={(v) => setP("themePreset", v)}
           />
         )}
       />

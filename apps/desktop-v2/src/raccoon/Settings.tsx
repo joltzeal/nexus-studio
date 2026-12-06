@@ -41,8 +41,10 @@ import {
 } from './SettingsSections'
 import { NativeProfileTemplates } from './ProfileTemplates'
 import { SelectField } from '../shared/ui/SelectField'
+import { ThemePresetPicker } from '../shared/ui/ThemePresetPicker'
 import { useInterfaceSize, INTERFACE_SIZES } from '../shared/model/interfaceSize'
 import { useMotion } from '../shared/model/motion'
+import { useThemePreset } from '../shared/model/themePreset'
 import { NativeAutomationApiSettings } from './automation/ApiSettings'
 import { NativeSyncSettings } from './team-sync/NativeSyncSettings'
 import { CloakBrowserLab } from './CloakBrowserLab'
@@ -118,6 +120,7 @@ async function refreshNativeStatus() {
 function NativeAppearance() {
   const t = useT()
   const { theme, setTheme } = useTheme()
+  const preset = useThemePreset((state) => state.preset)
   const size = useInterfaceSize((state) => state.choice)
   const reduce = useMotion((state) => state.reduce)
   return (
@@ -139,6 +142,19 @@ function NativeAppearance() {
               { value: 'dark', label: t('settings.themeDark') },
               { value: 'system', label: t('settings.themeSystem') },
             ]}
+          />
+        )}
+      />
+      <SettingRow
+        id="native-theme-preset"
+        title={t('settings.themePresetTitle')}
+        help={t('settings.themePresetHelp')}
+        below={({ labelId, helpId }) => (
+          <ThemePresetPicker
+            ariaLabelledBy={labelId}
+            ariaDescribedBy={helpId}
+            value={preset}
+            onChange={(value) => useThemePreset.getState().setPreset(value)}
           />
         )}
       />

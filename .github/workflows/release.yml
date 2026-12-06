@@ -10,10 +10,10 @@ permissions:
 
 env:
   RELEASE_NOTES: |
-    - 自动化本机 HTTP / MCP 插件桥接与实时 CDP 调试：本机自动化 API 新增应用级 `GET /plugins` 与 `POST /plugins/:id/call`（复用宿主权限、卡密授权与代理占用防线，拦截配置导出与内部钩子）及连接隔离的 `GET /profiles/:id/cdp`；同步扩展 `automation-mcp`（新增 `list_plugins`、`call_plugin`、`get_profile_cdp`，共 67 个工具）与本地 CDP 调试助手；修复原生 `LiveView` 漏调 `attach` 及 `log` 步骤自我脱敏问题。
-    - 多 Provider 统一批量创建配置：新建配置表单支持切换单条/批量创建（数量、命名与独立指纹种子），覆盖 ShardBrowser、CloakBrowser、AliasMode、Camoufox、比特浏览器与 AdsPower 适配器，并接入工具栏与快捷命令。
-    - 插件业务页错误提示统一为 Toast：邮箱、SIM8、共享货源、商品、AI 生图、代理池、账号池、虚拟卡、地址生成、监控与 Ecom Agent 等页面统一改用全局非阻塞 Toast 提示失败原因。
-    - 插件包独立发布至 R2，应用安装包不内置插件。
+    - 插件中心「脚本任务」与原生 CDP 脚本运行器：新增「脚本任务」独立页签，支持导入、管理、参数表单配置与按需批量执行本地 CDP 浏览器脚本包（`raccoon.script.json`），提供并发上限、实时运行日志抽屉、历史记录回放与中断收尾控制；Rust 宿主实现 Workspace 连接隔离、Profile 独占租约、已运行 Chromium 环境实时 CDP 复用、内置 Node + `playwright-core` 共享运行时、受控 `PluginHost` 跨插件桥接（`callPlugin`）及敏感字段脱敏。
+    - 外观 5 套双极性主题预设与对比度门禁升级：ShardX UI Kit 与「设置 → 外观」新增 `default / graphite / ocean / forest / sand` 5 套 OKLCH 双极性主题色板，支持命令面板快捷切换，并扩展 `check:contrast` 校验全部预设 × 明暗极性 × 高对比度组合及暗色浮层阶差。
+    - ShardBrowser 代理出口 GeoIP 探测可取消退避重试：`shardx-sdk` 升级代理出口探测为最多 3 轮可取消退避重试（`800ms / 1600ms`），降低瞬时代理或网络抖动导致的启动误阻断，同时保持必需代理最终不可达时阻断启动的防泄露边界。
+    - 插件包独立发布至 R2（13 个第一方插件已同步发布新版），应用安装包不内置插件。
 
     安装包包含 macOS（Apple Silicon / Intel）与 Windows x64，尚未公证或代码签名；更新包继续使用固定签名公钥校验。
     0.2 使用独立数据目录。

@@ -1,0 +1,21 @@
+{
+  "connectionId": "conn-replace-with-your-workspace-connection-id",
+  "profileId": "prof-replace-with-your-raccoon-profile-uuid",
+  "dryRun": true,
+  "stopProfileOnBlocked": true,
+  "bindings": {
+    "email": {
+      "pluginId": "studio.email",
+      "method": "email.accounts.list",
+      "payload": {},
+      "path": "items.0.email"
+    }
+  },
+  "fields": {
+    "fullName": "Alex Example",
+    "username": "alex_demo_2026",
+    "password": "DemoPass2026",
+    "postalCode": "10001",
+    "agreeTerms": true
+  }
+}

@@ -1,4 +1,5 @@
 export * from './browser.js'
+export * from './script-tasks.js'
 export {
   AccentColorSchema,
   DEFAULT_PREFERENCES,

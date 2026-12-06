@@ -2,10 +2,24 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const tracked = spawnSync('git', ['ls-files', '-z', '--', 'plugins', 'market'], {
-  cwd: root,
-  encoding: 'utf8',
-})
+const tracked = spawnSync(
+  'git',
+  [
+    'ls-files',
+    '-z',
+    '--',
+    'plugins',
+    'market',
+    'scripts/cdp-tasks/vinted-register-pack',
+    'scripts/cdp-tasks/vinted-register-pack.test.mjs',
+    'scripts/cdp-tasks/debug-pack.mjs',
+    'scripts/cdp-tasks/debug-pack.test.mjs',
+  ],
+  {
+    cwd: root,
+    encoding: 'utf8',
+  },
+)
 if (tracked.error || tracked.status !== 0) {
   console.error('无法检查 Git 文件清单')
   process.exit(1)

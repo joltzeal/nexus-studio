@@ -57,6 +57,7 @@ pub fn run() {
                 window.set_decorations(false)?;
             }
             core::plugin_service::initialize(app)?;
+            core::script_tasks::initialize(app).map_err(std::io::Error::other)?;
             core::workbench_settings::initialize(app.handle()).map_err(std::io::Error::other)?;
             core::automation::host::initialize(app).map_err(std::io::Error::other)?;
             core::automation::http::initialize(app).map_err(std::io::Error::other)?;
@@ -300,6 +301,12 @@ pub fn run() {
             core::group_store::browser_folder_update,
             core::group_store::browser_folder_delete,
             core::plugin_service::plugin_catalog,
+            core::script_tasks::script_task_catalog,
+            core::script_tasks::script_task_import_dir,
+            core::script_tasks::script_task_remove,
+            core::script_tasks::script_task_runs,
+            core::script_tasks::script_task_run,
+            core::script_tasks::script_task_cancel,
             core::plugin_ui::plugin_ui_command,
             core::plugin_ui::plugin_ui_task_command,
             core::plugin_ui::plugin_ui_profiles,

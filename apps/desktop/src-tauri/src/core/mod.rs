@@ -31,6 +31,7 @@ pub mod profile_templates;
 pub mod profile_vault;
 pub mod runtime_paths;
 pub mod scheduler;
+pub mod script_tasks;
 pub mod shardbrowser_bookmarks;
 pub mod shardbrowser_extensions;
 pub mod shardbrowser_fingerprints;

@@ -479,3 +479,19 @@ environment; AdsPower delegates fingerprint generation to its create API.
 Verification for this UI and adapter flow uses unit tests, jsdom Vitest specs,
 static class/contrast/i18n/lint checks, and no-emit TypeScript checking; native
 Tauri desktop execution and live provider acceptance remain separate checks.
+
+## Plugin Center Script Tasks tab
+
+`src/pages/plugins/index.tsx` exposes a dedicated third tab (`Script tasks`)
+backed by `@nexus/contracts/script-tasks`, `src/raccoon/plugins/script-tasks/api.ts`,
+and `src/pages/plugins/script-tasks/ScriptTasksView.tsx` over the native
+`script_task_*` Tauri commands (`core/script_tasks.rs`). Browser scripts are
+modeled as standalone `raccoon.script.json` task packs rather than
+`PluginCapability` daemon plugins, keeping sidebar plugin navigation and
+`PluginHost` untouched. Runs are scoped to the active Workspace `connectionId`,
+reuse or launch Chromium CDP endpoints under a per-Profile host lease, optionally
+bind fields to installed Raccoon plugins through guarded host RPCs, and redact
+secret inputs from persisted run logs and outputs. Current verification covers
+contract/worker unit tests, jsdom UI tests, no-emit TypeScript checks, and
+static lint/class/i18n/contrast gates; Rust compilation and live desktop runs
+remain separate checks.

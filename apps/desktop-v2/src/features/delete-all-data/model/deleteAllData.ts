@@ -3,7 +3,7 @@ import { rawError } from "../../../shared/lib/errors";
 
 /** Every key the app keeps in this window's storage starts with it: the
  *  app's own ("shardx." and "shardx-": onboarding, Views, list layouts, the
- *  language, size and motion) and the kit's theme ("shardx-ui-kit-theme"). */
+ *  language, theme preset, size and motion) and the kit's theme ("shardx-ui-kit-theme"). */
 const PREFIX = "shardx";
 
 /** reset.rs's words, exactly, when the disk no longer matches the plan shown. */

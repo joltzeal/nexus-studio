@@ -42,25 +42,28 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { contrast, oklchToSrgb, over, parseHex, srgbToOklch } from "../ui-kit/scripts/color-math.mjs";
+import { THEME_PRESETS } from "../ui-kit/scripts/colors.source.mjs";
 import { declarations } from "../ui-kit/scripts/css-tokens.mjs";
 
-/** The resolved hex of every runtime token for one theme and contrast mode. */
-export function themeTokens(kitCss, appCss, theme, more = false) {
+/** The resolved hex of every runtime token for one theme, contrast mode, and preset. */
+export function themeTokens(kitCss, appCss, theme, more = false, preset = "default") {
   const LIGHT = ":root", DARK = '[data-theme="dark"]';
+  const PRESET = preset !== "default" ? `[data-theme="${theme}"][data-theme-preset="${preset}"]` : null;
   // The cascade of index.css, which imports tokens.css first: the static
   // @theme values (Tailwind's theme layer, under everything), then the kit's
-  // light and dark blocks, then the app's. Same specificity, so source order
-  // decides: an app :root value wins in dark too.
+  // light, dark and preset blocks, then the app's. Same specificity for base
+  // selectors, so source order decides: an app :root value wins in dark too.
   const t = { ...declarations(kitCss, "@theme"), ...declarations(appCss, "@theme") };
   Object.assign(t, declarations(kitCss, LIGHT));
   if (theme === "dark") Object.assign(t, declarations(kitCss, DARK));
+  if (PRESET) Object.assign(t, declarations(kitCss, PRESET));
   Object.assign(t, declarations(appCss, LIGHT));
   if (theme === "dark") Object.assign(t, declarations(appCss, DARK));
-  // The `prefers-contrast: more` blocks join last, kit only. Task 7 adds them
-  // and sets their place in this order to match where they sit in the files.
+  // The `prefers-contrast: more` blocks join last, kit only.
   if (more) {
     Object.assign(t, declarations(kitCss, LIGHT, "prefers-contrast: more"));
     if (theme === "dark") Object.assign(t, declarations(kitCss, DARK, "prefers-contrast: more"));
+    if (PRESET) Object.assign(t, declarations(kitCss, PRESET, "prefers-contrast: more"));
   }
   return t;
 }
@@ -248,15 +251,18 @@ export function pairs(t) {
   return out;
 }
 
-/** Failing pairs for every theme and mode: [{ where, name, ratio, min }]. */
-export function failures(kitCss, appCss) {
+/** Failing pairs for every preset, theme and mode: [{ where, name, ratio, min }]. */
+export function failures(kitCss, appCss, presets = THEME_PRESETS) {
   const bad = [];
-  for (const theme of ["light", "dark"]) {
-    for (const more of [false, true]) {
-      const t = themeTokens(kitCss, appCss, theme, more);
-      for (const [name, fg, bg, min] of pairs(t)) {
-        const ratio = contrast(fg, bg);
-        if (ratio < min) bad.push({ where: `${theme}${more ? " (increase contrast)" : ""}`, name, ratio, min });
+  for (const preset of presets) {
+    for (const theme of ["light", "dark"]) {
+      for (const more of [false, true]) {
+        const t = themeTokens(kitCss, appCss, theme, more, preset);
+        const prefix = preset === "default" ? "" : `${preset}/`;
+        for (const [name, fg, bg, min] of pairs(t)) {
+          const ratio = contrast(fg, bg);
+          if (ratio < min) bad.push({ where: `${prefix}${theme}${more ? " (increase contrast)" : ""}`, name, ratio, min });
+        }
       }
     }
   }
@@ -266,16 +272,23 @@ export function failures(kitCss, appCss) {
 /** The least OKLCH lightness a dark popover sits above the list tile (owner item 10). */
 export const POPOVER_STEP = 0.04;
 
-/** The popover's lightness step over the list tile in dark: [{ name, step, min }] when under POPOVER_STEP. */
-export function popoverStepFailures(kitCss, appCss = "") {
-  const t = themeTokens(kitCss, appCss, "dark");
-  const lightness = (token) => {
-    const v = t[token];
-    if (v === undefined) throw new Error(`${token} is not declared in tokens.css`);
-    return srgbToOklch(parseHex(v)).L;
-  };
-  const step = lightness("--bg-popover") - lightness("--bg-tile");
-  return step >= POPOVER_STEP ? [] : [{ name: "--bg-popover over --bg-tile (dark)", step, min: POPOVER_STEP }];
+/** The popover's lightness step over the list tile in dark for every preset: [{ name, step, min }] when under POPOVER_STEP. */
+export function popoverStepFailures(kitCss, appCss = "", presets = THEME_PRESETS) {
+  const out = [];
+  for (const preset of presets) {
+    const t = themeTokens(kitCss, appCss, "dark", false, preset);
+    const lightness = (token) => {
+      const v = t[token];
+      if (v === undefined) throw new Error(`${token} is not declared in tokens.css`);
+      return srgbToOklch(parseHex(v)).L;
+    };
+    const step = lightness("--bg-popover") - lightness("--bg-tile");
+    if (step < POPOVER_STEP) {
+      const scope = preset === "default" ? "dark" : `${preset}/dark`;
+      out.push({ name: `--bg-popover over --bg-tile (${scope})`, step, min: POPOVER_STEP });
+    }
+  }
+  return out;
 }
 
 // Run as a script (not imported): compared as real file URLs, so a path with
@@ -300,6 +313,6 @@ if (process.argv[1] && isMain()) {
     console.log(`\n${bad.length + steps.length} pair(s) below target`);
     process.exit(1);
   }
-  const count = pairs(themeTokens(kit, app, "light")).length * 4;
-  console.log(`contrast OK: ${count} pairs in light, dark and both "Increase contrast" variants`);
+  const count = pairs(themeTokens(kit, app, "light")).length * THEME_PRESETS.length * 4;
+  console.log(`contrast OK: ${count} pairs across ${THEME_PRESETS.length} presets in light, dark and both "Increase contrast" variants`);
 }

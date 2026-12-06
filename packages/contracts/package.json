@@ -8,6 +8,7 @@
   "exports": {
     "./browser": "./src/browser.ts",
     "./configuration": "./src/configuration.ts",
+    "./script-tasks": "./src/script-tasks.ts",
     ".": {
       "development": "./src/index.ts",
       "types": "./dist/index.d.ts",
@@ -19,6 +20,7 @@
     "src/browser.ts",
     "src/configuration.ts",
     "src/preferences.ts",
+    "src/script-tasks.ts",
     "fixtures"
   ],
   "sideEffects": false,

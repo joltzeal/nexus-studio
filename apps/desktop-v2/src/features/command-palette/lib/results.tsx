@@ -8,6 +8,8 @@ import { useKeyPrefs } from "../../../shared/model/keyPrefs";
 import { useNav } from "../../../shared/model/navigation";
 import { confirmLeave } from "../../../shared/model/unsaved";
 import { currentTheme } from "../../../shared/model/theme";
+import { savedThemePreset, useThemePreset } from "../../../shared/model/themePreset";
+import { useTheme } from "@proxyshard/shardx-ui-kit";
 import type { Section } from "../../../shared/types";
 import { StatusDot } from "../../../shared/ui/StatusDot";
 import { ViewIcon } from "../../../shared/ui/ViewIcon";
@@ -25,6 +27,13 @@ import type { PaletteGroup, PaletteItem } from "./match";
 // Every icon in a 14 px slot (owner rule).
 const ICON = "size-3.5";
 const THEMES: Record<string, string> = { "app.themeLight": "light", "app.themeDark": "dark", "app.themeSystem": "system" };
+const THEME_PRESET_COMMANDS: Record<string, string> = {
+  "app.themePresetDefault": "default",
+  "app.themePresetGraphite": "graphite",
+  "app.themePresetOcean": "ocean",
+  "app.themePresetForest": "forest",
+  "app.themePresetSand": "sand",
+};
 
 /// The area a command's recent row names: Settings and Go to by their group,
 /// the rest by the list or page they belong to.
@@ -64,7 +73,11 @@ export function itemFromCommand(c: Command, lang: string, section: Section, extr
     keys: keyed && capOf(c) ? keyCaps(c.keys![0]) : undefined,
     aria: keyed ? ariaOf(c) : undefined,
     icon: Icon ? <Icon className={ICON} /> : undefined,
-    hint: THEMES[c.id] && currentTheme() === THEMES[c.id] ? t("palette.current") : undefined,
+    hint:
+      (THEMES[c.id] && currentTheme() === THEMES[c.id]) ||
+      (THEME_PRESET_COMMANDS[c.id] && savedThemePreset() === THEME_PRESET_COMMANDS[c.id])
+        ? t("palette.current")
+        : undefined,
     focusAfter: c.focusAfter,
     run: () => { void runCommand(c, { ids: [] }, { from: "palette" }); },
     ...extra,
@@ -98,6 +111,8 @@ const LIST_OF: Partial<Record<Section, CommandArea>> = { profiles: "profiles", p
 /// `contextTitle` names the first group: "{n} selected" or the row's name.
 export function usePaletteItems(): { items: PaletteItem[]; contextTitle: string | null } {
   const lang = useLang((s) => s.lang);
+  const { theme: activeTheme } = useTheme();
+  const activePreset = useThemePreset((s) => s.preset);
   const section = useNav((s) => s.section);
   // What the context group acts on; read inside the memo through the
   // registry's subjects, subscribed here so the group follows them.
@@ -212,11 +227,18 @@ export function usePaletteItems(): { items: PaletteItem[]; contextTitle: string 
       changeTheme.enterOpensActions = true;
       changeTheme.actions = () => themeItems.map((x) => ({ ...x, featured: true }));
     }
+    const presetItems = commandItems.filter((x) => THEME_PRESET_COMMANDS[x.commandId ?? ""] !== undefined);
+    for (const x of presetItems) x.featured = false;
+    const changePreset = commandItems.find((x) => x.commandId === "app.themePreset");
+    if (changePreset) {
+      changePreset.enterOpensActions = true;
+      changePreset.actions = () => presetItems.map((x) => ({ ...x, featured: true }));
+    }
     return commandItems;
     // `when` and the reasons read the stores: Stop all by `anyRunning`, Empty
     // Trash… by `trashEmpty`, Fold or Unfold by `folds`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lang, section, anyRunning, trashEmpty, folds, singleKeys]);
+  }, [lang, section, anyRunning, trashEmpty, folds, singleKeys, activeTheme, activePreset]);
 
   const profileItems = useMemo(() => {
     const ui = () => useProfileUi.getState();

@@ -10,6 +10,7 @@ import { initAnalytics } from "../shared/lib/analytics";
 import { loadLang, useLang } from "../shared/i18n";
 import { applyStoredMotion } from "../shared/model/motion";
 import { applyStoredInterfaceSize } from "../shared/model/interfaceSize";
+import { applyStoredThemePreset } from "../shared/model/themePreset";
 import { installWindowGuards } from "./guards";
 import { installPinScrollFocus } from "../shared/lib/pinScrollFocus";
 import { installScrollActivity } from "../shared/lib/scrollActivity";
@@ -35,6 +36,7 @@ if (!panelGroup && !helperProfile && !fleet) askEngineEarly();
 // screen (the panels are windows of their own, shown by the backend).
 if (!panelGroup && !helperProfile && !fleet) showWindowWhenPainted();
 
+applyStoredThemePreset();
 applyStoredMotion();
 // The launcher window only: the floating panels are fixed-size strips.
 if (!panelGroup && !helperProfile && !fleet) applyStoredInterfaceSize();

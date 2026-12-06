@@ -15,6 +15,7 @@ import { useDirectStart } from "../../shared/model/directStart";
 import { useInterfaceSize } from "../../shared/model/interfaceSize";
 import { useKeyPrefs } from "../../shared/model/keyPrefs";
 import { useMotion } from "../../shared/model/motion";
+import { useThemePreset } from "../../shared/model/themePreset";
 import { PREF_KEYS, prefOf, type LocalPrefs, type PrefKey } from "./localPrefs";
 
 export type { LocalPrefs } from "./localPrefs";
@@ -424,6 +425,7 @@ export function useSettingsDraft() {
   // are what their stores show; the others are the draft over the stored one.
   const lang = useLang((st) => st.lang);
   const { previewTheme, theme: chosenTheme } = useTheme();
+  const themePreset = useThemePreset((st) => st.preset);
   const size = useInterfaceSize((st) => st.choice);
   const reduceMotion = useMotion((st) => st.reduce);
   const singleKeys = useKeyPrefs((st) => st.singleKeys);
@@ -431,6 +433,7 @@ export function useSettingsDraft() {
   const p: LocalPrefs = {
     lang,
     theme: previewTheme ?? chosenTheme,
+    themePreset,
     size,
     reduceMotion,
     singleKeys: prefs.singleKeys ?? singleKeys,

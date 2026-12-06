@@ -21,5 +21,9 @@ apps/desktop/src-tauri/binaries/
 apps/desktop/src-tauri/.staged-runtime
 market/
 /plugins/
+scripts/cdp-tasks/vinted-register-pack/
+scripts/cdp-tasks/vinted-register-pack.test.mjs
+scripts/cdp-tasks/debug-pack.mjs
+scripts/cdp-tasks/debug-pack.test.mjs
 .wrangler/
 extensions/**/build/

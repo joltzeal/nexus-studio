@@ -10,9 +10,11 @@ import { installWindowGuards } from '../app/guards'
 import { installPinScrollFocus } from '../shared/lib/pinScrollFocus'
 import { installScrollActivity } from '../shared/lib/scrollActivity'
 import { loadLang, savedLang, useLang } from '../shared/i18n'
+import { applyStoredThemePreset } from '../shared/model/themePreset'
 import { activateNativeRaccoon } from './runtime'
 
 activateNativeRaccoon()
+applyStoredThemePreset()
 installWindowGuards()
 installPinScrollFocus()
 installScrollActivity()

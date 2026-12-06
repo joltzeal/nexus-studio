@@ -2,17 +2,22 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="color-scheme" content="light dark" />
     <script>
-      // Before any stylesheet or script: the stored theme goes on <html>, so a
-      // dark user's first frame is dark (PERF-08). Same key and values as the
-      // kit's ThemeProvider, which takes over once React runs. Tauri adds this
-      // script's hash to the page's CSP by itself (backend B6).
+      // Before any stylesheet or script: the stored theme and preset go on
+      // <html>, so the very first frame matches the user's choice (PERF-08).
+      // Same keys and values as ThemeProvider and themePreset.ts, which take
+      // over once React runs. Tauri adds this script's hash to CSP by itself.
       (function () {
         try {
           var stored = localStorage.getItem("shardx-ui-kit-theme");
           var dark = stored === "dark" || (stored !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var preset = localStorage.getItem("shardx.themePreset");
           var root = document.documentElement;
           root.setAttribute("data-theme", dark ? "dark" : "light");
+          if (preset === "graphite" || preset === "ocean" || preset === "forest" || preset === "sand") {
+            root.setAttribute("data-theme-preset", preset);
+          }
           root.style.colorScheme = dark ? "dark" : "light";
         } catch (e) {}
       })();

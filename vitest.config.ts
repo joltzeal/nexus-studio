@@ -70,6 +70,10 @@ export const sharedAliases = [
     replacement: rootPath('./packages/contracts/src/configuration.ts'),
   },
   {
+    find: '@nexus/contracts/script-tasks',
+    replacement: rootPath('./packages/contracts/src/script-tasks.ts'),
+  },
+  {
     find: /^@nexus\/contracts$/,
     replacement: rootPath('./packages/contracts/src/index.ts'),
   },
@@ -159,6 +163,7 @@ export default defineConfig({
             'apps/desktop-v2/src/raccoon/plugins/configuration.test.ts',
             'apps/desktop-v2/src/features/manage-profiles/ui/NewProfileButton.test.tsx',
             'apps/desktop-v2/src/features/manage-profiles/ui/ProxyChoiceList.test.tsx',
+            'apps/desktop-v2/src/shared/ui/ThemePresetPicker.test.tsx',
             'apps/desktop-v2/src/widgets/ProfileTable/ProfileContextMenu.test.tsx',
             'apps/desktop-v2/src/pages/plugins/PluginConfigurationDialog.test.tsx',
             'apps/desktop-v2/src/pages/plugins/PluginUploadField.test.tsx',
@@ -172,6 +177,7 @@ export default defineConfig({
             'apps/desktop-v2/src/pages/plugins/address-generator/*.test.tsx',
             'apps/desktop-v2/src/pages/plugins/email/*.test.tsx',
             'apps/desktop-v2/src/pages/plugins/sim8/*.test.tsx',
+            'apps/desktop-v2/src/pages/plugins/script-tasks/*.test.tsx',
           ],
         },
       },

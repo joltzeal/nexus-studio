@@ -1,0 +1,129 @@
+{
+  "schemaVersion": 1,
+  "id": "raccoon.sample-pack",
+  "name": "Raccoon 示例脚本包",
+  "version": "0.1.0",
+  "description": "标准 CDP 页面状态巡检、常规浏览预热与本地表单预演任务集合",
+  "tasks": [
+    {
+      "id": "profile-status-check",
+      "name": "页面状态与指纹环境巡检",
+      "description": "打开指定网址并读取标题、响应状态、User-Agent、语言、时区及可选目标选择器状态（纯只读）。",
+      "category": "check",
+      "driver": "cdp",
+      "entry": "tasks/status-check.mjs",
+      "dryRunDefault": true,
+      "fields": [
+        {
+          "name": "targetUrl",
+          "label": "巡检目标 URL",
+          "type": "text",
+          "required": true,
+          "defaultValue": "https://example.com/",
+          "placeholder": "https://example.com/"
+        },
+        {
+          "name": "expectedSelector",
+          "label": "期望存在的选择器（可选）",
+          "type": "text",
+          "required": false,
+          "defaultValue": "h1",
+          "placeholder": "h1 或 [data-testid='logged-in']"
+        }
+      ]
+    },
+    {
+      "id": "page-warmup",
+      "name": "多页面浏览预热",
+      "description": "按顺序访问指定站点列表，执行标准视口滚动与停留观察，遇到拦截页立即中止并报告 blocked。",
+      "category": "warmup",
+      "driver": "cdp",
+      "entry": "tasks/page-warmup.mjs",
+      "dryRunDefault": true,
+      "fields": [
+        {
+          "name": "urls",
+          "label": "预热 URL 列表（逗号分隔）",
+          "type": "text",
+          "required": true,
+          "defaultValue": "https://example.com/,https://www.iana.org/domains/reserved",
+          "placeholder": "https://example.com/,https://example.org/"
+        },
+        {
+          "name": "dwellMs",
+          "label": "单页停留毫秒数",
+          "type": "number",
+          "required": true,
+          "defaultValue": 1200
+        }
+      ]
+    },
+    {
+      "id": "local-form-dryrun",
+      "name": "受控表单填写与回读预演",
+      "description": "启动本机测试表单（或访问指定测试页），完成字段填写、密码脱敏与受控输入回读校验；默认 dryRun 不点击提交。",
+      "category": "form",
+      "driver": "cdp",
+      "entry": "tasks/local-form.mjs",
+      "dryRunDefault": true,
+      "fields": [
+        {
+          "name": "targetUrl",
+          "label": "目标表单 URL（留空自动启动本机示例表单）",
+          "type": "text",
+          "required": false,
+          "placeholder": "留空则使用内置 loopback 测试表单"
+        },
+        {
+          "name": "fullName",
+          "label": "姓名 (Full name)",
+          "type": "text",
+          "required": true,
+          "defaultValue": "Alex Example"
+        },
+        {
+          "name": "username",
+          "label": "用户名 (Username)",
+          "type": "text",
+          "required": true,
+          "defaultValue": "alex_demo_2026"
+        },
+        {
+          "name": "email",
+          "label": "邮箱 (Email)",
+          "type": "text",
+          "required": true,
+          "defaultValue": "alex.demo@example.test",
+          "pluginHint": {
+            "pluginId": "studio.email",
+            "method": "email.accounts.list",
+            "path": "items.0.email"
+          }
+        },
+        {
+          "name": "password",
+          "label": "密码 (Password)",
+          "type": "password",
+          "required": true,
+          "secret": true,
+          "minLength": 7,
+          "defaultValue": "DemoPass2026"
+        },
+        {
+          "name": "postalCode",
+          "label": "邮编 (ZIP / Postal code)",
+          "type": "text",
+          "required": true,
+          "defaultValue": "10001"
+        },
+        {
+          "name": "agreeTerms",
+          "label": "勾选同意示例条款",
+          "type": "boolean",
+          "required": true,
+          "defaultValue": true
+        }
+      ]
+    }
+  ]
+}
