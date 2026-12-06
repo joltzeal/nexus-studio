@@ -31,6 +31,8 @@ import {
   selectBatchFingerprints,
 } from '../features/profile-form/model/batch-create'
 import {
+  ensureKernelsForForm,
+  ensureProxiesForForm,
   existingShardPresetIds,
   existingWorkspaceSeeds,
   runNativeProfileBatch,
@@ -206,11 +208,32 @@ export async function openNativeProfileForm(opts: Parameters<typeof openProfileF
       opts.mode === 'create'
         ? nativeProfileTemplateApi.list(connectionId).catch(() => [])
         : Promise.resolve([])
+    const cachedFingerprints =
+      useFingerprint.getState().status === 'ready' &&
+      useFingerprint.getState().items.length > 0
+        ? useFingerprint.getState().items
+        : null
+    if (cachedFingerprints && opts.mode === 'create' && !useGpuCompat.getState().loaded) {
+      void useGpuCompat.getState().load()
+    }
+    const fingerprintsPromise = cachedFingerprints
+      ? Promise.resolve(cachedFingerprints)
+      : nativeFingerprintApi.list()
+    if (cachedFingerprints) {
+      void nativeFingerprintApi
+        .list()
+        .then((fresh) => {
+          if (workspace.state.connectionId !== connectionId) return
+          useProfile.setState({ fingerprints: fresh })
+          useFingerprint.setState({ items: fresh, status: 'ready', error: null })
+        })
+        .catch(() => {})
+    }
     const [fingerprints, templates] = await Promise.all([
-      nativeFingerprintApi.list(),
+      fingerprintsPromise,
       templatesPromise,
-      workspace.loadKernels(),
-      useProxy.getState().reload(),
+      ensureKernelsForForm('shardbrowser'),
+      ensureProxiesForForm(),
       useTags.getState().reload(),
     ])
     if (

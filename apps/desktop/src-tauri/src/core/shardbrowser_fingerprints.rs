@@ -7,15 +7,52 @@ use crate::core::browser::provider::{
 use crate::core::window_service::WindowService;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 use tauri::State;
 
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 static CUSTOM_WRITES: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, PartialEq, Eq)]
+struct DirFileStamp {
+    name: OsString,
+    is_file: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct DirStamp {
+    path: PathBuf,
+    exists: bool,
+    files: Vec<DirFileStamp>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LibraryCacheKey {
+    dirs: Vec<DirStamp>,
+}
+
+struct CachedLibrary {
+    key: LibraryCacheKey,
+    entries: Vec<FingerprintEntry>,
+}
+
+static LIST_CACHE: OnceLock<Mutex<HashMap<String, CachedLibrary>>> = OnceLock::new();
+
+fn invalidate_list_cache(connection_id: &str) {
+    if let Some(lock) = LIST_CACHE.get()
+        && let Ok(mut cache) = lock.lock()
+    {
+        cache.remove(connection_id);
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,7 +198,7 @@ fn decoded_entry(id: String, mut value: Value, builtin: bool) -> BrowserResult<F
     if wrapper.is_some() {
         value = value["payload"].take();
     }
-    shardx::validate_fingerprint_config(&value).map_err(|_| invalid())?;
+    shardx::validate_fingerprint_config_fields(&value).map_err(|_| invalid())?;
     let mut result = entry(id, value, builtin);
     if let Some(wrapper) = wrapper {
         for (key, target) in [
@@ -177,6 +214,56 @@ fn decoded_entry(id: String, mut value: Value, builtin: bool) -> BrowserResult<F
         }
     }
     Ok(result)
+}
+
+fn directory_stamp(dir: &Path) -> BrowserResult<(DirStamp, bool)> {
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((
+                DirStamp {
+                    path: dir.to_path_buf(),
+                    exists: false,
+                    files: Vec::new(),
+                },
+                true,
+            ));
+        }
+        Err(_) => return Err(storage()),
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(storage());
+    }
+    let mut files = Vec::new();
+    let mut cacheable = true;
+    for item in fs::read_dir(dir).map_err(|_| storage())? {
+        let item = item.map_err(|_| storage())?;
+        let path = item.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let is_file = item.file_type().map_err(|_| storage())?.is_file();
+        let meta = item.metadata().map_err(|_| storage())?;
+        let modified = meta.modified().ok();
+        if is_file && modified.is_none() {
+            cacheable = false;
+        }
+        files.push(DirFileStamp {
+            name: item.file_name(),
+            is_file,
+            len: meta.len(),
+            modified,
+        });
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((
+        DirStamp {
+            path: dir.to_path_buf(),
+            exists: true,
+            files,
+        },
+        cacheable,
+    ))
 }
 
 fn read_directory(
@@ -204,11 +291,19 @@ fn read_directory(
         if builtin && shardx::retired_template_successor(id).is_some() {
             continue;
         }
+        // Higher-precedence directories (official -> kernels -> custom) win on
+        // duplicate IDs; skip reading and parsing files that would be discarded.
+        if entries.contains_key(id) {
+            continue;
+        }
         let meta = item.metadata().map_err(|_| storage())?;
         if !item.file_type().map_err(|_| storage())?.is_file() || meta.len() > MAX_CONFIG_BYTES {
             continue;
         }
         let Ok(body) = fs::read(&path) else { continue };
+        if body.len() as u64 > MAX_CONFIG_BYTES {
+            continue;
+        }
         let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
             continue;
         };
@@ -218,6 +313,88 @@ fn read_directory(
         entries.entry(id.to_owned()).or_insert(entry);
     }
     Ok(())
+}
+
+fn read_single_entry(
+    dir: &Path,
+    id: &str,
+    builtin: bool,
+) -> BrowserResult<Option<FingerprintEntry>> {
+    if builtin && shardx::retired_template_successor(id).is_some() {
+        return Ok(None);
+    }
+    let dir_meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(storage()),
+    };
+    if !dir_meta.is_dir() || dir_meta.file_type().is_symlink() {
+        return Err(storage());
+    }
+    let path = dir.join(format!("{id}.json"));
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(storage()),
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_CONFIG_BYTES {
+        return Ok(None);
+    }
+    let Ok(body) = fs::read(&path) else {
+        return Ok(None);
+    };
+    if body.len() as u64 > MAX_CONFIG_BYTES {
+        return Ok(None);
+    }
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+        return Ok(None);
+    };
+    Ok(decoded_entry(id.to_owned(), payload, builtin).ok())
+}
+
+fn find_entry_by_id(
+    service: &WindowService,
+    connection_id: &str,
+    id: &str,
+) -> BrowserResult<Option<FingerprintEntry>> {
+    let official = official_dir(service);
+    if let Some(entry) = read_single_entry(&official, id, true)? {
+        return Ok(Some(entry));
+    }
+    if shardx::retired_template_successor(id).is_none() {
+        let installed = service.shard.kernels.installed().map_err(|_| storage())?;
+        for kernel in &installed {
+            let dir = service
+                .shard
+                .kernels
+                .kernel_fingerprints_dir(&kernel.version)
+                .map_err(|_| storage())?;
+            if let Some(entry) = read_single_entry(&dir, id, true)? {
+                return Ok(Some(entry));
+            }
+        }
+    }
+    let custom = custom_dir(service, connection_id)?;
+    read_single_entry(&custom, id, false)
+}
+
+fn find_entry(
+    service: &WindowService,
+    connection_id: &str,
+    preset_id: &str,
+) -> BrowserResult<FingerprintEntry> {
+    connection(service, connection_id)?;
+    safe_id(preset_id)?;
+    if let Some(entry) = find_entry_by_id(service, connection_id, preset_id)? {
+        return Ok(entry);
+    }
+    if let Some(resolved) = shardx::retired_template_successor(preset_id)
+        && resolved != preset_id
+        && let Some(entry) = find_entry_by_id(service, connection_id, resolved)?
+    {
+        return Ok(entry);
+    }
+    Err(BrowserError::new("not_found", "指纹不存在"))
 }
 
 pub(crate) fn list(
@@ -234,14 +411,53 @@ fn list_with_installed(
     connection_id: &str,
     installed: &[crate::core::shardbrowser_kernels::ShardKernel],
 ) -> BrowserResult<Vec<FingerprintEntry>> {
-    let mut entries = BTreeMap::new();
-    read_directory(&official_dir(service), true, &mut entries)?;
+    let official = official_dir(service);
+    let custom = custom_dir(service, connection_id)?;
+    let mut sources = Vec::with_capacity(installed.len() + 2);
+    sources.push((official, true));
     // Pinned runtimes only. Calling SDK list_profiles would install resources.
     for kernel in installed {
-        read_kernel(service, &kernel.version, &mut entries)?;
+        let dir = service
+            .shard
+            .kernels
+            .kernel_fingerprints_dir(&kernel.version)
+            .map_err(|_| storage())?;
+        sources.push((dir, true));
     }
-    read_directory(&custom_dir(service, connection_id)?, false, &mut entries)?;
-    Ok(sorted(entries))
+    sources.push((custom, false));
+
+    let mut stamps = Vec::with_capacity(sources.len());
+    let mut cacheable = true;
+    for (dir, _) in &sources {
+        let (stamp, dir_cacheable) = directory_stamp(dir)?;
+        cacheable &= dir_cacheable;
+        stamps.push(stamp);
+    }
+    let key = LibraryCacheKey { dirs: stamps };
+    if cacheable
+        && let Ok(cache) = LIST_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock()
+        && let Some(cached) = cache.get(connection_id)
+        && cached.key == key
+    {
+        return Ok(cached.entries.clone());
+    }
+
+    let mut entries = BTreeMap::new();
+    for (dir, builtin) in &sources {
+        read_directory(dir, *builtin, &mut entries)?;
+    }
+    let result = sorted(entries);
+    if cacheable && let Ok(mut cache) = LIST_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock()
+    {
+        cache.insert(
+            connection_id.to_owned(),
+            CachedLibrary {
+                key,
+                entries: result.clone(),
+            },
+        );
+    }
+    Ok(result)
 }
 
 fn read_kernel(
@@ -249,12 +465,12 @@ fn read_kernel(
     version: &str,
     entries: &mut BTreeMap<String, FingerprintEntry>,
 ) -> BrowserResult<()> {
-    let sdk = service
+    let dir = service
         .shard
         .kernels
-        .pinned(version)
+        .kernel_fingerprints_dir(version)
         .map_err(|_| storage())?;
-    read_directory(&sdk.runtime.fingerprints_dir(), true, entries)
+    read_directory(&dir, true, entries)
 }
 
 pub(crate) fn list_for_kernel(
@@ -525,13 +741,16 @@ fn import(
     let path = dir.join(format!("{id}.json"));
     let temporary = dir.join(format!(".import-{}.json", uuid::Uuid::new_v4()));
     let result = (|| {
+        let encoded = serde_json::to_vec(&payload).map_err(|_| invalid())?;
+        if encoded.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(invalid());
+        }
         let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)
             .open(&temporary)
             .map_err(|_| storage())?;
-        file.write_all(&serde_json::to_vec(&payload).map_err(|_| invalid())?)
-            .map_err(|_| storage())?;
+        file.write_all(&encoded).map_err(|_| storage())?;
         file.sync_all().map_err(|_| storage())?;
         // Atomic publication without replacing another writer's file.
         fs::hard_link(&temporary, &path).map_err(|_| storage())?;
@@ -539,6 +758,7 @@ fn import(
     })();
     let _ = fs::remove_file(&temporary);
     result?;
+    invalidate_list_cache(connection_id);
     decoded_entry(id, payload, false)
 }
 
@@ -570,6 +790,7 @@ fn delete(service: &WindowService, connection_id: &str, preset_id: &str) -> Brow
         return Err(storage());
     }
     fs::remove_file(path).map_err(|_| storage())?;
+    invalidate_list_cache(connection_id);
     sync_directory(&dir)
 }
 
@@ -678,12 +899,7 @@ pub async fn shardbrowser_fingerprint_enrich_picks(
 ) -> BrowserResult<Value> {
     let state = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        safe_id(&preset_id)?;
-        let resolved = shardx::retired_template_successor(&preset_id).unwrap_or(&preset_id);
-        let selected = list(&state, &connection_id)?
-            .into_iter()
-            .find(|item| item.id == preset_id || item.id == resolved)
-            .ok_or_else(|| BrowserError::new("not_found", "指纹不存在"))?;
+        let selected = find_entry(&state, &connection_id, &preset_id)?;
         let selected_id = selected.id.clone();
         let mut payload = selected.payload;
         shardx::randomize_platform_version(&mut payload);
@@ -858,5 +1074,38 @@ mod tests {
             picked_tier_two.id.as_str(),
             "mac-touch-1" | "mac-touch-2"
         ));
+    }
+
+    #[test]
+    fn read_directory_skips_existing_ids_and_single_entry_reads_valid_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid = r#"{"name":"Mac Preset","navigator":{"platform":"macOS"}}"#;
+        fs::write(dir.path().join("mac-a.json"), valid).unwrap();
+        fs::write(dir.path().join("mac-b.json"), valid).unwrap();
+
+        let mut entries = BTreeMap::new();
+        entries.insert("mac-a".to_owned(), entry("mac-a", "Windows", 0));
+        read_directory(dir.path(), true, &mut entries).unwrap();
+        // Existing higher-precedence entry must not be overwritten.
+        assert_eq!(entries.get("mac-a").unwrap().platform, "Windows");
+        assert_eq!(entries.get("mac-b").unwrap().platform, "macOS");
+
+        let single = read_single_entry(dir.path(), "mac-b", true)
+            .unwrap()
+            .expect("expected single preset entry");
+        assert_eq!(single.id, "mac-b");
+        assert_eq!(single.platform, "macOS");
+        assert!(
+            read_single_entry(dir.path(), "missing", true)
+                .unwrap()
+                .is_none()
+        );
+
+        let (before, cacheable_before) = directory_stamp(dir.path()).unwrap();
+        assert!(cacheable_before);
+        fs::write(dir.path().join("mac-c.json"), valid).unwrap();
+        let (after, cacheable_after) = directory_stamp(dir.path()).unwrap();
+        assert!(cacheable_after);
+        assert_ne!(before, after);
     }
 }

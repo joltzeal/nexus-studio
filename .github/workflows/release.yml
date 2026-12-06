@@ -10,10 +10,10 @@ permissions:
 
 env:
   RELEASE_NOTES: |
-    - 插件中心「脚本任务」与原生 CDP 脚本运行器：新增「脚本任务」独立页签，支持导入、管理、参数表单配置与按需批量执行本地 CDP 浏览器脚本包（`raccoon.script.json`），提供并发上限、实时运行日志抽屉、历史记录回放与中断收尾控制；Rust 宿主实现 Workspace 连接隔离、Profile 独占租约、已运行 Chromium 环境实时 CDP 复用、内置 Node + `playwright-core` 共享运行时、受控 `PluginHost` 跨插件桥接（`callPlugin`）及敏感字段脱敏。
-    - 外观 5 套双极性主题预设与对比度门禁升级：ShardX UI Kit 与「设置 → 外观」新增 `default / graphite / ocean / forest / sand` 5 套 OKLCH 双极性主题色板，支持命令面板快捷切换，并扩展 `check:contrast` 校验全部预设 × 明暗极性 × 高对比度组合及暗色浮层阶差。
-    - ShardBrowser 代理出口 GeoIP 探测可取消退避重试：`shardx-sdk` 升级代理出口探测为最多 3 轮可取消退避重试（`800ms / 1600ms`），降低瞬时代理或网络抖动导致的启动误阻断，同时保持必需代理最终不可达时阻断启动的防泄露边界。
-    - 插件包独立发布至 R2（13 个第一方插件已同步发布新版），应用安装包不内置插件。
+    - 账号池与虚拟卡「批量创建 Profile」随机指纹与代理多选：Vinted 账号池、通用账号池及虚拟卡管理批量创建弹窗新增「浏览器指纹」选择（默认逐个随机生成，ShardBrowser 支持按系统池不放回抽取并逐项随机化硬件参数，CloakBrowser / AliasMode / Camoufox / 比特浏览器自动剥离固定指纹参数并启用逐项随机种子）；代理字段升级为按创建数量上限联动的多选面板，支持一键「选满空闲」、`1:1` 独立分配、循环复用与单代理共用，并在失败重试时冻结已绑定的指纹与代理快照。
+    - 新建 Profile 表单批量模式全平台随机指纹增强：普通「新建配置」切换至批量模式后，每条配置均独立抽取预设或随机生成硬件与指纹身份，消除批量环境间的重复参数锚点。
+    - ShardBrowser 指纹库缓存与按需直读加速：Rust 宿主为指纹目录引入基于文件印章的内存缓存与单条目按需直读，配合 `shardx-sdk` `validate_fingerprint_config_fields` 免重复序列化校验，显著降低高频指纹加载与批量 `fingerprint_enrich` 开销。
+    - 插件包独立发布至 R2，应用安装包不内置插件。
 
     安装包包含 macOS（Apple Silicon / Intel）与 Windows x64，尚未公证或代码签名；更新包继续使用固定签名公钥校验。
     0.2 使用独立数据目录。

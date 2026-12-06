@@ -14,12 +14,22 @@ use crate::runtime::Runtime;
 /// Validate the structured fields consumed by the official editor and engine.
 /// Unrecognized fingerprint fields remain intact for newer engine versions.
 pub fn validate_fingerprint_config(config: &Value) -> Result<()> {
-    let obj = config
-        .as_object()
-        .ok_or_else(|| anyhow!("fingerprint must be an object"))?;
+    if !config.is_object() {
+        anyhow::bail!("fingerprint must be an object");
+    }
     if serde_json::to_vec(config)?.len() > 4 * 1024 * 1024 {
         anyhow::bail!("fingerprint exceeds size limit");
     }
+    validate_fingerprint_config_fields(config)
+}
+
+/// Validate the structured fields when the caller has already bounded the raw
+/// JSON size (e.g. file metadata or raw text length), avoiding a redundant
+/// `serde_json::to_vec` pass solely to measure bytes.
+pub fn validate_fingerprint_config_fields(config: &Value) -> Result<()> {
+    let obj = config
+        .as_object()
+        .ok_or_else(|| anyhow!("fingerprint must be an object"))?;
     let nav = obj
         .get("navigator")
         .and_then(Value::as_object)

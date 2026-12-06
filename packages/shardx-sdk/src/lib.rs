@@ -63,7 +63,7 @@ pub use host::{host_logical_cores, host_ram_bucket_gb, host_ram_gb, host_screen_
 pub use motion::Motion;
 pub use profile::{
     apply_engine_version, retired_template_successor, user_data_dir, validate_fingerprint_config,
-    FingerprintLibrary, Profile,
+    validate_fingerprint_config_fields, FingerprintLibrary, Profile,
 };
 pub use proxy::{
     host_can_send_stun_udp, host_can_send_stun_udp_with_stun, parse_proxy, probe_udp,

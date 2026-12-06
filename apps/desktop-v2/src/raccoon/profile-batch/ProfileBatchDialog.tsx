@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Checkbox, DialogModal, Input, Popover } from '@proxyshard/shardx-ui-kit'
+import {
+  Badge,
+  Button,
+  Checkbox,
+  DialogModal,
+  Input,
+  Popover,
+} from '@proxyshard/shardx-ui-kit'
 import type {
   BrowserConnection,
   BrowserProxyEntry,
@@ -15,7 +22,11 @@ import { useT, type T } from '../../shared/i18n'
 import { FieldGroup } from '../../shared/ui/FieldGroup'
 import { SelectField } from '../../shared/ui/SelectField'
 import { workspace } from '../store'
-import { templateProxyChoice } from './proxy'
+import {
+  fillIdleBatchProxyChoices,
+  templateProxyChoice,
+  toggleBatchProxyChoice,
+} from './proxy'
 import { contextProblem, profileBatchApi, type ProfileBatchContext } from './api'
 import {
   batchError,
@@ -27,8 +38,9 @@ import {
   type ProfileBatchTarget,
 } from './controller'
 import {
-  buildBatchTemplate,
+  buildBatchItemTemplates,
   initialBatchFields,
+  isRandomBatchFingerprint,
   type ProfileBatchFields,
 } from './template'
 
@@ -62,35 +74,69 @@ function statusText(status: ProfileBatchStatus, t: T): string {
 }
 
 function BatchProxyField({
-  value,
+  values,
+  maxCount,
   proxies,
   template,
   manual,
   pool,
   onChange,
 }: {
-  value: string
+  values: string[]
+  maxCount: number
   proxies: BrowserProxyEntry[]
   template: boolean
   manual: boolean
   pool: boolean
-  onChange: (value: string) => void
+  onChange: (next: string[]) => void
 }) {
   const t = useT()
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLButtonElement>(null)
-  const poolLabel = usePoolProxyLabel(value)
-  const label = t('raccoon.batchDialog.proxyForAll')
-  const selected = proxies.find((item) => item.id === value)
-  const display =
-    poolLabel ??
-    (value === '__template'
-      ? t('raccoon.batchDialog.usePresetProxy')
-      : selected
-        ? selected.name || `${selected.host}:${selected.port}`
-        : value
-          ? t('raccoon.profileDetails.proxyUnavailable')
-          : t('raccoon.batchDialog.chooseProxy'))
+  const concreteChoices = values.filter((item) => Boolean(item) && item !== '__template')
+  const singleChoice = values.length === 1 ? values[0]! : null
+  const poolLabel = usePoolProxyLabel(singleChoice)
+  const label =
+    maxCount > 1
+      ? t('raccoon.batchDialog.proxyMultiLabel', { n: maxCount })
+      : t('raccoon.batchDialog.proxySingleLabel')
+  const selectedProxy = singleChoice
+    ? proxies.find((item) => item.id === singleChoice)
+    : undefined
+
+  let display: string
+  let badge: { text: string; color: 'success' | 'warning' | 'gray' } | null = null
+
+  if (singleChoice === '__template') {
+    display = t('raccoon.batchDialog.usePresetProxy')
+  } else if (concreteChoices.length === 0) {
+    display = t('raccoon.batchDialog.directNoProxy')
+  } else if (concreteChoices.length === 1) {
+    display =
+      poolLabel ??
+      (selectedProxy
+        ? selectedProxy.name || `${selectedProxy.host}:${selectedProxy.port}`
+        : t('raccoon.profileDetails.proxyUnavailable'))
+    if (maxCount > 1) {
+      badge = {
+        text: t('raccoon.batchDialog.proxySharedBadge', { n: maxCount }),
+        color: 'gray',
+      }
+    }
+  } else if (concreteChoices.length >= maxCount) {
+    display = t('raccoon.batchDialog.proxyMatchedCount', {
+      count: concreteChoices.length,
+      total: maxCount,
+    })
+    badge = { text: `${concreteChoices.length}/${maxCount}`, color: 'success' }
+  } else {
+    display = t('raccoon.batchDialog.proxyCycleCount', {
+      count: concreteChoices.length,
+      total: maxCount,
+    })
+    badge = { text: `${concreteChoices.length}/${maxCount}`, color: 'warning' }
+  }
+
   return (
     <FieldGroup label={label}>
       {(labelId) => (
@@ -107,8 +153,16 @@ function BatchProxyField({
             rightIcon={<ChevronDownIcon className="size-3.5" />}
             onClick={() => setOpen((current) => !current)}
           >
-            <span id={`${labelId}-value`} className="truncate">
-              {display}
+            <span
+              id={`${labelId}-value`}
+              className="flex min-w-0 flex-1 items-center justify-between gap-2"
+            >
+              <span className="truncate">{display}</span>
+              {badge && (
+                <Badge size="small" shape="pill" color={badge.color}>
+                  {badge.text}
+                </Badge>
+              )}
             </span>
           </Button>
           <Popover
@@ -117,22 +171,69 @@ function BatchProxyField({
             anchorRef={anchor}
             align="start"
             aria-label={label}
-            className="w-[360px] p-0"
+            className="w-[380px] p-0"
           >
             {open && (
-              <BatchProxyChoiceList
-                pool={pool}
-                label={label}
-                value={value}
-                template={template}
-                proxies={proxies}
-                manual={manual}
-                onPick={(next) => {
-                  onChange(next)
-                  setOpen(false)
-                  anchor.current?.focus()
-                }}
-              />
+              <div className="flex min-w-0 flex-col">
+                <BatchProxyChoiceList
+                  pool={pool}
+                  label={label}
+                  values={values}
+                  maxCount={maxCount}
+                  template={template}
+                  proxies={proxies}
+                  manual={manual}
+                  onToggle={(choice, checked) => {
+                    const next = toggleBatchProxyChoice(
+                      values,
+                      choice,
+                      checked,
+                      maxCount,
+                    )
+                    onChange(next)
+                    if (maxCount === 1 && checked) {
+                      setOpen(false)
+                      anchor.current?.focus()
+                    }
+                  }}
+                  onFill={(candidates) =>
+                    onChange(fillIdleBatchProxyChoices(values, candidates, maxCount))
+                  }
+                />
+                <div className="flex items-center justify-between gap-2 border-t border-stroke-soft-200 px-2.5 py-1.5">
+                  <span className="text-help text-text-sub-600 tabular-nums">
+                    {singleChoice === '__template'
+                      ? t('raccoon.batchDialog.usePresetProxy')
+                      : t('raccoon.batchDialog.proxySelectionCounter', {
+                          selected: concreteChoices.length,
+                          max: maxCount,
+                        })}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {values.length > 0 && (
+                      <Button
+                        size="3xsmall"
+                        mode="ghost"
+                        variant="neutral"
+                        onClick={() => onChange([])}
+                      >
+                        {t('raccoon.batchDialog.clearProxies')}
+                      </Button>
+                    )}
+                    <Button
+                      size="3xsmall"
+                      mode="stroke"
+                      variant="neutral"
+                      onClick={() => {
+                        setOpen(false)
+                        anchor.current?.focus()
+                      }}
+                    >
+                      {t('raccoon.batchDialog.doneSelectingProxies')}
+                    </Button>
+                  </div>
+                </div>
+              </div>
             )}
           </Popover>
         </>
@@ -144,19 +245,23 @@ function BatchProxyField({
 function BatchProxyChoiceList({
   pool,
   label,
-  value,
+  values,
+  maxCount,
   template,
   proxies,
   manual,
-  onPick,
+  onToggle,
+  onFill,
 }: {
   pool: boolean
   label: string
-  value: string
+  values: string[]
+  maxCount: number
   template: boolean
   proxies: BrowserProxyEntry[]
   manual: boolean
-  onPick: (next: string) => void
+  onToggle: (choice: string, checked: boolean) => void
+  onFill: (candidates: string[]) => void
 }) {
   const t = useT()
   const baseOptions = useProxyOptions(proxies)
@@ -168,11 +273,14 @@ function BatchProxyChoiceList({
   ]
   return (
     <ProxyChoiceList
+      multiple
       allowPool={pool}
       label={label}
-      value={value}
+      value={values}
+      maxSelections={maxCount}
       options={options}
-      onChange={onPick}
+      onChange={onToggle}
+      onFillChoices={onFill}
     />
   )
 }
@@ -321,7 +429,7 @@ function BatchSession(props: ProfileBatchDialogProps) {
       let controller = job.current
       if (!controller) {
         if (!context || !fields) return
-        let template = buildBatchTemplate(context, fields, callbacks.current.settings)
+        let effectiveFields = fields
         if (
           context.connection.providerId === 'aliasmode' &&
           fields.kernelVersion === '__latest' &&
@@ -331,14 +439,26 @@ function BatchSession(props: ProfileBatchDialogProps) {
             fields.aliasEngine,
           )
           if (!mounted.current) return
-          template = { ...template, kernelVersion: ensuredVersion }
+          effectiveFields = { ...fields, kernelVersion: ensuredVersion }
         }
+        const { template, itemTemplates } = await buildBatchItemTemplates(
+          context,
+          effectiveFields,
+          targets.length,
+          callbacks.current.settings,
+          {
+            enrichShardFingerprint: (presetId) =>
+              profileBatchApi.enrichShardFingerprint(presetId),
+          },
+        )
+        if (!mounted.current) return
         controller = await prepareProfileBatch(
           {
             connection: context.connection,
             targets,
-            namePrefix: fields.namePrefix,
+            namePrefix: effectiveFields.namePrefix,
             template,
+            itemTemplates,
           },
           {
             checkConnection: (connection, operationId) =>
@@ -384,11 +504,12 @@ function BatchSession(props: ProfileBatchDialogProps) {
       if (context) setFields(initialBatchFields(context))
       return
     }
+    const inheritedProxy = templateProxyChoice(source)
     patch({
       templateId: id,
-      fingerprintId: '',
+      fingerprintId: '__random',
       groupId: source.groupId ?? '',
-      proxyId: templateProxyChoice(source),
+      proxyIds: inheritedProxy ? [inheritedProxy] : [],
       note: source.settings.note,
       geoip: source.settings.geoip,
       timezone: source.settings.timezone,
@@ -401,6 +522,10 @@ function BatchSession(props: ProfileBatchDialogProps) {
   }
 
   const connection = context?.connection
+  const concreteProxyCount = fields
+    ? fields.proxyIds.filter((item) => Boolean(item) && item !== '__template').length
+    : 0
+
   return (
     <DialogModal
       open
@@ -572,7 +697,8 @@ function BatchSession(props: ProfileBatchDialogProps) {
                   />
                   <BatchProxyField
                     key={connectionId}
-                    value={fields.proxyId}
+                    values={fields.proxyIds}
+                    maxCount={targets.length}
                     proxies={context.proxies}
                     template={!!fields.templateId}
                     manual={
@@ -583,18 +709,42 @@ function BatchSession(props: ProfileBatchDialogProps) {
                       !!connection?.capabilities.proxyPlugin &&
                       context.probe.capabilities.proxyPlugin
                     }
-                    onChange={(proxyId) => patch({ proxyId })}
+                    onChange={(proxyIds) => patch({ proxyIds })}
                   />
                 </div>
+                {concreteProxyCount > 1 && concreteProxyCount < targets.length ? (
+                  <p className="m-0 text-help text-warning-text">
+                    {t('raccoon.batchDialog.proxyCycleHint', {
+                      selected: concreteProxyCount,
+                      total: targets.length,
+                    })}
+                  </p>
+                ) : null}
                 {connection?.providerId === 'shardbrowser' ? (
                   <SelectField
                     label={t('raccoon.batchDialog.browserFingerprint')}
                     value={fields.fingerprintId}
                     options={[
+                      {
+                        value: '__random',
+                        label: t('raccoon.batchDialog.randomFingerprintHost'),
+                      },
+                      {
+                        value: '__random_windows',
+                        label: t('raccoon.batchDialog.randomFingerprintWindows'),
+                      },
+                      {
+                        value: '__random_macos',
+                        label: t('raccoon.batchDialog.randomFingerprintMacos'),
+                      },
+                      {
+                        value: '__random_all',
+                        label: t('raccoon.batchDialog.randomFingerprintAll'),
+                      },
                       ...(fields.templateId
                         ? [
                             {
-                              value: '',
+                              value: '__source',
                               label: t('raccoon.batchDialog.useSourceFingerprint'),
                             },
                           ]
@@ -607,7 +757,31 @@ function BatchSession(props: ProfileBatchDialogProps) {
                     ]}
                     onChange={(fingerprintId) => patch({ fingerprintId })}
                   />
-                ) : null}
+                ) : (
+                  <SelectField
+                    label={t('raccoon.batchDialog.browserFingerprint')}
+                    value={
+                      fields.fingerprintId === '__source' && fields.templateId
+                        ? '__source'
+                        : '__random'
+                    }
+                    options={[
+                      {
+                        value: '__random',
+                        label: t('raccoon.batchDialog.randomPerProfile'),
+                      },
+                      ...(fields.templateId && connection?.providerId !== 'adspower'
+                        ? [
+                            {
+                              value: '__source',
+                              label: t('raccoon.batchDialog.useSourceFingerprint'),
+                            },
+                          ]
+                        : []),
+                    ]}
+                    onChange={(fingerprintId) => patch({ fingerprintId })}
+                  />
+                )}
                 {connection?.providerId === 'aliasmode' ? (
                   <SelectField
                     label={t('raccoon.batchDialog.aliasEngine')}
@@ -702,6 +876,7 @@ function BatchSession(props: ProfileBatchDialogProps) {
                 />
                 {connection?.providerId === 'cloakbrowser' &&
                 fields.templateId &&
+                !isRandomBatchFingerprint(fields.fingerprintId) &&
                 (() => {
                   const source = context.profiles.find(
                     (profile) => profile.id === fields.templateId,

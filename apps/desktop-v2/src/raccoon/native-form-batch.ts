@@ -1,4 +1,5 @@
 import { useProfileUi } from '../entities/profile'
+import { useProxy } from '../entities/proxy'
 import { useTags } from '../entities/tag'
 import {
   closeProfileForm,
@@ -151,6 +152,44 @@ export async function runNativeProfileBatch(
     useProfileUi.getState().openPeek(createdIds[0]!)
   }
   return true
+}
+
+/**
+ * Ensures the global proxy library is loaded before opening a profile form.
+ * When already ready in memory, triggers a non-blocking background refresh so
+ * opening the dialog does not stall on full-table proxy-usage scans.
+ */
+export function ensureProxiesForForm(): Promise<void> {
+  const store = useProxy.getState()
+  if (store.status === 'ready') {
+    void store.reload().catch(() => {})
+    return Promise.resolve()
+  }
+  return store.reload()
+}
+
+/**
+ * Ensures installed kernel status is populated before opening a create form.
+ * When already loaded in memory, triggers a non-blocking background refresh so
+ * clicking New Profile does not stall on disk verification or Node inventory.
+ */
+export function ensureKernelsForForm(
+  provider: 'shardbrowser' | 'cloakbrowser' | 'aliasmode' | 'camoufox',
+): Promise<void> {
+  const ready =
+    provider === 'cloakbrowser'
+      ? workspace.state.cloakKernels !== null
+      : provider === 'camoufox'
+        ? workspace.state.camoufoxKernels !== null
+        : provider === 'aliasmode'
+          ? workspace.state.aliasChromiumKernels !== null &&
+            workspace.state.aliasFirefoxKernels !== null
+          : workspace.state.kernels !== null
+  if (ready) {
+    void workspace.loadKernels(provider).catch(() => {})
+    return Promise.resolve()
+  }
+  return workspace.loadKernels(provider)
 }
 
 export function existingWorkspaceSeeds(): number[] {

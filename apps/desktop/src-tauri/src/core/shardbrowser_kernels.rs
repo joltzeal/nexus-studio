@@ -496,6 +496,13 @@ impl ShardKernelService {
         self.fingerprint_root.join("fingerprints")
     }
 
+    pub(crate) fn kernel_fingerprints_dir(&self, version: &str) -> Result<PathBuf, String> {
+        if !Self::valid_version(version) {
+            return Err("内核版本无效".into());
+        }
+        Ok(self.root.join(version).join("fingerprints"))
+    }
+
     fn official_fingerprint_count(&self) -> usize {
         let dir = self.official_fingerprints_dir();
         fs::read_dir(dir)

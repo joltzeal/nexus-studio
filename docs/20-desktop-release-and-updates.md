@@ -1,5 +1,9 @@
 # 桌面发行与应用内更新
 
+## 0.2.29 账号池批量创建随机指纹与代理多选、表单批量增强及指纹库缓存加速（2026-12-07）
+
+桌面主程序升级至 `0.2.29`：Vinted 账号池、通用账号池及虚拟卡管理共用「批量创建 Profile」弹窗新增「浏览器指纹」选项（默认逐个随机生成，ShardBrowser 支持按本机或指定操作系统池不放回抽取预设并逐项调用硬件参数随机化，CloakBrowser / AliasMode / Camoufox / 比特浏览器自动剥离固定指纹锚点并启用逐项随机种子与随机指纹）及按创建数量上限联动的代理多选面板（覆盖本地代理库与代理池订阅节点，支持一键「选满空闲」、`1:1` 独立绑定、不足数量循环复用与单条代理共用，并在失败重试时冻结每行已规划的指纹与代理快照）；普通「新建 Profile」表单批量创建模式同步增强为跨全 Provider 逐条独立抽取/生成随机指纹与硬件参数；Rust 宿主 `shardbrowser_fingerprints` 新增目录文件印章缓存与单条目按需直读，配合 `shardx-sdk` `validate_fingerprint_config_fields` 消除重复 JSON 序列化测长开销。三平台正式安装包与 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.29` 标签全部门禁通过后构建与发布。
+
 ## 0.2.28 插件中心脚本任务、外观双极性主题预设与代理出口探测重试（2026-12-06）
 
 桌面主程序升级至 `0.2.28`：插件中心新增「脚本任务」独立页签与原生 CDP 脚本运行器（详见[本地 CDP 脚本任务](59-script-tasks.md)），支持导入、管理、参数表单配置与按需批量执行本地 CDP 浏览器脚本包（`raccoon.script.json`），提供并发上限、实时运行日志抽屉、历史记录回放与中断收尾控制；Rust 宿主实现 Workspace 连接隔离、Profile 独占租约、已运行 Chromium 环境实时 CDP 复用（按需以 `automation_cdp` 启动）、内置 Node + `playwright-core` 共享运行时、受控 `PluginHost` 跨插件桥接（`callPlugin`）及敏感字段 `[REDACTED]` 脱敏；ShardX UI Kit 与「设置 → 外观」新增 `default / graphite / ocean / forest / sand` 5 套 OKLCH 双极性主题预设色板与命令面板快捷切换，并扩展 `check:contrast` 覆盖全部预设 × 明暗极性 × 高对比度组合及暗色浮层阶差；`shardx-sdk` 升级代理出口 GeoIP 探测为最多 3 轮可取消退避重试（`800ms / 1600ms`），降低瞬时网络抖动导致的启动误阻断并保持必需代理失败阻断边界；配套 13 个第一方插件已独立发布新版至 R2。本机先完成 Rust 测试、Clippy 与 macOS arm64 DMG 打包验证，三平台正式安装包与 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.28` 标签全部门禁通过后构建与发布。

@@ -525,3 +525,46 @@ test('Camoufox batch validates SemVer prerelease kernels and assigns independent
     [10_000, 10_001],
   )
 })
+
+test('per-item templates assign distinct proxies and preserve frozen input across retries', async () => {
+  const setup = config('cloakbrowser')
+  setup.itemTemplates = [
+    {
+      ...structuredClone(setup.template),
+      proxyMode: 'plugin',
+      proxyPlugin: 'studio.proxy-pool',
+      proxyEndpoint: 101,
+    },
+    {
+      ...structuredClone(setup.template),
+      proxyMode: 'plugin',
+      proxyPlugin: 'studio.proxy-pool',
+      proxyEndpoint: 102,
+    },
+  ]
+  let failSecondOnce = true
+  const submitted: CreateBrowserWindowInput[] = []
+  const { job } = fixture(
+    {
+      create: async (input) => {
+        submitted.push(structuredClone(input))
+        if (input.proxyEndpoint === 102 && failSecondOnce) {
+          failSecondOnce = false
+          throw new Error('transient timeout')
+        }
+        return record(input)
+      },
+    },
+    setup,
+  )
+  await job.run(() => {})
+  assert.equal(job.items[0].status, 'complete')
+  assert.equal(job.items[1].status, 'uncertain')
+  await job.run(() => {}, new Set(['two']))
+  assert.equal(job.items[1].status, 'complete')
+  assert.deepEqual(
+    submitted.map((item) => item.proxyEndpoint),
+    [101, 102, 102],
+  )
+  assert.deepEqual(submitted[1], submitted[2])
+})

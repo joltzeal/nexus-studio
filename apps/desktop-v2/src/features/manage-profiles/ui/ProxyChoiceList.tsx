@@ -360,6 +360,8 @@ type Selection =
       multiple: true
       value: string[]
       onChange: (value: string, checked: boolean) => void
+      maxSelections?: number
+      onFillChoices?: (candidates: string[]) => void
     }
 
 type Props = Selection & {
@@ -684,6 +686,11 @@ function SearchableOptionPanel(
 export function ProxyChoiceList(props: Props) {
   const t = useT()
   const session = usePoolSession()
+  const usageMap = useProxyUsageMap({
+    currentProfileId: props.currentProfileId,
+    excludeProfileIds: props.excludeProfileIds,
+    enabled: Boolean(props.multiple && props.onFillChoices),
+  })
   const [inside, setInside] = useState(false)
   const [query, setQuery] = useState('')
   const entry = useRef<HTMLButtonElement>(null)
@@ -691,26 +698,88 @@ export function ProxyChoiceList(props: Props) {
     setInside(false)
     requestAnimationFrame(() => entry.current?.focus())
   }
-  const poolEntryBar =
-    props.allowPool && session ? (
-      <div className="border-b border-stroke-soft-200 p-1">
-        <Button
-          ref={entry}
-          className="w-full"
-          size="xsmall"
-          mode="ghost"
-          variant="neutral"
-          contentAlign="start"
-          leftIcon={<RouteIcon className="size-3.5 text-text-sub-600" />}
-          onClick={() => setInside(true)}
-        >
-          <span className="flex w-full items-center justify-between gap-2">
-            <span className="font-medium text-text-strong-950">
-              {t('raccoon.proxyPool.name')}
+  const concreteSelectedCount = props.multiple
+    ? props.value.filter((item) => Boolean(item) && item !== '__template').length
+    : 0
+  const maxSelections = props.multiple ? props.maxSelections : undefined
+  const onFillChoices = props.multiple ? props.onFillChoices : undefined
+  const limitReached =
+    maxSelections !== undefined &&
+    maxSelections > 1 &&
+    concreteSelectedCount >= maxSelections
+  const selectedSet = useMemo(
+    () => (props.multiple ? new Set(props.value) : null),
+    [props.multiple, props.value],
+  )
+  const mainOptions = useMemo(() => {
+    if (!limitReached || !selectedSet) return props.options
+    return props.options.map((opt) =>
+      opt.value !== '__template' && !selectedSet.has(opt.value)
+        ? { ...opt, disabled: true }
+        : opt,
+    )
+  }, [limitReached, props.options, selectedSet])
+  const trimmedMainQuery = query.trim()
+  const idleMainCandidates = useMemo(() => {
+    if (!props.multiple || maxSelections === undefined || !onFillChoices || !selectedSet)
+      return []
+    if (concreteSelectedCount >= maxSelections) return []
+    return props.options
+      .filter((opt) => {
+        if (opt.disabled || !opt.value || opt.value === '__template') return false
+        if (selectedSet.has(opt.value)) return false
+        if (trimmedMainQuery && !matchesQuery(opt, trimmedMainQuery)) return false
+        const usage = usageMap.get(opt.value)
+        return (usage?.otherNames.length ?? 0) === 0 && !usage?.usedByCurrent
+      })
+      .map((opt) => opt.value)
+  }, [
+    concreteSelectedCount,
+    maxSelections,
+    onFillChoices,
+    props.multiple,
+    props.options,
+    selectedSet,
+    trimmedMainQuery,
+    usageMap,
+  ])
+  const remainingSlots =
+    maxSelections !== undefined ? Math.max(0, maxSelections - concreteSelectedCount) : 0
+  const fillMainCount = Math.min(remainingSlots, idleMainCandidates.length)
+  const headerBar =
+    (props.allowPool && session) || fillMainCount > 0 ? (
+      <div className="flex flex-col gap-1 border-b border-stroke-soft-200 p-1">
+        {props.allowPool && session && (
+          <Button
+            ref={entry}
+            className="w-full"
+            size="xsmall"
+            mode="ghost"
+            variant="neutral"
+            contentAlign="start"
+            leftIcon={<RouteIcon className="size-3.5 text-text-sub-600" />}
+            onClick={() => setInside(true)}
+          >
+            <span className="flex w-full items-center justify-between gap-2">
+              <span className="font-medium text-text-strong-950">
+                {t('raccoon.proxyPool.name')}
+              </span>
+              <ChevronRightIcon className="size-3.5 text-text-soft-400" />
             </span>
-            <ChevronRightIcon className="size-3.5 text-text-soft-400" />
-          </span>
-        </Button>
+          </Button>
+        )}
+        {fillMainCount > 0 && onFillChoices && (
+          <div className="flex items-center justify-end px-1 pb-0.5">
+            <Button
+              size="3xsmall"
+              mode="stroke"
+              variant="neutral"
+              onClick={() => onFillChoices(idleMainCandidates)}
+            >
+              {t('raccoon.batchDialog.fillIdleProxies', { n: fillMainCount })}
+            </Button>
+          </div>
+        )}
       </div>
     ) : null
 
@@ -724,8 +793,8 @@ export function ProxyChoiceList(props: Props) {
           onQueryChange={setQuery}
           placeholder={t('proxySelect.searchPlaceholder')}
           emptyText={t('proxySelect.noMatches')}
-          betweenHeader={poolEntryBar}
-          options={props.options}
+          betweenHeader={headerBar}
+          options={mainOptions}
           onCreate={
             props.canCreate && !props.canCreate(query.trim()) ? undefined : props.create
           }
@@ -881,6 +950,15 @@ function PoolChoices(props: Props & { session: string | null; backToMain: () => 
   const selected = props.multiple ? null : props.value
   const blocked = props.unavailableChoices
   const checked = props.multiple ? props.value : undefined
+  const maxSelections = props.multiple ? props.maxSelections : undefined
+  const onFillChoices = props.multiple ? props.onFillChoices : undefined
+  const concreteSelectedCount = props.multiple
+    ? props.value.filter((item) => Boolean(item) && item !== '__template').length
+    : 0
+  const limitReached =
+    maxSelections !== undefined &&
+    maxSelections > 1 &&
+    concreteSelectedCount >= maxSelections
 
   const activeChoiceSet = useMemo(() => {
     const set = new Set<string>()
@@ -1073,7 +1151,13 @@ function PoolChoices(props: Props & { session: string | null; backToMain: () => 
         t,
         step.kind === 'subscription',
       )
-      rows.push(chosen.has(option.value) ? { ...option, disabled: false } : option)
+      rows.push(
+        chosen.has(option.value)
+          ? { ...option, disabled: false }
+          : limitReached
+            ? { ...option, disabled: true }
+            : option,
+      )
     }
 
     if (step.kind === 'root' && status === 'ready' && chosen.size) {
@@ -1097,6 +1181,7 @@ function PoolChoices(props: Props & { session: string | null; backToMain: () => 
     cascadeProviders.length,
     checked,
     inventory,
+    limitReached,
     props.multiple,
     selected,
     status,
@@ -1238,6 +1323,36 @@ function PoolChoices(props: Props & { session: string | null; backToMain: () => 
       )
     ) : null
 
+  const idlePoolCandidates = useMemo(() => {
+    if (!props.multiple || maxSelections === undefined || !onFillChoices) return []
+    if (concreteSelectedCount >= maxSelections) return []
+    if (step.kind === 'provider' && !trimmedQuery) return []
+    const chosen = new Set(checked)
+    return scopedOptions
+      .filter((opt) => {
+        if (opt.disabled || !opt.value || opt.value === poolDefaultChoice) return false
+        if (chosen.has(opt.value)) return false
+        if (trimmedQuery && !matchesQuery(opt, trimmedQuery)) return false
+        const usage = usageMap.get(opt.value)
+        return (usage?.otherNames.length ?? 0) === 0 && !usage?.usedByCurrent
+      })
+      .map((opt) => opt.value)
+  }, [
+    checked,
+    concreteSelectedCount,
+    maxSelections,
+    onFillChoices,
+    props.multiple,
+    scopedOptions,
+    step.kind,
+    trimmedQuery,
+    usageMap,
+  ])
+  const fillPoolCount =
+    maxSelections !== undefined
+      ? Math.min(Math.max(0, maxSelections - concreteSelectedCount), idlePoolCandidates.length)
+      : 0
+
   return (
     <div
       onKeyDown={(event) => {
@@ -1257,15 +1372,27 @@ function PoolChoices(props: Props & { session: string | null; backToMain: () => 
           leftIcon={<BackIcon className="size-3.5" />}
           onClick={stepBack}
         >
-          <span className="max-w-[240px] truncate font-medium text-text-strong-950">
+          <span className="max-w-[200px] truncate font-medium text-text-strong-950">
             {headerTitle}
           </span>
         </Button>
-        {status === 'ready' && (
-          <span className="px-1 text-secondary text-text-soft-400 tabular-nums">
-            {headerCount}
-          </span>
-        )}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {fillPoolCount > 0 && onFillChoices && (
+            <Button
+              size="3xsmall"
+              mode="stroke"
+              variant="neutral"
+              onClick={() => onFillChoices(idlePoolCandidates)}
+            >
+              {t('raccoon.batchDialog.fillIdleProxies', { n: fillPoolCount })}
+            </Button>
+          )}
+          {status === 'ready' && (
+            <span className="px-1 text-secondary text-text-soft-400 tabular-nums">
+              {headerCount}
+            </span>
+          )}
+        </div>
       </div>
 
       {available ? (

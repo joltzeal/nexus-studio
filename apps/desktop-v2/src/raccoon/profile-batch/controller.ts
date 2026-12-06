@@ -50,6 +50,7 @@ export type ProfileBatchConfig = {
   targets: readonly ProfileBatchTarget[]
   namePrefix: string
   template: ProfileBatchTemplate
+  itemTemplates?: readonly ProfileBatchTemplate[]
 }
 export type ProfileBatchPorts = {
   checkConnection(connection: BrowserConnection, operationId?: string): Promise<void>
@@ -145,6 +146,11 @@ export class ProfileBatchController {
     this.ports = ports
     if (!config.targets.length || config.targets.length > MAX_BATCH_PROFILES)
       throw new Error(`每批请选择 1–${MAX_BATCH_PROFILES} 个目标`)
+    if (
+      config.itemTemplates &&
+      config.itemTemplates.length !== config.targets.length
+    )
+      throw new Error('逐项配置数量与批量目标数不一致')
     if (
       config.targets.some((target) => !target.id) ||
       new Set(config.targets.map((target) => target.id)).size !== config.targets.length
@@ -285,7 +291,8 @@ export class ProfileBatchController {
     const unresolvedKernel =
       managed && this.rows.find((row) => row.profile && !this.kernelMatches(row.profile))
     if (unresolvedKernel && selected && !selected.has(unresolvedKernel.targetId)) return
-    for (const original of this.rows) {
+    for (let rowIndex = 0; rowIndex < this.rows.length; rowIndex++) {
+      const original = this.rows[rowIndex]!
       if (this.stopping) break
       if (
         original.status === 'complete' ||
@@ -293,6 +300,7 @@ export class ProfileBatchController {
       )
         continue
       let item = original
+      const itemTemplate = this.config.itemTemplates?.[rowIndex] ?? this.config.template
       try {
         if (!item.profile) {
           await this.ports.checkConnection(
@@ -303,11 +311,11 @@ export class ProfileBatchController {
           const input =
             item.input ??
             RaccoonCreateWindowInputSchema.parse({
-              ...structuredClone(this.config.template),
+              ...structuredClone(itemTemplate),
               operationId: item.operationId,
               connectionId: this.config.connection.id,
               name: item.name,
-              settings: { ...this.config.template.settings, fingerprintSeed: item.seed },
+              settings: { ...itemTemplate.settings, fingerprintSeed: item.seed },
               kernelVersion: [
                 'shardbrowser',
                 'cloakbrowser',
@@ -315,7 +323,7 @@ export class ProfileBatchController {
                 'camoufox',
               ].includes(this.config.connection.providerId)
                 ? this.kernelVersion
-                : this.config.template.kernelVersion,
+                : itemTemplate.kernelVersion,
             })
           item = this.patch(item.targetId, { input }, onChange)
           let created: RaccoonWindow

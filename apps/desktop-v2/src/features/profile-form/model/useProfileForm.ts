@@ -618,6 +618,8 @@ async function loadEdit(session: number, id: string) {
   }
 }
 
+const CREATE_VERDICT_WAIT_MS = 250
+
 async function loadCreate(
   session: number,
   proxyId: string | null,
@@ -631,21 +633,29 @@ async function loadCreate(
   }
   // A fingerprint the caller chose (the library's "New profile"), else one at random.
   const chosen = preset?.gpu_preset_id
-    ? useProfile.getState().fingerprints.find((f) => f.id === preset.gpu_preset_id)
+    ? fingerprints.find((f) => f.id === preset.gpu_preset_id)
     : undefined
-  if (!chosen) {
-    // The random pick waits up to a second for this machine's GPU verdicts, then
-    // goes on without them: the check can hang, the form must not (badges come later).
-    await verdictsLoaded()
-    if (get().session !== session) return
-  }
-  const fp =
+
+  // Kick off all independent create-form dependencies in parallel so none wait
+  // serially behind GPU verdicts or preset enrichment.
+  const hostPromise = hostScreen()
+  const extensionsPromise =
+    useExtensions.getState().status === 'idle'
+      ? useExtensions.getState().init().catch(() => {})
+      : Promise.resolve()
+  const defaultsPromise = isNativeRaccoon()
+    ? loadNativeProfileDefaults().then(
+        (value) => ({ ok: true as const, value }),
+        (cause: unknown) => ({ ok: false as const, cause }),
+      )
+    : Promise.resolve({ ok: true as const, value: null })
+
+  let fp =
     chosen ??
-    pickFingerprint(useProfile.getState().fingerprints, setup?.sourceOs || HOST_OS)
-  if (!fp) {
-    set({ status: 'error', error: t('useProfile.noFingerprints') })
-    return
-  }
+    (useGpuCompat.getState().loaded
+      ? pickFingerprint(fingerprints, setup?.sourceOs || HOST_OS)
+      : undefined)
+
   // Every field as the template has it, as the backend's create from a
   // template makes it: timezone, language and location follow the proxy
   // at launch (lib.rs `merge_library_fingerprint`).
@@ -658,19 +668,50 @@ async function loadCreate(
     device_memory?: number
     platform_version?: string
   } = {}
-  try {
-    picks = await enrichPicksForPreset(fp.id)
-  } catch {
-    /* the template's own values */
+  let host: HostScreen | null = null
+  let defaultsResult:
+    | { ok: true; value: Awaited<ReturnType<typeof loadNativeProfileDefaults>> | null }
+    | { ok: false; cause: unknown }
+
+  if (!fp) {
+    // The random pick waits briefly for this machine's GPU verdicts (while the
+    // other create dependencies are already loading in parallel), then goes on
+    // without them: the probe can take seconds, the form must not stall.
+    await verdictsLoaded(CREATE_VERDICT_WAIT_MS)
+    if (get().session !== session) return
+    fp = pickFingerprint(useProfile.getState().fingerprints, setup?.sourceOs || HOST_OS)
+    if (!fp) {
+      set({ status: 'error', error: t('useProfile.noFingerprints') })
+      return
+    }
   }
-  const host = await hostScreen()
-  if (useExtensions.getState().status === 'idle') {
-    await useExtensions.getState().init().catch(() => {})
-  }
+  const [enriched, resolvedHost, , resolvedDefaults] = await Promise.all([
+    enrichPicksForPreset(fp.id).catch(() => ({})),
+    hostPromise,
+    extensionsPromise,
+    defaultsPromise,
+  ])
+  if (get().session !== session) return
+  picks = enriched
+  host = resolvedHost
+  defaultsResult = resolvedDefaults
+
   let nativeDefaults: Partial<ProfileForm> = {}
   if (isNativeRaccoon()) {
-    try {
-      const defaults = await loadNativeProfileDefaults()
+    if (!defaultsResult.ok) {
+      if (get().session === session)
+        set({
+          status: 'error',
+          error:
+            defaultsResult.cause instanceof Error
+              ? defaultsResult.cause.message
+              : '读取 Profile 默认设置失败',
+          errorDetail: null,
+        })
+      return
+    }
+    if (defaultsResult.value) {
+      const defaults = defaultsResult.value
       nativeDefaults = {
         timezone: defaults.timezone,
         language: defaults.language,
@@ -678,14 +719,6 @@ async function loadCreate(
         do_not_track: defaults.doNotTrack,
         maximized: defaults.maximized,
       }
-    } catch (cause) {
-      if (get().session === session)
-        set({
-          status: 'error',
-          error: cause instanceof Error ? cause.message : '读取 Profile 默认设置失败',
-          errorDetail: null,
-        })
-      return
     }
   }
   if (get().session !== session) return

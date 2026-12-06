@@ -251,6 +251,10 @@ export const useTags = create<TagStore>((set, get) => {
     load,
     reload: async () => {
       if (isNativeRaccoon() && !hasNativeTagConnection()) return
+      if (!loading) {
+        await load()
+        return
+      }
       await load()
       try {
         await read()

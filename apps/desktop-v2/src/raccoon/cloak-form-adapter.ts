@@ -20,7 +20,12 @@ import {
   planBatchNames,
   sanitizeCloakFieldsForBatch,
 } from '../features/profile-form/model/batch-create'
-import { existingWorkspaceSeeds, runNativeProfileBatch } from './native-form-batch'
+import {
+  ensureKernelsForForm,
+  ensureProxiesForForm,
+  existingWorkspaceSeeds,
+  runNativeProfileBatch,
+} from './native-form-batch'
 import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import { nativeError } from './api'
@@ -270,8 +275,8 @@ export async function openCloakProfileForm(
   useProfileForm.setState({ cloakLoading: true })
   try {
     const [, , , defaults] = await Promise.all([
-      opts.mode === 'create' ? workspace.loadKernels('cloakbrowser') : undefined,
-      useProxy.getState().reload(),
+      opts.mode === 'create' ? ensureKernelsForForm('cloakbrowser') : undefined,
+      ensureProxiesForForm(),
       useTags.getState().reload(),
       opts.mode === 'create'
         ? loadNativeProfileDefaults().catch(() => null)

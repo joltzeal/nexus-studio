@@ -19,7 +19,7 @@ import {
   planBatchNames,
   sanitizeBitFieldsForBatch,
 } from '../features/profile-form/model/batch-create'
-import { runNativeProfileBatch } from './native-form-batch'
+import { ensureProxiesForForm, runNativeProfileBatch } from './native-form-batch'
 import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import { nativeError } from './api'
@@ -326,7 +326,7 @@ export async function openBitProfileForm(
   useBitForm.setState({ connectionId, operationId, loading: true, error: null })
   useProfileForm.setState({ cloakLoading: true })
   try {
-    await Promise.all([useProxy.getState().reload(), useTags.getState().reload()])
+    await Promise.all([ensureProxiesForForm(), useTags.getState().reload()])
     if (
       request !== opening ||
       workspace.state.connectionId !== connectionId ||

@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { BrowserConnection } from '@nexus/contracts/browser'
-import type { FingerprintEntry } from '../entities/fingerprint'
+import { useFingerprint, type FingerprintEntry } from '../entities/fingerprint'
 import { useProfile } from '../entities/profile'
 import { useProxy } from '../entities/proxy'
 import { useTags } from '../entities/tag'
+import { useGpuCompat } from '../shared/model/gpuCompat'
 import { command } from '../features/commands'
 import {
   closeProfileForm,
@@ -35,6 +36,8 @@ vi.hoisted(() => {
 })
 
 const initialWorkspace = workspace.state
+const initialFingerprint = useFingerprint.getState()
+const initialGpuCompat = useGpuCompat.getState()
 const initialProfile = useProfile.getState()
 const initialProxy = useProxy.getState()
 const initialTags = useTags.getState()
@@ -155,6 +158,8 @@ beforeEach(() => {
 afterEach(() => {
   closeProfileForm()
   workspace.state = initialWorkspace
+  useFingerprint.setState(initialFingerprint)
+  useGpuCompat.setState(initialGpuCompat)
   useProfile.setState(initialProfile)
   useProxy.setState(initialProxy)
   useTags.setState(initialTags)
@@ -617,6 +622,91 @@ it('AdsPower batch create sends distinct operationIds and names without forcing 
   for (const input of createdInputs) {
     expect(input.settings.fingerprintSeed).toBeNull()
   }
+})
+
+it('ShardBrowser create form reuses warm fingerprints, kernels, and proxies without blocking on background refreshes', async () => {
+  const conn = makeConnection('shardbrowser')
+  const library = [
+    makeShardFingerprint('fp-warm-1', 'MacIntel'),
+    makeShardFingerprint('fp-warm-2', 'MacIntel'),
+  ]
+  workspace.state = {
+    ...initialWorkspace,
+    connections: [conn],
+    connectionId: conn.id,
+    profiles: [],
+    folders: [],
+    operations: [],
+    probe: { connected: true, scopeId: conn.id, message: '', capabilities: conn.capabilities },
+    kernels: {
+      platform: 'macos-arm64',
+      installed: [{ version: '158.0.8127.88', binaryPath: '/bin/shard' }],
+      downloading: false,
+      download: {
+        phase: 'idle',
+        label: null,
+        receivedBytes: 0,
+        totalBytes: null,
+        percent: null,
+        error: null,
+      },
+    },
+    loading: false,
+    error: null,
+    pendingCreateId: null,
+    busy: new Set(),
+  }
+  useFingerprint.setState({ items: library, status: 'ready', error: null })
+  useProfile.setState({ fingerprints: library })
+  useProxy.setState({ status: 'ready', proxies: [] })
+  useGpuCompat.setState({ loaded: true, loading: false, byId: {}, caps: null })
+
+  // Simulate slow background refreshes that never settle during form open.
+  const never = () => new Promise<never>(() => {})
+  const listSpy = vi.spyOn(nativeFingerprintApi, 'list').mockImplementation(never)
+  const kernelsSpy = vi.spyOn(workspace, 'loadKernels').mockImplementation(never)
+  const proxySpy = vi.spyOn(useProxy.getState(), 'reload').mockImplementation(never)
+  vi.spyOn(nativeFingerprintApi, 'enrich').mockResolvedValue({
+    hardware_concurrency: 8,
+    device_memory: 16,
+    platform_version: '15.0.0',
+  })
+  vi.spyOn(nativeProfileTemplateApi, 'list').mockResolvedValue([])
+  vi.spyOn(nativeApi, 'call').mockImplementation(async (cmd) => {
+    if (cmd === 'workbench_settings_get') {
+      return {
+        language: 'zh',
+        startMinimized: false,
+        closeBehavior: 'exit',
+        changeIpHotkey: null,
+        screenResolutionMode: 'fingerprint',
+        profilePasswords: false,
+        extraLaunchArgs: '',
+        shardbrowserLaunchArgAllowlist: '',
+        showProfileName: false,
+        cameraEnabled: false,
+        helperEnabled: false,
+        profileDefaults: {
+          timezone: 'auto',
+          language: 'auto',
+          webrtc: 'auto',
+          doNotTrack: false,
+          maximized: false,
+        },
+      }
+    }
+    return null
+  })
+
+  await openNativeProfileForm({ mode: 'create' })
+  await waitForDraft()
+
+  expect(useProfileForm.getState().draft).not.toBeNull()
+  expect(useProfileForm.getState().status).toBe('idle')
+  // Background refreshes were kicked off without blocking dialog readiness.
+  expect(listSpy).toHaveBeenCalledTimes(1)
+  expect(kernelsSpy).toHaveBeenCalledTimes(1)
+  expect(proxySpy).toHaveBeenCalledTimes(1)
 })
 
 it('profile.batchNew obeys workspace createBlockReason identically to profile.new', () => {

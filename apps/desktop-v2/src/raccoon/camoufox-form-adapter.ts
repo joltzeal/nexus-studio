@@ -24,7 +24,12 @@ import {
   planBatchNames,
   sanitizeCamoufoxFieldsForBatch,
 } from '../features/profile-form/model/batch-create'
-import { existingWorkspaceSeeds, runNativeProfileBatch } from './native-form-batch'
+import {
+  ensureKernelsForForm,
+  ensureProxiesForForm,
+  existingWorkspaceSeeds,
+  runNativeProfileBatch,
+} from './native-form-batch'
 import { t } from '../shared/i18n'
 import { toast } from '../shared/model/toast'
 import { nativeApi, nativeError } from './api'
@@ -251,8 +256,8 @@ export async function openCamoufoxProfileForm(
   })
   try {
     const [, , , defaults] = await Promise.all([
-      opts.mode === 'create' ? workspace.loadKernels('camoufox') : undefined,
-      useProxy.getState().reload(),
+      opts.mode === 'create' ? ensureKernelsForForm('camoufox') : undefined,
+      ensureProxiesForForm(),
       useTags.getState().reload(),
       opts.mode === 'create'
         ? loadNativeProfileDefaults().catch(() => null)

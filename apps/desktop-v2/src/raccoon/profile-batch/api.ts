@@ -19,6 +19,8 @@ import {
 } from './controller'
 import type { FingerprintEntry } from '../../entities/fingerprint/model/types'
 import type { ExtensionEntry } from '../../entities/extension/model/types'
+import { useGpuCompat } from '../../shared/model/gpuCompat'
+import { nativeFingerprintApi } from '../fingerprint-api'
 import { loadNativeProfileDefaults, type WorkbenchSettings } from '../settings-api'
 import { nativeExtensionApi } from '../shardbrowser-library-api'
 
@@ -32,6 +34,7 @@ export type ProfileBatchContext = {
   kernels: string[]
   aliasKernels: { chromium: string[]; firefox: string[] }
   fingerprints: FingerprintEntry[]
+  gpuCompatById?: Record<string, { compatible?: boolean } | undefined>
   extensions?: ExtensionEntry[]
   licenseConfigured: boolean
   warning: string | null
@@ -180,6 +183,10 @@ export const profileBatchApi = {
       kernels,
       aliasKernels,
       fingerprints: entries,
+      gpuCompatById:
+        connection.providerId === 'shardbrowser'
+          ? useGpuCompat.getState().byId
+          : undefined,
       extensions,
       licenseConfigured,
       warning,
@@ -228,6 +235,9 @@ export const profileBatchApi = {
     if (typeof ensured !== 'string' || !ensured)
       throw new Error('AliasMode 内核准备回执无效')
     return ensured
+  },
+  async enrichShardFingerprint(presetId: string) {
+    return nativeFingerprintApi.enrich(presetId).catch(() => ({}))
   },
   async create(
     input: Parameters<ProfileBatchPorts['create']>[0],
