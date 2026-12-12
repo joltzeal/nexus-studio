@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Helper and sync bus adapted from ProxyShard/ShardBrowser sync_bus.rs and launch.rs
+// Sync bus adapted from ProxyShard/ShardBrowser sync_bus.rs and launch.rs
 // at 99e780e2e685e5b3b5357c5baee8796e10b3ce1e. See engine/LICENSE.upstream.
-//! Focused loopback transport for the kernel's generated-person helper and
-//! input-sync groups.
+//! Focused loopback transport for ShardBrowser input-sync groups and
+//! in-browser proxy Change-IP requests.
 use super::host::AutomationService;
 use super::store::{invalid, storage_error};
 use crate::core::browser::provider::{BrowserError, BrowserProviderId, BrowserResult};
@@ -16,8 +16,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-static BUS: OnceLock<Arc<HelperBus>> = OnceLock::new();
-const MAX_REPORT: usize = 1024 * 1024;
+static BUS: OnceLock<Arc<SyncBus>> = OnceLock::new();
+const MAX_FRAME: usize = 1024 * 1024;
 type Area = (i32, i32, i32, i32);
 
 #[derive(Clone)]
@@ -45,7 +45,7 @@ struct GroupState {
     arranged: Option<(Layout, Area)>,
 }
 
-struct HelperBus {
+struct SyncBus {
     port: u16,
     service: Weak<AutomationService>,
     admissions: Mutex<HashMap<String, Admission>>,
@@ -53,10 +53,10 @@ struct HelperBus {
     groups: Mutex<HashMap<String, GroupState>>,
 }
 
-fn shared() -> BrowserResult<Arc<HelperBus>> {
+fn shared() -> BrowserResult<Arc<SyncBus>> {
     BUS.get()
         .cloned()
-        .ok_or_else(|| BrowserError::new("unavailable", "Kernel helper bus is not initialized"))
+        .ok_or_else(|| BrowserError::new("unavailable", "Kernel sync bus is not initialized"))
 }
 
 #[derive(Deserialize)]
@@ -143,11 +143,11 @@ pub fn initialize(service: &Arc<AutomationService>) -> BrowserResult<()> {
         {
             return Ok(());
         }
-        return Err(invalid("Helper bus is already initialized"));
+        return Err(invalid("Sync bus is already initialized"));
     }
     let listener = TcpListener::bind("127.0.0.1:0").map_err(storage_error)?;
     listener.set_nonblocking(true).map_err(storage_error)?;
-    let bus = Arc::new(HelperBus {
+    let bus = Arc::new(SyncBus {
         port: listener.local_addr().map_err(storage_error)?.port(),
         service: Arc::downgrade(service),
         admissions: Mutex::new(HashMap::new()),
@@ -155,7 +155,7 @@ pub fn initialize(service: &Arc<AutomationService>) -> BrowserResult<()> {
         groups: Mutex::new(HashMap::new()),
     });
     BUS.set(bus.clone())
-        .map_err(|_| invalid("Helper bus initialization raced"))?;
+        .map_err(|_| invalid("Sync bus initialization raced"))?;
     std::thread::spawn(move || {
         while bus.service.strong_count() > 0 {
             match listener.accept() {
@@ -181,11 +181,10 @@ pub fn launch_args(
     profile_id: &str,
     sync_group: Option<&str>,
     change_ip_proxy_id: Option<&str>,
-    helper_enabled: bool,
 ) -> BrowserResult<Vec<String>> {
     let bus = BUS
         .get()
-        .ok_or_else(|| BrowserError::new("unavailable", "Kernel helper bus is not initialized"))?;
+        .ok_or_else(|| BrowserError::new("unavailable", "Kernel sync bus is not initialized"))?;
     let service = bus
         .service
         .upgrade()
@@ -193,7 +192,7 @@ pub fn launch_args(
     let record = service.require_profile(connection_id, profile_id)?;
     if record.binding.provider_id != BrowserProviderId::ShardBrowser {
         return Err(BrowserError::unsupported(
-            "The native helper bus requires ShardBrowser",
+            "The native sync bus requires ShardBrowser",
         ));
     }
     if let Some(group) = sync_group {
@@ -225,9 +224,6 @@ pub fn launch_args(
         format!("--shardx-bus-token={token}"),
         format!("--shardx-sync-profile={profile_id}"),
     ];
-    if helper_enabled {
-        args.push("--shardx-helper".into());
-    }
     if let Some(group) = sync_group {
         args.push(format!("--shardx-sync-group={group}"));
     }
@@ -264,50 +260,6 @@ fn matching_connections(
     found
 }
 
-pub fn fill(connection: &str, profile: &str) -> BrowserResult<usize> {
-    let bus = BUS
-        .get()
-        .ok_or_else(|| BrowserError::new("unavailable", "Kernel helper bus is not initialized"))?;
-    let key = serde_json::to_string(&(connection, profile)).map_err(storage_error)?;
-    let members = bus.members.lock().map_err(storage_error)?;
-    let member = members.get(&key).ok_or_else(|| {
-        BrowserError::new(
-            "unavailable",
-            "This running kernel has no helper bus connection",
-        )
-    })?;
-    let Some(group) = member.group.as_deref() else {
-        send_line(&member.writer, "{\"fill\":true}\n").map_err(|_| {
-            BrowserError::new(
-                "operation_uncertain",
-                "Kernel helper fill result requires inspection",
-            )
-        })?;
-        return Ok(1);
-    };
-
-    let line = "{\"fill\":true}\n";
-    let mut candidates = 0;
-    let mut told = 0;
-    for target in members.values().filter(|target| {
-        target.connection == connection
-            && target.group.as_deref() == Some(group)
-            && !target.excluded
-    }) {
-        candidates += 1;
-        if send_line(&target.writer, line).is_ok() {
-            told += 1;
-        }
-    }
-    if candidates > 0 && told == 0 {
-        return Err(BrowserError::new(
-            "operation_uncertain",
-            "Kernel helper group fill result requires inspection",
-        ));
-    }
-    Ok(told)
-}
-
 pub fn status(group: &str) -> BrowserResult<GroupStatus> {
     status_scoped(None, group)
 }
@@ -317,7 +269,7 @@ pub fn status_scoped(connection: Option<&str>, group: &str) -> BrowserResult<Gro
     status_on(&bus, connection, group)
 }
 
-fn status_on(bus: &HelperBus, connection: Option<&str>, group: &str) -> BrowserResult<GroupStatus> {
+fn status_on(bus: &SyncBus, connection: Option<&str>, group: &str) -> BrowserResult<GroupStatus> {
     validate_group_name(group)?;
     let connection = connection.filter(|value| !value.trim().is_empty());
     let members = bus.members.lock().map_err(storage_error)?;
@@ -361,7 +313,7 @@ pub fn set_paused_scoped(connection: Option<&str>, group: &str, paused: bool) ->
 }
 
 fn set_paused_on(
-    bus: &HelperBus,
+    bus: &SyncBus,
     connection: Option<&str>,
     group: &str,
     paused: bool,
@@ -399,7 +351,7 @@ pub fn set_excluded_scoped(
 }
 
 fn set_excluded_on(
-    bus: &HelperBus,
+    bus: &SyncBus,
     connection: Option<&str>,
     group: &str,
     profile: &str,
@@ -429,7 +381,7 @@ pub fn stop_scoped(connection: Option<&str>, group: &str) -> BrowserResult<()> {
     stop_on(&bus, connection, group)
 }
 
-fn stop_on(bus: &HelperBus, connection: Option<&str>, group: &str) -> BrowserResult<()> {
+fn stop_on(bus: &SyncBus, connection: Option<&str>, group: &str) -> BrowserResult<()> {
     validate_group_name(group)?;
     let connection = connection.filter(|value| !value.trim().is_empty());
     let members = bus.members.lock().map_err(storage_error)?;
@@ -457,7 +409,7 @@ pub fn arrange_scoped(
 }
 
 fn arrange_on(
-    bus: &HelperBus,
+    bus: &SyncBus,
     connection: Option<&str>,
     group: &str,
     layout: Layout,
@@ -601,15 +553,15 @@ fn read_line(reader: &mut BufReader<TcpStream>) -> std::io::Result<Option<String
             return if bytes.is_empty() {
                 Ok(None)
             } else {
-                Err(std::io::Error::other("Incomplete helper frame"))
+                Err(std::io::Error::other("Incomplete sync frame"))
             };
         }
         let count = available
             .iter()
             .position(|byte| *byte == b'\n')
             .map_or(available.len(), |offset| offset + 1);
-        if bytes.len() + count > MAX_REPORT {
-            return Err(std::io::Error::other("Helper frame exceeds limit"));
+        if bytes.len() + count > MAX_FRAME {
+            return Err(std::io::Error::other("Sync frame exceeds limit"));
         }
         bytes.extend_from_slice(&available[..count]);
         reader.consume(count);
@@ -650,7 +602,7 @@ fn change_ip_answer(database: &Path, proxy_id: &str) -> Value {
     }
 }
 
-impl HelperBus {
+impl SyncBus {
     fn serve(&self, stream: TcpStream) {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
@@ -759,19 +711,6 @@ impl HelperBus {
                 });
                 continue;
             }
-            if let Some(report) = message.get("helper") {
-                if service
-                    .helper_report(
-                        &admission.connection,
-                        &admission.profile,
-                        Some(report.clone()),
-                    )
-                    .is_err()
-                {
-                    break;
-                }
-                continue;
-            }
             if is_action(&line) {
                 self.fan_out(&key, &line);
             }
@@ -789,25 +728,17 @@ impl HelperBus {
             }
             Err(_) => None,
         };
-        if let Some(member) = removed {
-            let still_connected = self.members.lock().ok().is_some_and(|members| {
-                members
-                    .values()
-                    .any(|current| current.profile == member.profile)
+        if let Some(member) = removed
+            && let Some(group) = member.group.as_deref()
+        {
+            let group_empty = self.members.lock().ok().is_some_and(|members| {
+                !members.values().any(|current| {
+                    current.connection == member.connection
+                        && current.group.as_deref() == Some(group)
+                })
             });
-            if !still_connected {
-                let _ = service.helper_report(&member.connection, &member.profile, None);
-            }
-            if let Some(group) = member.group.as_deref() {
-                let group_empty = self.members.lock().ok().is_some_and(|members| {
-                    !members.values().any(|current| {
-                        current.connection == member.connection
-                            && current.group.as_deref() == Some(group)
-                    })
-                });
-                if group_empty && let Ok(mut groups) = self.groups.lock() {
-                    groups.remove(&group_key(&member.connection, group));
-                }
+            if group_empty && let Ok(mut groups) = self.groups.lock() {
+                groups.remove(&group_key(&member.connection, group));
             }
         }
     }

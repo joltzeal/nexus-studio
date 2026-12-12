@@ -7,8 +7,14 @@ import {
   supportsVintedMonitor,
   supportsVintedImages,
 } from './page-contract.ts'
-import { parseItemPage, parseUrlInspection } from './parse.ts'
-import { EMPTY_FILTERS, itemFilterParams, itemHandoff } from './model.ts'
+import {
+  DEFAULT_FILTERS,
+  EMPTY_FILTERS,
+  VINTED_PAGE_SIZES,
+  itemFilterParams,
+  itemHandoff,
+} from './model.ts'
+import { parseItemPage, parseMonitor, parseUrlInspection } from './parse.ts'
 import { createVintedImageLoader, type ImageCall } from './image-transfer.ts'
 
 test('monitor support requires each base method and a running capability grant', () => {
@@ -124,7 +130,20 @@ test('URL inspection validates the canonical host, path and member identity', ()
   )
 })
 
-test('archive filters preserve false/zero and only send valid numeric ranges', () => {
+test('archive filters expose default favourite > 0, support empty threshold edits, and preserve zero', () => {
+  assert.deepEqual(VINTED_PAGE_SIZES, [20, 50])
+  assert.deepEqual(itemFilterParams(DEFAULT_FILTERS), {
+    favouriteCountOp: 'gt',
+    favouriteCount: 0,
+  })
+  assert.deepEqual(
+    itemFilterParams({
+      ...EMPTY_FILTERS,
+      favouriteCountOp: 'gt',
+      favouriteCount: '',
+    }),
+    {},
+  )
   assert.deepEqual(
     itemFilterParams({
       ...EMPTY_FILTERS,
@@ -152,6 +171,37 @@ test('archive filters preserve false/zero and only send valid numeric ranges', (
     () => itemFilterParams({ ...EMPTY_FILTERS, externalId: 'invalid' }),
     /数字/,
   )
+})
+
+test('parseMonitor supports both legacy monitors and failure health metadata', () => {
+  const base = {
+    id: 'm1',
+    name: 'Nike',
+    searchUrl: 'https://vinted.fr/catalog?search_text=nike',
+    kind: 'catalog',
+    host: 'vinted.fr',
+    userId: null,
+    proxyId: null,
+    intervalMinutes: 10,
+    maxPages: 3,
+    perPage: 20,
+    enabled: true,
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+    lastRunAt: null,
+    lastStatus: null,
+  }
+  assert.equal(parseMonitor(base).lastError, undefined)
+  const enriched = parseMonitor({
+    ...base,
+    lastStatus: 'failed',
+    lastError: '代理连接超时',
+    consecutiveFailures: 3,
+    firstFailureAt: '2026-12-01T09:00:00Z',
+    lastFailureAt: '2026-12-01T09:20:00Z',
+  })
+  assert.equal(enriched.lastError, '代理连接超时')
+  assert.equal(enriched.consecutiveFailures, 3)
 })
 
 test('AI handoff keeps image selection order and only public prompt fields', () => {

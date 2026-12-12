@@ -12,7 +12,6 @@ export type WorkbenchSettings = {
   shardbrowserLaunchArgAllowlist: string
   showProfileName: boolean
   cameraEnabled: boolean
-  helperEnabled: boolean
   geoCustomUrl?: string | null
   stunServer?: string | null
   profileDefaults: {
@@ -55,7 +54,6 @@ function settings(value: unknown): WorkbenchSettings {
     typeof row.shardbrowserLaunchArgAllowlist !== 'string' ||
     typeof row.showProfileName !== 'boolean' ||
     typeof row.cameraEnabled !== 'boolean' ||
-    typeof row.helperEnabled !== 'boolean' ||
     (row.geoCustomUrl !== undefined &&
       row.geoCustomUrl !== null &&
       typeof row.geoCustomUrl !== 'string') ||

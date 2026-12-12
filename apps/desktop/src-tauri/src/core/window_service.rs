@@ -4573,7 +4573,7 @@ impl WindowService {
         confirm_direct: bool,
         expected_connection_id: Option<&str>,
     ) -> BrowserResult<String> {
-        crate::core::automation::helper::validate_group_name(group)?;
+        crate::core::automation::sync_bus::validate_group_name(group)?;
         if ids.len() < 2 {
             return Err(BrowserError::new(
                 "invalid_config",

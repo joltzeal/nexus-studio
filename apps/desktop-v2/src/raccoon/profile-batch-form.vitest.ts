@@ -685,7 +685,6 @@ it('ShardBrowser create form reuses warm fingerprints, kernels, and proxies with
         shardbrowserLaunchArgAllowlist: '',
         showProfileName: false,
         cameraEnabled: false,
-        helperEnabled: false,
         profileDefaults: {
           timezone: 'auto',
           language: 'auto',

@@ -23,7 +23,8 @@ use sha2::{Digest, Sha256};
 use crate::model::{
     ADMIN_ID, BlobMeta, ChangeEntry, ChangeOp, Grant, Lease, ListedRecord, Member, NamespaceStat,
     PluginRequirement, RecordMeta, RecordSummary, Scope, TrashEntry, admin_grants,
-    compare_plugin_versions, core_collections, plugin_id_from_namespace, sort_grants,
+    blob_owner_collection, compare_plugin_versions, plugin_id_from_namespace, primary_blob_kind,
+    sort_grants,
 };
 use crate::vault::Vault;
 
@@ -346,14 +347,6 @@ fn space_seq_in(db: &Connection, space: &str) -> Result<u64> {
         )
         .optional()?;
     Ok(seq.unwrap_or(0) as u64)
-}
-
-fn primary_blob_kind(namespace: &str, collection: &str) -> Option<&'static str> {
-    match (namespace, collection) {
-        ("core", core_collections::PROFILES) => Some("session"),
-        ("core", core_collections::EXTENSIONS) => Some("package"),
-        _ => None,
-    }
 }
 
 fn load_plugin_requirement_in(
@@ -3067,6 +3060,14 @@ impl Store {
                 }
                 _ => return Ok(Err(Refusal::Missing)),
             }
+        } else if let Some(col) = blob_owner_collection(namespace, kind) {
+            match load_raw_record(&db, space, namespace, col, id)? {
+                Some((m, sum_b, None, _, _, _)) => {
+                    let s = self.open_summary(space, namespace, col, id, sum_b.as_deref())?;
+                    Some((m, s))
+                }
+                _ => None,
+            }
         } else {
             None
         };
@@ -3140,6 +3141,14 @@ impl Store {
                     Some((m, s))
                 }
                 _ => return Ok(Err(Refusal::Missing)),
+            }
+        } else if let Some(col) = blob_owner_collection(namespace, kind) {
+            match load_raw_record(&tx, space, namespace, col, id)? {
+                Some((m, sum_b, None, _, _, _)) => {
+                    let s = self.open_summary(space, namespace, col, id, sum_b.as_deref())?;
+                    Some((m, s))
+                }
+                _ => None,
             }
         } else {
             None

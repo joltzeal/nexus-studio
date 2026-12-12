@@ -113,19 +113,6 @@ export const syncSetExcluded = (group: string, profile: string, excluded: boolea
 export const syncClosePanel = () =>
   isNativeRaccoon() ? nativeSyncClosePanel() : invoke<void>('sync_close_panel')
 
-export type HelperField = { kind: string; select: boolean; x: number; y: number }
-export type HelperReport = { fields: HelperField[] } | null
-
-export const helperProfiles = () => invoke<string[]>('helper_profiles')
-export const helperFields = (profile: string) =>
-  invoke<HelperReport>('helper_fields', { profile })
-/** Returns how many windows were told to fill — the whole group, when in one. */
-export const helperFill = (profile: string) => invoke<number>('helper_fill', { profile })
-export const helperShow = (profile: string) => invoke<void>('helper_show', { profile })
-export const helperClose = () => invoke<void>('helper_close')
-/** The operator closed the panel — a refusal about this page only. */
-export const helperDismiss = (profile: string) =>
-  invoke<void>('helper_dismiss', { profile })
 /** The kept entry and the look follow the name. */
 export const folderRename = (oldName: string, newName: string) =>
   invoke<number>('folder_rename', { old: oldName, new: newName })

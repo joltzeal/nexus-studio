@@ -9,6 +9,7 @@ import {
   EmptyState,
   Input,
   Modal,
+  Pagination,
   Select,
   Textarea,
   Tooltip,
@@ -70,8 +71,17 @@ import {
 import { loadVintedImage as imageLoader } from '../../../raccoon/plugins/vinted-monitor/image-transfer'
 import { vintedMonitorApi } from '../../../raccoon/plugins/vinted-monitor/api'
 import {
+  unmutedFailures,
+  useVintedMonitorAlerts,
+  type MonitorFailureSummary,
+} from '../../../raccoon/plugins/vinted-monitor/error-alerts'
+import { emitMonitorDigestToast } from '../../../raccoon/plugins/vinted-monitor/error-watcher'
+import {
   AVAILABILITY_LABELS,
+  DEFAULT_FILTERS,
   EMPTY_FILTERS,
+  VINTED_PAGE_SIZE,
+  VINTED_PAGE_SIZES,
   errorMessage,
   formatRelativeUpdate,
   formatTime,
@@ -89,6 +99,8 @@ import {
   type MonitorProxy,
   type ProxyInput,
   type Run,
+  type RunStatus,
+  type VintedPageSize,
 } from '../../../raccoon/plugins/vinted-monitor/model'
 
 type Dialog =
@@ -120,7 +132,25 @@ const blankProxy: ProxyInput = {
   username: '',
   enabled: true,
 }
-const FETCH_PAGE_SIZE = 100
+const RUNS_PAGE_SIZE = 20
+
+function runStatusBadgeColor(
+  status: RunStatus | null,
+  enabled: boolean,
+): 'gray' | 'information' | 'success' | 'warning' | 'error' {
+  if (!enabled || status === null) return 'gray'
+  switch (status) {
+    case 'failed':
+      return 'error'
+    case 'partial':
+    case 'interrupted':
+      return 'warning'
+    case 'success':
+      return 'success'
+    case 'running':
+      return 'information'
+  }
+}
 
 function message(cause: unknown) {
   return errorMessage(cause)
@@ -143,8 +173,10 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
   const [defaultProxyId, setDefaultProxyId] = useState<string | null>(null)
   const [items, setItems] = useState<ItemSummary[]>([])
   const [total, setTotal] = useState(0)
-  const [pagesLoaded, setPagesLoaded] = useState(1)
-  const [filters, setFilters] = useState<FilterDraft>({ ...EMPTY_FILTERS })
+  const [totalPages, setTotalPages] = useState(0)
+  const [page, setPage] = useState(0)
+  const [pageSize, setPageSize] = useState<VintedPageSize>(VINTED_PAGE_SIZE)
+  const [filters, setFilters] = useState<FilterDraft>(() => ({ ...DEFAULT_FILTERS }))
   const [dialog, setDialog] = useState<Dialog>(null)
   const [openedId, setOpenedId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -158,6 +190,22 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
   const operation = useRef<AbortController | null>(null)
   const refreshSequence = useRef(0)
   const refresh = () => setRevision((current) => current + 1)
+  const alertFailures = useVintedMonitorAlerts((state) => state.failures)
+  const alertRecords = useVintedMonitorAlerts((state) => state.records)
+  const pendingOpenMonitors = useVintedMonitorAlerts(
+    (state) => state.pendingOpenMonitors,
+  )
+  const visibleAlerts = useMemo(
+    () => unmutedFailures(alertFailures, alertRecords),
+    [alertFailures, alertRecords],
+  )
+
+  useEffect(() => {
+    if (!pendingOpenMonitors) return
+    useVintedMonitorAlerts.getState().consumeOpenMonitors()
+    setError(null)
+    setDialog({ kind: 'monitors' })
+  }, [pendingOpenMonitors])
 
   useEffect(() => {
     if (!ready) return
@@ -168,37 +216,50 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
       let delay = 15000
       try {
         const query = itemFilterParams(filters)
-        const [monitorPage, proxyPage, firstPage] = await Promise.all([
+        const [monitorPage, proxyPage, itemPage] = await Promise.all([
           vintedMonitorApi.monitors(),
           vintedMonitorApi.proxies(),
-          vintedMonitorApi.items({ ...query, page: 0, pageSize: FETCH_PAGE_SIZE }),
+          vintedMonitorApi.items({ ...query, page, pageSize }),
         ])
         if (sequence !== refreshSequence.current) return
-        const merged = [...firstPage.items]
-        const seen = new Set(merged.map((entry) => entry.id))
-        const maxPage = Math.min(pagesLoaded, firstPage.totalPages)
-        for (let next = 1; next < maxPage; next += 1) {
-          const extra = await vintedMonitorApi.items({
-            ...query,
-            page: next,
-            pageSize: FETCH_PAGE_SIZE,
-          })
-          if (sequence !== refreshSequence.current) return
-          for (const entry of extra.items) {
-            if (!seen.has(entry.id)) {
-              seen.add(entry.id)
-              merged.push(entry)
-            }
-          }
+        if (itemPage.totalPages > 0 && page >= itemPage.totalPages) {
+          setPage(itemPage.totalPages - 1)
+          return
         }
+        if (itemPage.totalPages === 0 && page !== 0) {
+          setPage(0)
+          return
+        }
+        const needsRunFallback = monitorPage.items.some(
+          (monitor) =>
+            monitor.enabled &&
+            (monitor.lastStatus === 'failed' || monitor.lastStatus === 'partial') &&
+            monitor.consecutiveFailures === undefined &&
+            monitor.lastError === undefined,
+        )
+        let recentRuns: Run[] | undefined
+        if (needsRunFallback) {
+          try {
+            recentRuns = (
+              await vintedMonitorApi.runs(undefined, { page: 0, pageSize: 50 })
+            ).items
+          } catch {
+            recentRuns = undefined
+          }
+          if (sequence !== refreshSequence.current) return
+        }
+        useVintedMonitorAlerts
+          .getState()
+          .ingest(monitorPage.items, recentRuns, emitMonitorDigestToast)
         delay = monitorPage.items.some((monitor) => monitor.lastStatus === 'running')
           ? 3000
           : 15000
         setMonitors(monitorPage.items)
         setProxies(proxyPage.items)
         setDefaultProxyId(proxyPage.defaultProxyId)
-        setItems(merged)
-        setTotal(firstPage.total)
+        setItems(itemPage.items)
+        setTotal(itemPage.total)
+        setTotalPages(itemPage.totalPages)
         setLoaded(true)
         hasRead.current = true
         setReadError(null)
@@ -223,7 +284,7 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
       refreshSequence.current += 1
       clearTimeout(timer)
     }
-  }, [ready, filters, pagesLoaded, revision])
+  }, [ready, filters, page, pageSize, revision])
 
   useEffect(() => () => operation.current?.abort(), [])
 
@@ -330,7 +391,7 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
   const selectedMonitor = filters.monitorId
   const filterUpdate = (patch: Partial<FilterDraft>) => {
     setFilters((current) => ({ ...current, ...patch }))
-    setPagesLoaded(1)
+    setPage(0)
     setSelected(new Set())
   }
   const favouriteSort =
@@ -344,7 +405,8 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
     {
       id: 'image',
       header: '图片',
-      width: '68px',
+      width: '60px',
+      className: 'flex items-center justify-start',
       cell: (item) => (
         <div
           onClick={(event) => event.stopPropagation()}
@@ -364,9 +426,10 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
       id: 'product',
       header: '商品',
       width: 'minmax(220px, 2fr)',
+      className: 'text-left',
       cell: (item) => (
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-col items-start gap-0.5 text-left">
+          <div className="flex min-w-0 max-w-full items-center gap-1.5">
             <Tooltip content={item.title || item.externalId} whenTruncated>
               <strong className="truncate text-ui font-medium text-text-strong-950">
                 {item.title || item.externalId}
@@ -378,7 +441,7 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
               </Badge>
             )}
           </div>
-          <span className="truncate text-micro text-text-soft-400">
+          <span className="max-w-full truncate text-micro text-text-soft-400">
             {item.brand || '未标注品牌'} / {item.price || '价格未标注'} {item.currency}
           </span>
         </div>
@@ -388,8 +451,9 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
       id: 'monitor',
       header: '监控',
       width: 'minmax(128px, 1fr)',
+      className: 'text-left',
       cell: (item) => (
-        <span className="block truncate text-secondary text-text-sub-600">
+        <span className="block truncate text-left text-secondary text-text-sub-600">
           {monitors.find((monitor) => monitor.id === item.monitorId)?.name ??
             item.monitorId}
         </span>
@@ -401,14 +465,26 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
         <span
           data-sort="favourite"
           aria-sort={favouriteSort ?? 'none'}
-          className="inline-flex items-center"
+          className="inline-flex items-center whitespace-nowrap"
         >
           <Button
             mode="link"
             variant="neutral"
             size="3xsmall"
+            contentAlign="start"
             static
-            className="text-inherit!"
+            className="shrink-0 whitespace-nowrap text-inherit!"
+            rightIcon={
+              favouriteSort === 'ascending' ? (
+                <SortAscIcon className="size-3.5 text-text-sub-600" />
+              ) : (
+                <SortDescIcon
+                  className={`size-3.5 ${
+                    favouriteSort === 'descending' ? 'text-text-sub-600' : 'opacity-40'
+                  }`}
+                />
+              )
+            }
             aria-label={
               favouriteSort === 'descending'
                 ? '收藏数已降序，点击改为升序'
@@ -424,21 +500,13 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
             }
           >
             收藏
-            {favouriteSort === 'ascending' ? (
-              <SortAscIcon className="size-[12px] text-text-sub-600" />
-            ) : (
-              <SortDescIcon
-                className={`size-[12px] ${
-                  favouriteSort === 'descending' ? 'text-text-sub-600' : 'opacity-40'
-                }`}
-              />
-            )}
           </Button>
         </span>
       ),
-      width: '84px',
+      width: '88px',
+      className: 'text-left',
       cell: (item) => (
-        <span className="text-secondary tabular-nums text-text-sub-600">
+        <span className="block text-left text-secondary tabular-nums text-text-sub-600">
           {item.favouriteCount ?? '—'}
         </span>
       ),
@@ -446,9 +514,10 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
     {
       id: 'collected',
       header: '采集时间',
-      width: '172px',
+      width: '168px',
+      className: 'text-left',
       cell: (item) => (
-        <span className="flex flex-col gap-0.5 whitespace-nowrap">
+        <span className="flex flex-col items-start gap-0.5 whitespace-nowrap text-left">
           <span className="text-secondary tabular-nums text-text-sub-600">
             {formatTime(item.collectedAt)}
           </span>
@@ -542,7 +611,14 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
                 setDialog({ kind: 'monitors' })
               }}
             >
-              监控配置 / {monitors.length}
+              <span className="inline-flex items-center gap-1.5">
+                <span>监控配置 / {monitors.length}</span>
+                {alertFailures.length > 0 && (
+                  <Badge size="small" color="error">
+                    {alertFailures.length} 异常
+                  </Badge>
+                )}
+              </span>
             </Button>
             <Button
               size="xsmall"
@@ -637,7 +713,13 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
                   { value: 'isNull', label: '收藏数未提供' },
                   { value: 'notNull', label: '收藏数已提供' },
                 ]}
-                onChange={(value) => filterUpdate({ favouriteCountOp: value })}
+                onChange={(value) =>
+                  filterUpdate(
+                    value === '' || value === 'isNull' || value === 'notNull'
+                      ? { favouriteCountOp: value, favouriteCount: '', favouriteCountEnd: '' }
+                      : { favouriteCountOp: value },
+                  )
+                }
               />
               {filters.favouriteCountOp &&
                 filters.favouriteCountOp !== 'isNull' &&
@@ -689,7 +771,7 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
                 variant="neutral"
                 onClick={() => {
                   setFilters({ ...EMPTY_FILTERS })
-                  setPagesLoaded(1)
+                  setPage(0)
                   setSelected(new Set())
                 }}
               >
@@ -698,7 +780,54 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
             </PluginFilterRow>
           </div>
         }
-        notice={null}
+        notice={
+          visibleAlerts.length > 0 ? (
+            <Alert
+              status="warning"
+              variant="lighter"
+              className="mb-2.5 shrink-0"
+              title={
+                visibleAlerts.length === 1
+                  ? `监控「${visibleAlerts[0]!.monitorName}」${
+                      visibleAlerts[0]!.consecutiveFailures > 1
+                        ? `已连续失败 ${visibleAlerts[0]!.consecutiveFailures} 次`
+                        : '采集失败'
+                    }`
+                  : `当前有 ${visibleAlerts.length} 个监控配置持续异常（累计失败 ${visibleAlerts.reduce(
+                      (sum, item) => sum + Math.max(1, item.consecutiveFailures),
+                      0,
+                    )} 次）`
+              }
+              action={
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="3xsmall"
+                    mode="stroke"
+                    variant="neutral"
+                    onClick={() => {
+                      setError(null)
+                      setDialog({ kind: 'monitors' })
+                    }}
+                  >
+                    查看异常配置
+                  </Button>
+                  <Button
+                    size="3xsmall"
+                    mode="ghost"
+                    variant="neutral"
+                    onClick={() => useVintedMonitorAlerts.getState().muteCurrent()}
+                  >
+                    暂不提醒
+                  </Button>
+                </div>
+              }
+            >
+              {visibleAlerts.length === 1
+                ? visibleAlerts[0]!.error
+                : `最近异常：${visibleAlerts[0]!.monitorName} / ${visibleAlerts[0]!.error}`}
+            </Alert>
+          ) : null
+        }
         list={
           <>
             <PluginBulkBar
@@ -761,6 +890,7 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
               aria-label="商品归档"
               items={items}
               columns={columns}
+              actionsWidth="96px"
               rowHeight={64}
               getId={(item) => item.id}
               getName={(item) => item.title || item.externalId}
@@ -839,17 +969,44 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
           </>
         }
         footer={
-          <LoadMoreSentinel
-            hasMore={items.length < total}
-            loading={busy || reading}
-            disabled={busy || reading}
-            countText={
-              items.length < total
-                ? `已加载 ${items.length} / ${total} 件`
-                : undefined
-            }
-            onLoadMore={() => setPagesLoaded((value) => value + 1)}
-          />
+          <div className="mt-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2">
+            <span className="text-secondary tabular-nums text-text-sub-600">
+              共 {total} 件 / 第 {totalPages > 0 ? page + 1 : 0} / {totalPages} 页
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {totalPages > 0 && (
+                <Pagination
+                  asLinks={false}
+                  showInfo={false}
+                  page={page + 1}
+                  totalPages={totalPages}
+                  onPageChange={(nextPage) => {
+                    setPage(Math.max(0, nextPage - 1))
+                    setSelected(new Set())
+                  }}
+                  className="w-auto!"
+                />
+              )}
+              <Select
+                className="w-[104px]!"
+                size="xsmall"
+                aria-label="每页商品数"
+                value={String(pageSize)}
+                options={VINTED_PAGE_SIZES.map((size) => ({
+                  value: String(size),
+                  label: `${size} 条/页`,
+                }))}
+                onChange={(nextValue) => {
+                  const parsed = Number(nextValue)
+                  if (parsed === 20 || parsed === 50) {
+                    setPageSize(parsed)
+                    setPage(0)
+                    setSelected(new Set())
+                  }
+                }}
+              />
+            </div>
+          </div>
         }
         peek={
           <MonitorItemPeek
@@ -882,6 +1039,7 @@ export function VintedMonitorPage({ onManage }: { onManage: () => void }) {
       {dialog?.kind === 'monitors' && (
         <MonitorListDialog
           monitors={monitors}
+          failures={alertFailures}
           loaded={loaded}
           busy={busy}
           error={error}
@@ -1444,6 +1602,7 @@ function MonitorItemPeek({
 
 function MonitorListDialog({
   monitors,
+  failures,
   loaded,
   busy,
   error,
@@ -1455,6 +1614,7 @@ function MonitorListDialog({
   onRemove,
 }: {
   monitors: Monitor[]
+  failures: readonly MonitorFailureSummary[]
   loaded: boolean
   busy: boolean
   error: string | null
@@ -1465,12 +1625,32 @@ function MonitorListDialog({
   onRun: (monitor: Monitor) => void
   onRemove: (monitor: Monitor) => void
 }) {
+  const [onlyErrors, setOnlyErrors] = useState(false)
+  const failureById = useMemo(
+    () => new Map(failures.map((item) => [item.monitorId, item])),
+    [failures],
+  )
+  const visibleMonitors = useMemo(() => {
+    const list = onlyErrors
+      ? monitors.filter((monitor) => failureById.has(monitor.id))
+      : monitors
+    if (!onlyErrors && failures.length === 0) return list
+    return [...list].sort(
+      (left, right) =>
+        Number(failureById.has(right.id)) - Number(failureById.has(left.id)),
+    )
+  }, [failureById, failures.length, monitors, onlyErrors])
+
   return (
     <Modal
       open
       size="lg"
       title="监控配置"
-      description={`${monitors.length} 个采集任务`}
+      description={
+        failures.length > 0
+          ? `${monitors.length} 个采集任务 / ${failures.length} 个持续异常`
+          : `${monitors.length} 个采集任务`
+      }
       onClose={onClose}
       footer={
         <Button size="xsmall" onClick={onCreate} disabled={busy}>
@@ -1479,67 +1659,106 @@ function MonitorListDialog({
       }
     >
       <div className="flex max-h-[60vh] flex-col gap-2 overflow-y-auto">
+        {failures.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pb-1">
+            <Button
+              size="3xsmall"
+              mode={onlyErrors ? 'ghost' : 'stroke'}
+              variant="neutral"
+              onClick={() => setOnlyErrors(false)}
+            >
+              全部 ({monitors.length})
+            </Button>
+            <Button
+              size="3xsmall"
+              mode={onlyErrors ? 'stroke' : 'ghost'}
+              variant="neutral"
+              onClick={() => setOnlyErrors(true)}
+            >
+              仅异常 ({failures.length})
+            </Button>
+          </div>
+        )}
         {error && (
           <Alert status="error" variant="lighter">
             {error}
           </Alert>
         )}
-        {monitors.map((monitor) => (
-          <div
-            key={monitor.id}
-            className="flex min-w-0 flex-col gap-2 rounded-control border border-stroke-soft-200 p-3"
-          >
-            <div className="flex min-w-0 items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="truncate text-body font-medium text-text-strong-950">
-                  {monitor.name}
+        {visibleMonitors.map((monitor) => {
+          const failure = failureById.get(monitor.id)
+          return (
+            <div
+              key={monitor.id}
+              className="flex min-w-0 flex-col gap-2 rounded-control border border-stroke-soft-200 p-3"
+            >
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="truncate text-body font-medium text-text-strong-950">
+                    {monitor.name}
+                  </div>
+                  <div className="text-secondary text-text-sub-600">
+                    {monitorKindLabel(monitor.kind)} / 每 {monitor.intervalMinutes} 分钟
+                    {!monitor.enabled ? ' / 已停用' : ''}
+                  </div>
                 </div>
-                <div className="text-secondary text-text-sub-600">
-                  {monitorKindLabel(monitor.kind)} / 每 {monitor.intervalMinutes} 分钟
-                </div>
+                <Badge
+                  size="small"
+                  color={runStatusBadgeColor(monitor.lastStatus, monitor.enabled)}
+                >
+                  {monitor.lastStatus ? RUN_STATUS_LABELS[monitor.lastStatus] : '未运行'}
+                </Badge>
               </div>
-              <Badge size="small" color={monitor.enabled ? 'information' : 'gray'}>
-                {monitor.lastStatus ? RUN_STATUS_LABELS[monitor.lastStatus] : '未运行'}
-              </Badge>
+              {failure && (
+                <div className="rounded-chip bg-error-tint px-2 py-1.5 text-secondary text-error-text">
+                  {failure.consecutiveFailures > 1
+                    ? `连续失败 ${failure.consecutiveFailures} 次：`
+                    : '最近异常：'}
+                  {failure.error}
+                </div>
+              )}
+              <div className="flex items-center justify-end gap-1">
+                <PluginRowAction
+                  label="运行监控"
+                  icon={<PlayIcon className="size-3.5" />}
+                  disabled={
+                    busy ||
+                    !monitor.enabled ||
+                    monitors.some((entry) => entry.lastStatus === 'running')
+                  }
+                  onClick={() => onRun(monitor)}
+                />
+                <PluginRowAction
+                  label="运行历史"
+                  icon={<ClockIcon className="size-3.5" />}
+                  disabled={busy}
+                  onClick={() => onRuns(monitor)}
+                />
+                <PluginRowAction
+                  label="编辑监控"
+                  icon={<EditIcon className="size-3.5" />}
+                  disabled={busy}
+                  onClick={() => onEdit(monitor)}
+                />
+                <PluginRowAction
+                  label="删除监控"
+                  icon={<DeleteIcon className="size-3.5" />}
+                  variant="error"
+                  disabled={busy}
+                  onClick={() => onRemove(monitor)}
+                />
+              </div>
             </div>
-            <div className="flex items-center justify-end gap-1">
-              <PluginRowAction
-                label="运行监控"
-                icon={<PlayIcon className="size-3.5" />}
-                disabled={
-                  busy ||
-                  !monitor.enabled ||
-                  monitors.some((entry) => entry.lastStatus === 'running')
-                }
-                onClick={() => onRun(monitor)}
-              />
-              <PluginRowAction
-                label="运行历史"
-                icon={<ClockIcon className="size-3.5" />}
-                disabled={busy}
-                onClick={() => onRuns(monitor)}
-              />
-              <PluginRowAction
-                label="编辑监控"
-                icon={<EditIcon className="size-3.5" />}
-                disabled={busy}
-                onClick={() => onEdit(monitor)}
-              />
-              <PluginRowAction
-                label="删除监控"
-                icon={<DeleteIcon className="size-3.5" />}
-                variant="error"
-                disabled={busy}
-                onClick={() => onRemove(monitor)}
-              />
-            </div>
-          </div>
-        ))}
-        {!monitors.length && loaded && (
+          )
+        })}
+        {!visibleMonitors.length && loaded && (
           <EmptyState
-            title="暂无监控配置"
-            hint="新建监控后，采集到的商品会出现在商品归档中。"
-            action={{ label: '新建监控', onClick: onCreate }}
+            title={onlyErrors ? '暂无异常监控' : '暂无监控配置'}
+            hint={
+              onlyErrors
+                ? '当前没有处于失败状态的监控任务。'
+                : '新建监控后，采集到的商品会出现在商品归档中。'
+            }
+            action={onlyErrors ? undefined : { label: '新建监控', onClick: onCreate }}
           />
         )}
         {!loaded && <p className="text-secondary text-text-sub-600">正在读取监控配置</p>}
@@ -1989,7 +2208,7 @@ function RunDialog({ monitor, onClose }: { monitor: Monitor; onClose: () => void
       try {
         const first = await vintedMonitorApi.runs(monitor.id, {
           page: 0,
-          pageSize: FETCH_PAGE_SIZE,
+          pageSize: RUNS_PAGE_SIZE,
         })
         if (!live) return
         const merged = [...first.items]
@@ -1998,7 +2217,7 @@ function RunDialog({ monitor, onClose }: { monitor: Monitor; onClose: () => void
         for (let next = 1; next < maxPage; next += 1) {
           const extra = await vintedMonitorApi.runs(monitor.id, {
             page: next,
-            pageSize: FETCH_PAGE_SIZE,
+            pageSize: RUNS_PAGE_SIZE,
           })
           if (!live) return
           for (const entry of extra.items) {

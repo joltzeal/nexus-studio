@@ -15,6 +15,7 @@ const PAGE_SIZE = 200
 
 export const KNOWN_PROVIDER_NAMES: Readonly<Record<string, string>> = {
   decodo: 'Decodo',
+  webshare: 'Webshare',
 }
 
 export function resolveProviderDisplayName(

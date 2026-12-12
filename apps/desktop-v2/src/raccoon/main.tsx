@@ -21,9 +21,7 @@ installScrollActivity()
 
 const panelParams = new URLSearchParams(window.location.hash.replace(/^#\/?\??/, ''))
 const syncGroup = panelParams.get('syncPanel')
-const helperProfile = panelParams.get('helperPanel')
-const panel =
-  syncGroup !== null || panelParams.has('fleet') || panelParams.has('helperPanel')
+const panel = syncGroup !== null || panelParams.has('fleet')
 if (!panel) void import('./app-meta').then(({ loadAppVersion }) => loadAppVersion())
 if (!panel)
   void import('./update').then(({ startAppUpdateChecks }) => startAppUpdateChecks())
@@ -39,12 +37,7 @@ async function loadScreen() {
   }
   if (panel) {
     const { NativeAutomationPanel } = await import('./automation/connect')
-    return (
-      <NativeAutomationPanel
-        connectionId={panelParams.get('connectionId')}
-        helperProfile={helperProfile}
-      />
-    )
+    return <NativeAutomationPanel connectionId={panelParams.get('connectionId')} />
   }
   // The imported Profile stores register UI callbacks during evaluation.
   // Load their page entry before adapters so their existing cycles settle

@@ -39,9 +39,12 @@ export const CORE_COLLECTIONS = [
   'profiles',
   'proxies',
   'tags',
+  'templates',
   'bookmarks',
   'extensions',
+  'fingerprints',
   'automation',
+  'script_packs',
 ] as const
 
 export function serverHostOf(url: string): string {

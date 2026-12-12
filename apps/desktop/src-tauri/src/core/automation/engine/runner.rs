@@ -1556,7 +1556,6 @@ async fn run_block_inner(
         "traffic.redirect",
         "traffic.setHeaders",
         "type",
-        "var.autofill",
         "var.math",
         "var.random",
         "var.set",
@@ -1771,17 +1770,6 @@ async fn run_block_inner(
                 Value::Null => String::new(),
                 other => other.to_string(),
             };
-            if let Some(into) = param(p, "into") {
-                vars.insert(check_var_name(into)?, value);
-            }
-            return Ok(Flow::Next);
-        }
-        "var.autofill" => {
-            if bound.id.is_empty() {
-                return Err(anyhow!("no profile to read a person from"));
-            }
-            let field = expand(param(p, "field").context("no field")?, vars);
-            let value = run.host.autofill(&bound.id, &field).await?;
             if let Some(into) = param(p, "into") {
                 vars.insert(check_var_name(into)?, value);
             }

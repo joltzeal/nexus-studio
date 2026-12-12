@@ -327,18 +327,6 @@ export function NativeShardBrowserDefaults({
         )}
       />
       <SettingRow
-        id="native-helper-enabled"
-        title={t('raccoon.settings.enableHelperTitle')}
-        help={t('raccoon.settings.enableHelperHelp')}
-        control={({ labelId }) => (
-          <Switch
-            aria-labelledby={labelId}
-            checked={value.helperEnabled}
-            onChange={(helperEnabled) => change({ ...value, helperEnabled })}
-          />
-        )}
-      />
-      <SettingRow
         id="native-profile-passwords"
         title={t('settings.profilePasswordsLabel')}
         help={t('raccoon.settings.profilePasswordsHelp')}

@@ -210,6 +210,16 @@ export function parseMonitor(value: unknown): Monitor {
     updatedAt: text(row.updatedAt),
     lastRunAt: nullableText(row.lastRunAt),
     lastStatus: status,
+    ...(row.lastError === undefined ? {} : { lastError: nullableText(row.lastError) }),
+    ...(row.consecutiveFailures === undefined
+      ? {}
+      : { consecutiveFailures: integer(row.consecutiveFailures) }),
+    ...(row.firstFailureAt === undefined
+      ? {}
+      : { firstFailureAt: nullableText(row.firstFailureAt) }),
+    ...(row.lastFailureAt === undefined
+      ? {}
+      : { lastFailureAt: nullableText(row.lastFailureAt) }),
   }
   if (monitor.intervalMinutes > 1440 || monitor.maxPages > 20 || monitor.perPage > 96)
     throw invalid()

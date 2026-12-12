@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, DialogModal, Input, Select, Switch } from '@proxyshard/shardx-ui-kit'
+import {
+  Alert,
+  DialogModal,
+  Input,
+  SegmentControl,
+  Select,
+  Switch,
+  Textarea,
+} from '@proxyshard/shardx-ui-kit'
 import type {
   ProviderSubscription,
   ProxyProduct,
@@ -29,6 +37,16 @@ function localDateTime(iso: string | null | undefined) {
   return formatLocalDateTimeValue(date)
 }
 
+function validateManualText(text: string): string {
+  const normalized = text.replace(/^\uFEFF/, '')
+  if (new TextEncoder().encode(normalized).byteLength > maxFileSize)
+    throw new Error('代理文本不能超过 500000 字节')
+  if (!normalized.trim()) throw new Error('请粘贴代理列表，每行一条')
+  if (normalized.split(/\r?\n/).filter((line) => line.trim() !== '').length > 1000)
+    throw new Error('最多包含 1000 条代理')
+  return text
+}
+
 async function readTxt(file: File) {
   if (!/\.txt$/i.test(file.name) || file.size < 1 || file.size > maxFileSize)
     throw new Error('请选择 1 至 500000 字节的 TXT 文件')
@@ -46,6 +64,7 @@ async function readTxt(file: File) {
 
 export function ManualProviderSubscriptionDialog({
   accountId,
+  providerId,
   providerName,
   products,
   editing,
@@ -53,6 +72,7 @@ export function ManualProviderSubscriptionDialog({
   onSaved,
 }: {
   accountId: string
+  providerId?: string
   providerName: string
   products: ProxyProduct[]
   editing: ProviderSubscription | null
@@ -67,7 +87,11 @@ export function ManualProviderSubscriptionDialog({
   const [expiry, setExpiry] = useState(initialExpiry)
   const [enabled, setEnabled] = useState(editing?.enabled ?? true)
   const [scheme, setScheme] = useState<Scheme>(initialScheme)
+  const [inputMode, setInputMode] = useState<'file' | 'text'>(
+    providerId === 'webshare' ? 'text' : 'file',
+  )
   const [file, setFile] = useState<File | null>(null)
+  const [rawText, setRawText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const saving = useRef(false)
@@ -91,15 +115,26 @@ export function ManualProviderSubscriptionDialog({
       setError('请选择有效的到期日期和时间')
       return
     }
-    if (!editing && !file) {
+    if (!editing && inputMode === 'file' && !file) {
       setError('请上传代理 TXT 文件')
+      return
+    }
+    if (!editing && inputMode === 'text' && !rawText.trim()) {
+      setError('请粘贴代理列表，每行一条')
       return
     }
     saving.current = true
     setBusy(true)
     setError(null)
     try {
-      const text = file ? await readTxt(file) : undefined
+      const text =
+        inputMode === 'file'
+          ? file
+            ? await readTxt(file)
+            : undefined
+          : rawText.trim()
+            ? validateManualText(rawText)
+            : undefined
       if (!mounted.current) return
       const result = await proxySiteApi.saveManual({
         ...(editing ? { id: editing.id } : {}),
@@ -134,7 +169,8 @@ export function ManualProviderSubscriptionDialog({
         expiry !== initialExpiry ||
         enabled !== (editing?.enabled ?? true) ||
         scheme !== initialScheme ||
-        file !== null
+        file !== null ||
+        rawText.trim() !== ''
       }
       onOpenChange={(open) => {
         if (!open && !saving.current) onClose()
@@ -196,26 +232,71 @@ export function ManualProviderSubscriptionDialog({
             setError(null)
           }}
         />
-        <PluginFileUploadField
-          label={editing ? '替换代理 TXT（可选）' : '代理 TXT'}
-          title="拖入 UTF-8 TXT 代理文件到此处，或从本机选择"
-          hint={
-            editing
-              ? '留空可只续期、修改订阅信息或切换代理协议。上传后会替换订阅的代理列表。'
-              : 'UTF-8，每行一条，最多 1000 条、500000 字节。'
-          }
-          accept=".txt,text/plain"
-          disabled={busy}
-          selectedFile={file ? { name: file.name, size: file.size } : null}
-          onClear={() => {
-            setFile(null)
-            setError(null)
-          }}
-          onFiles={(files) => {
-            setFile(files[0] ?? null)
-            setError(null)
-          }}
-        />
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-secondary text-text-sub-600">
+              {editing ? '替换代理成员（可选）' : '代理来源'}
+            </span>
+            <SegmentControl
+              fit
+              size="xsmall"
+              semantics="tabs"
+              aria-label="代理输入方式"
+              value={inputMode}
+              onChange={(next) => {
+                if (busy || (next !== 'file' && next !== 'text')) return
+                setInputMode(next)
+                setError(null)
+              }}
+              items={[
+                { value: 'file', label: '上传 TXT 文件' },
+                { value: 'text', label: '粘贴多行文本' },
+              ]}
+            />
+          </div>
+          {inputMode === 'file' ? (
+            <PluginFileUploadField
+              label={editing ? '替换代理 TXT（可选）' : '代理 TXT'}
+              title="拖入 UTF-8 TXT 代理文件到此处，或从本机选择"
+              hint={
+                editing
+                  ? '留空可只续期、修改订阅信息或切换代理协议。上传后会替换订阅的代理列表。'
+                  : 'UTF-8，每行一条，最多 1000 条、500000 字节。'
+              }
+              accept=".txt,text/plain"
+              disabled={busy}
+              selectedFile={file ? { name: file.name, size: file.size } : null}
+              onClear={() => {
+                setFile(null)
+                setError(null)
+              }}
+              onFiles={(files) => {
+                setFile(files[0] ?? null)
+                setError(null)
+              }}
+            />
+          ) : (
+            <Textarea
+              label={editing ? '替换代理列表（可选）' : '代理列表'}
+              technical
+              rows={8}
+              maxLength={maxFileSize}
+              value={rawText}
+              placeholder={
+                '203.0.113.10:8080:username:password\nsocks5://username:password@203.0.113.11:1080'
+              }
+              hint={
+                editing
+                  ? '每行一条，支持 主机:端口:用户名:密码、主机:端口 或标准 URL（最多 1000 条）。留空可仅修改订阅信息或协议。'
+                  : '每行一条，支持 主机:端口:用户名:密码、主机:端口 或标准 URL，最多 1000 条、500000 字节。'
+              }
+              onChange={(event) => {
+                setRawText(event.target.value)
+                setError(null)
+              }}
+            />
+          )}
+        </div>
         <Switch
           label="启用订阅"
           checked={enabled}

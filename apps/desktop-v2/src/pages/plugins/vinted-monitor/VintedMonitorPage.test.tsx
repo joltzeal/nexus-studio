@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { formatRelativeUpdate } from '../../../raccoon/plugins/vinted-monitor/model'
 import { VINTED_METHODS } from '../../../raccoon/plugins/vinted-monitor/page-contract'
 import { vintedMonitorApi } from '../../../raccoon/plugins/vinted-monitor/api'
+import { useVintedMonitorAlerts } from '../../../raccoon/plugins/vinted-monitor/error-alerts'
+import { useToastStore } from '../../../shared/model/toast'
 import { VintedMonitorPage } from './index'
 
 vi.mock('../../../raccoon/runtime', async (importOriginal) => ({
@@ -91,6 +93,9 @@ let root: Root
 beforeEach(() => {
   vi.resetAllMocks()
   vi.useFakeTimers()
+  localStorage.clear()
+  useVintedMonitorAlerts.getState().reset()
+  useToastStore.setState({ items: [] })
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.stubGlobal(
     'ResizeObserver',
@@ -148,7 +153,7 @@ beforeEach(() => {
   vi.mocked(vintedMonitorApi.items).mockResolvedValue({
     items: [item],
     page: 0,
-    pageSize: 100,
+    pageSize: 20,
     total: 1,
     totalPages: 1,
   })
@@ -198,22 +203,88 @@ it('formats the update time relative to now', () => {
   expect(formatRelativeUpdate(item.lastSeenAt, now)).toBe('5 分钟前更新')
 })
 
-it('renders DataList without pagination controls or status column, and opens BulkBarFrame and PeekPanel', async () => {
+it('renders backend pagination (20/50), aligned columns, single-line sort header, and default favourite > 0 filter', async () => {
+  vi.mocked(vintedMonitorApi.items).mockResolvedValue({
+    items: [item],
+    page: 0,
+    pageSize: 20,
+    total: 45,
+    totalPages: 3,
+  })
   await act(async () => root.render(<VintedMonitorPage onManage={vi.fn()} />))
   await settle()
+
+  expect(vintedMonitorApi.items).toHaveBeenCalledWith({
+    favouriteCountOp: 'gt',
+    favouriteCount: 0,
+    page: 0,
+    pageSize: 20,
+  })
 
   expect(container.textContent).toContain('图片')
   expect(container.textContent).toContain('Fixture 商品标题')
   expect(container.textContent).toContain('5 分钟前更新')
-  const head = container.querySelector('[data-list-header]')?.textContent ?? ''
-  expect(head).toContain('采集时间')
-  expect(head).not.toContain('状态')
-  expect(document.querySelector('[aria-label="每页商品数"]')).toBeNull()
-  const buttonLabels = [...container.querySelectorAll('button')].map((b) =>
-    b.textContent?.trim(),
+  expect(container.textContent).toContain('共 45 件 / 第 1 / 3 页')
+  const headerRow = container.querySelector<HTMLElement>('[data-list-header]')
+  const bodyRow = container.querySelector<HTMLElement>('[data-row-id="item-1"]')
+  expect(headerRow?.textContent ?? '').toContain('采集时间')
+  expect(headerRow?.textContent ?? '').not.toContain('状态')
+  expect(headerRow?.style.gridTemplateColumns).toBe(bodyRow?.style.gridTemplateColumns)
+  expect(headerRow?.style.gridTemplateColumns).toContain('96px')
+
+  const sortWrap = container.querySelector<HTMLElement>('[data-sort="favourite"]')
+  const sortButton = sortWrap?.querySelector('button')
+  expect(sortWrap?.className).toContain('whitespace-nowrap')
+  expect(sortButton?.className).toContain('whitespace-nowrap')
+  expect(sortButton?.querySelectorAll(':scope > span').length).toBe(2)
+
+  expect(container.querySelector('nav[aria-label]')).not.toBeNull()
+  const pageSizeTrigger = container.querySelector<HTMLElement>(
+    '[role="combobox"][aria-label="每页商品数"]',
   )
-  expect(buttonLabels).not.toContain('上一页')
-  expect(buttonLabels).not.toContain('下一页')
+  expect(pageSizeTrigger).not.toBeNull()
+  expect(pageSizeTrigger?.textContent).toContain('20 条/页')
+
+  // Go to page 2
+  const page2Button = [...container.querySelectorAll('button')].find(
+    (entry) => entry.textContent?.trim() === '2',
+  )
+  expect(page2Button).toBeDefined()
+  await clickElement(page2Button!)
+  await settle()
+  expect(vintedMonitorApi.items).toHaveBeenLastCalledWith({
+    favouriteCountOp: 'gt',
+    favouriteCount: 0,
+    page: 1,
+    pageSize: 20,
+  })
+
+  // Switch pageSize from 20 to 50 -> resets to page 0
+  await clickElement(pageSizeTrigger!)
+  const option20 = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (entry) => entry.textContent?.includes('20 条/页'),
+  )
+  const option50 = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (entry) => entry.textContent?.includes('50 条/页'),
+  )
+  expect(option20).toBeDefined()
+  expect(option50).toBeDefined()
+  await clickElement(option50!)
+  await settle()
+  expect(vintedMonitorApi.items).toHaveBeenLastCalledWith({
+    favouriteCountOp: 'gt',
+    favouriteCount: 0,
+    page: 0,
+    pageSize: 50,
+  })
+
+  // Clear filters removes default > 0 filter
+  await click('清除')
+  await settle()
+  expect(vintedMonitorApi.items).toHaveBeenLastCalledWith({
+    page: 0,
+    pageSize: 50,
+  })
 
   const checkbox = container.querySelector<HTMLInputElement>(
     '[data-row-id="item-1"] input[type="checkbox"]',
@@ -223,15 +294,86 @@ it('renders DataList without pagination controls or status column, and opens Bul
   expect(bar?.getAttribute('data-state')).toBe('open')
   expect(bar?.textContent).toContain('删除归档')
 
-  const row = container.querySelector<HTMLElement>('[data-row-id="item-1"]')!
-  await clickElement(row)
+  await clickElement(bodyRow!)
   const peek = container.querySelector('[data-peek]')
-  expect(peek?.previousElementSibling?.contains(row)).toBe(true)
+  expect(peek?.previousElementSibling?.contains(bodyRow!)).toBe(true)
   expect(peek?.textContent).toContain('经典法式风衣')
 
   await click('监控配置 / 1')
   expect(document.body.textContent).toContain('1 个采集任务')
   expect(document.body.textContent).toContain('Fixture 监控')
+})
+
+it('shows coalesced error notifications, banner, and inline monitor dialog failures without backlog spam', async () => {
+  vi.mocked(vintedMonitorApi.monitors).mockResolvedValue({
+    items: [
+      {
+        id: 'monitor-1',
+        name: 'Fixture 监控',
+        searchUrl: 'https://www.vinted.fr/catalog?search_text=fixture',
+        kind: 'catalog',
+        host: 'www.vinted.fr',
+        userId: null,
+        proxyId: null,
+        intervalMinutes: 10,
+        maxPages: 3,
+        perPage: 20,
+        enabled: true,
+        createdAt: new Date(now - 86_400_000).toISOString(),
+        updatedAt: new Date(now - 86_400_000).toISOString(),
+        lastRunAt: new Date(now - 60_000).toISOString(),
+        lastStatus: 'failed',
+        lastError: '代理连接失败',
+        consecutiveFailures: 9,
+        firstFailureAt: new Date(now - 7_200_000).toISOString(),
+        lastFailureAt: new Date(now - 60_000).toISOString(),
+      },
+      {
+        id: 'monitor-2',
+        name: 'Zara 监控',
+        searchUrl: 'https://www.vinted.fr/catalog?search_text=zara',
+        kind: 'catalog',
+        host: 'www.vinted.fr',
+        userId: null,
+        proxyId: null,
+        intervalMinutes: 10,
+        maxPages: 3,
+        perPage: 20,
+        enabled: true,
+        createdAt: new Date(now - 86_400_000).toISOString(),
+        updatedAt: new Date(now - 86_400_000).toISOString(),
+        lastRunAt: new Date(now - 30_000).toISOString(),
+        lastStatus: 'failed',
+        lastError: '请求过于频繁 (429)',
+        consecutiveFailures: 4,
+        firstFailureAt: new Date(now - 3_600_000).toISOString(),
+        lastFailureAt: new Date(now - 30_000).toISOString(),
+      },
+    ],
+    total: 2,
+    itemCounts: { 'monitor-1': 1, 'monitor-2': 0 },
+    storageDurable: true,
+  })
+  await act(async () => root.render(<VintedMonitorPage onManage={vi.fn()} />))
+  await settle()
+
+  const toasts = useToastStore.getState().items
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]?.title).toContain('2 个 Vinted 监控持续异常（累计失败 13 次）')
+  expect(container.textContent).toContain('2 异常')
+  expect(container.textContent).toContain('当前有 2 个监控配置持续异常（累计失败 13 次）')
+
+  await click('查看异常配置')
+  expect(document.body.textContent).toContain('连续失败 9 次：代理连接失败')
+  expect(document.body.textContent).toContain('仅异常 (2)')
+  const closeDialogButton = document.body.querySelector<HTMLButtonElement>(
+    '[role="dialog"] button[aria-label]',
+  )
+  expect(closeDialogButton).not.toBeNull()
+  await clickElement(closeDialogButton!)
+
+  await click('暂不提醒')
+  expect(container.textContent).not.toContain('当前有 2 个监控配置持续异常')
 })
 
 it('keeps favourite-count filtering visible without control labels or a more-filters menu', async () => {

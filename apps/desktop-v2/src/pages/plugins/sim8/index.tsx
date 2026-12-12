@@ -86,6 +86,9 @@ const TAB_ITEMS: { value: Tab; label: string }[] = [
   { value: 'settings', label: '设置' },
 ]
 const ORDER_PAGE_LIMIT = 200
+const SIM8_FIELD_RING = 'ring-1 ring-inset ring-stroke-soft-200'
+const SIM8_SELECT_RING =
+  '[&_[role=combobox]]:ring-1 [&_[role=combobox]]:ring-inset [&_[role=combobox]]:ring-stroke-soft-200'
 const ACCOUNT_CAPABILITY = 'account.pool'
 const ACCOUNT_METHODS = ['vinted.accounts.list', 'vinted.accounts.save']
 
@@ -1140,7 +1143,7 @@ function BuyTab({
   return (
     <div className="grid min-w-0 items-start gap-3 xl:grid-cols-[minmax(0,1.15fr)_minmax(300px,.85fr)]">
       <section className="flex min-w-0 flex-col gap-3">
-        <section className="flex min-w-0 flex-col gap-4 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+        <section className="tile flex min-w-0 flex-col gap-4 p-4">
           <div className="flex flex-col gap-0.5">
             <h2 className="m-0 text-panel-title text-text-strong-950">选择项目</h2>
             <p className="m-0 text-help text-text-sub-600">
@@ -1149,6 +1152,7 @@ function BuyTab({
           </div>
           <div className="grid min-w-0 gap-3 sm:grid-cols-2">
             <Select
+              className={SIM8_SELECT_RING}
               label="项目分类"
               size="xsmall"
               value={category}
@@ -1159,6 +1163,7 @@ function BuyTab({
               }))}
             />
             <Select
+              className={SIM8_SELECT_RING}
               label="卡类型"
               size="xsmall"
               value={type}
@@ -1166,6 +1171,7 @@ function BuyTab({
               options={APP_TYPES.map((item) => ({ value: item.value, label: item.label }))}
             />
             <PluginSearch
+              className={SIM8_FIELD_RING}
               wrapperClassName="sm:col-span-2"
               label="搜索项目"
               value={search}
@@ -1173,7 +1179,7 @@ function BuyTab({
               placeholder="按项目名搜索"
             />
             <Select
-              className="sm:col-span-2"
+              className={`sm:col-span-2 ${SIM8_SELECT_RING}`}
               label="项目"
               size="xsmall"
               value={appId}
@@ -1209,7 +1215,7 @@ function BuyTab({
             </p>
           )}
         </section>
-        <section className="flex min-w-0 flex-col gap-4 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+        <section className="tile flex min-w-0 flex-col gap-4 p-4">
           <div className="flex flex-col gap-0.5">
             <h2 className="m-0 text-panel-title text-text-strong-950">数量与号源</h2>
             <p className="m-0 text-help text-text-sub-600">
@@ -1218,6 +1224,7 @@ function BuyTab({
           </div>
           <div className="grid min-w-0 gap-3 sm:grid-cols-2">
             <Select
+              className={SIM8_SELECT_RING}
               label="有效期"
               size="xsmall"
               value={expiry}
@@ -1228,6 +1235,7 @@ function BuyTab({
               }))}
             />
             <Input
+              className={SIM8_FIELD_RING}
               inputSize="xsmall"
               label="购买数量"
               inputMode="numeric"
@@ -1236,6 +1244,7 @@ function BuyTab({
               hint={valid ? '一次最多 50000 个' : '请输入 1 到 50000 之间的整数'}
             />
             <Input
+              className={SIM8_FIELD_RING}
               inputSize="xsmall"
               label="指定前缀"
               placeholder="1415,1416"
@@ -1243,6 +1252,7 @@ function BuyTab({
               onChange={(event) => setPrefix(event.target.value)}
             />
             <Input
+              className={SIM8_FIELD_RING}
               inputSize="xsmall"
               label="排除前缀"
               placeholder="1417"
@@ -1303,7 +1313,7 @@ function BuyTab({
         </section>
       </section>
       <aside className="flex min-h-0 min-w-0 flex-col gap-3">
-        <section className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+        <section className="tile p-4">
           <h2 className="m-0 text-panel-title text-text-strong-950">订单摘要</h2>
           <dl className="m-0 mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-secondary">
             <dt className="m-0 text-text-soft-400">项目</dt>
@@ -1331,7 +1341,7 @@ function BuyTab({
           </div>
         </section>
         {prefixes && (
-          <section className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+          <section className="tile p-4">
             <h2 className="m-0 text-panel-title text-text-strong-950">
               可用前缀 / {prefixes.num} 个号源
             </h2>
@@ -1351,7 +1361,7 @@ function BuyTab({
           </section>
         )}
         {queued && (
-          <section className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+          <section className="tile p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="m-0 text-panel-title text-text-strong-950">
                 后分配订单已提交
@@ -1368,7 +1378,7 @@ function BuyTab({
           </section>
         )}
         {result && (
-          <section className="min-h-0 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+          <section className="tile min-h-0 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="m-0 text-panel-title text-text-strong-950">
                 购买结果 / {result.total} 个
@@ -1906,9 +1916,10 @@ function FilterTab({ disabled }: { disabled: boolean }) {
   const id = Number(orderId.trim())
   return (
     <div className="grid min-h-0 gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(280px,.75fr)]">
-      <section className="flex min-w-0 flex-col gap-3 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+      <section className="tile flex min-w-0 flex-col gap-3 p-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <Select
+            className={SIM8_SELECT_RING}
             label="检测项目"
             size="xsmall"
             value={appId}
@@ -1919,6 +1930,7 @@ function FilterTab({ disabled }: { disabled: boolean }) {
             }))}
           />
           <Input
+            className={SIM8_FIELD_RING}
             inputSize="xsmall"
             label="地区代码"
             value={code}
@@ -1932,6 +1944,7 @@ function FilterTab({ disabled }: { disabled: boolean }) {
           </p>
         )}
         <Textarea
+          className={SIM8_FIELD_RING}
           label="号码列表"
           rows={8}
           placeholder="每行一个号码，需包含国家区号"
@@ -1954,9 +1967,10 @@ function FilterTab({ disabled }: { disabled: boolean }) {
         </Button>
       </section>
       <div className="flex min-w-0 flex-col gap-3">
-        <div className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+        <div className="tile p-4">
           <PluginFilterRow label="查找检测订单">
             <Input
+              className={SIM8_FIELD_RING}
               inputSize="xsmall"
               wrapperClassName="min-w-[144px] flex-1"
               label="检测订单 ID"
@@ -1975,7 +1989,7 @@ function FilterTab({ disabled }: { disabled: boolean }) {
           </PluginFilterRow>
         </div>
         {detail && (
-          <section className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+          <section className="tile p-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="m-0 text-panel-title text-text-strong-950">
                 检测订单 {detail.orderId}
@@ -2068,7 +2082,7 @@ function ExpiryTab({
     if (!disabled && isNativeRaccoon()) void refresh()
   }, [disabled, refresh])
   return (
-    <section className="flex min-h-0 flex-1 flex-col gap-3 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+    <section className="tile flex min-h-0 flex-1 flex-col gap-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="m-0 text-panel-title text-text-strong-950">号码到期提醒</h2>
@@ -2187,9 +2201,10 @@ function SettingsTab({
   return (
     <>
       <div className="grid min-h-0 gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(280px,.75fr)]">
-        <section className="flex min-w-0 flex-col gap-3 rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+        <section className="tile flex min-w-0 flex-col gap-3 p-4">
           <h2 className="m-0 text-panel-title text-text-strong-950">SIM8 接口</h2>
           <Input
+            className={SIM8_FIELD_RING}
             inputSize="xsmall"
             label="接口地址"
             technical
@@ -2198,6 +2213,7 @@ function SettingsTab({
             placeholder="https://api.cc"
           />
           <Input
+            className={SIM8_FIELD_RING}
             inputSize="xsmall"
             label="API Token"
             secret
@@ -2245,7 +2261,7 @@ function SettingsTab({
             )}
           </div>
         </section>
-        <section className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+        <section className="tile p-4">
           <h2 className="m-0 text-panel-title text-text-strong-950">账号状态</h2>
           {config?.profile ? (
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-secondary">

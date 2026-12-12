@@ -196,8 +196,6 @@ pub trait EngineHost: Send + Sync + 'static {
     ) -> BoxFuture<'a, ()>;
     /// Fail if required proxy resolution fails. None explicitly means direct.
     fn resolve_proxy<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Option<String>>;
-    /// Upstream helper person fields, scoped to the Profile.
-    fn autofill<'a>(&'a self, id: &'a str, field: &'a str) -> BoxFuture<'a, String>;
     /// Release only this worker's lease when changing profiles or finishing.
     fn release_profile<'a>(&'a self, worker: usize, id: &'a str) -> BoxFuture<'a, ()>;
 }

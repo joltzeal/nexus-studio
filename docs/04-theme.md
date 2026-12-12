@@ -24,7 +24,7 @@
 - **macOS**：采用 `titleBarStyle: Overlay`、隐藏系统标题文字并固定原生红绿灯坐标，WebView 画布延伸至窗口顶部，主壳层通过 `shellPadClass()` 预留 `38px` 顶部内边距；顶部与工作台底板统一使用 `--bg-canvas`，不额外绘制独立深浅色标题条。空白处拖动与双击缩放由 `dragWindow.ts` 控制，按钮、输入框与弹层菜单不误触拖窗。Rust 在创建窗口前还会将编译期内嵌的 `tauri.v2.conf.json` 主窗口装饰同步写入 Tauri context，防止长驻开发 CLI 缓存旧配置导致双标题栏叠加。
 - **Windows / Linux**：Rust `setup` 移除 `v2` 主窗口系统标题条，由前端挂载 `ShellWindowControls` 提供最小化、最大化/还原与关闭按钮；窗口关闭默认隐藏窗口并保留托盘/Dock 驻留，「设置 → 常规」提供带未保存更改守卫的主动退出动作。
 - **`capabilities/window-chrome.json`**：仅向主窗口与自动化辅助窗口授予拖动、最小化、最大化切换与窗口主题同步权限。
-- **明暗极性与多主题预设双维解耦**：根节点保持 `data-theme="light"` / `data-theme="dark"` 仅表达明暗极性（`@custom-variant dark`、`color-scheme`、原生标题栏同步与暗色 `.page-ground` 实底覆盖全部复用），通过 `data-theme-preset`（`default` / `graphite` / `ocean` / `forest` / `sand`，存于 `localStorage` 键 `shardx.themePreset`）叠加 5 套成对浅/深色角色调色板；`index.html` 声明 `<meta name="color-scheme" content="light dark">` 并在首屏内联脚本同步注入 `data-theme` 与 `data-theme-preset` 防止首帧闪烁。原生入口挂载 `NativeThemeSync` 将浅色/深色选择同步至原生窗口外观（跟随系统时调用 `setTheme(null)`），并通过 `storage` 事件在主窗口与 `syncPanel` / `helperPanel` / `fleet` 辅助悬浮窗间实时同步明暗模式与主题预设。可在「设置 → 外观」或 `Mod+K` 命令面板（`更换主题` / `切换主题风格`）切换。
+- **明暗极性与多主题预设双维解耦**：根节点保持 `data-theme="light"` / `data-theme="dark"` 仅表达明暗极性（`@custom-variant dark`、`color-scheme`、原生标题栏同步与暗色 `.page-ground` 实底覆盖全部复用），通过 `data-theme-preset`（`default` / `graphite` / `ocean` / `forest` / `sand`，存于 `localStorage` 键 `shardx.themePreset`）叠加 5 套成对浅/深色角色调色板；`index.html` 声明 `<meta name="color-scheme" content="light dark">` 并在首屏内联脚本同步注入 `data-theme` 与 `data-theme-preset` 防止首帧闪烁。原生入口挂载 `NativeThemeSync` 将浅色/深色选择同步至原生窗口外观（跟随系统时调用 `setTheme(null)`），并通过 `storage` 事件在主窗口与 `syncPanel` / `fleet` 辅助悬浮窗间实时同步明暗模式与主题预设。可在「设置 → 外观」或 `Mod+K` 命令面板（`更换主题` / `切换主题风格`）切换。
 
 ## 色彩、字体与尺度规范
 

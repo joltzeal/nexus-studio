@@ -147,6 +147,8 @@ it('renders themed HTML elements in the reader and removes active content', asyn
   await clickButton(message.subject)
 
   const body = document.querySelector('[role="region"][aria-label="邮件正文"]')
+  expect(body?.className).toContain('mail-html')
+  expect(body?.className).not.toContain('text-text-strong-950')
   expect(body?.querySelector('h2')?.textContent).toBe('邮件标题')
   expect(body?.querySelector('p strong')?.textContent).toBe('A & B')
   expect(body?.querySelector('p br')).not.toBeNull()

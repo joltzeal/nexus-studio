@@ -194,9 +194,6 @@ impl EngineHost for TestHost {
     fn resolve_proxy<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<String>> {
         refused()
     }
-    fn autofill<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, String> {
-        refused()
-    }
     fn release_profile<'a>(&'a self, _: usize, _: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }

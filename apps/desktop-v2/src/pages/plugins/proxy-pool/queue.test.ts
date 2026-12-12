@@ -34,4 +34,26 @@ describe('runBoundedQueue', () => {
     expect(maxActive).toBe(3)
     expect(settled).toBe(12)
   })
+
+  it('stops dequeuing remaining items when shouldContinue returns false', async () => {
+    const items = Array.from({ length: 10 }, (_, index) => index)
+    let keepRunning = true
+    const released: (() => void)[] = []
+    const started: number[] = []
+
+    const run = runBoundedQueue(items, {
+      concurrency: 2,
+      shouldContinue: () => keepRunning,
+      run: async (item) => {
+        started.push(item)
+        await new Promise<void>((resolve) => released.push(resolve))
+      },
+    })
+
+    expect(started).toEqual([0, 1])
+    keepRunning = false
+    released.splice(0).forEach((resolve) => resolve())
+    await run
+    expect(started).toEqual([0, 1])
+  })
 })

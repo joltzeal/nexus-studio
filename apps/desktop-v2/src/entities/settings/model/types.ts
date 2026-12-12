@@ -5,10 +5,6 @@ export type Settings = {
   screen_resolution_mode?: string | null;
   api_enabled?: boolean;
   api_port?: number;
-  /** Shard Helper: offer to fill forms a generated identity fits. */
-  helper_enabled?: boolean;
-  /** Which field kinds it reacts to. Empty means all of them. */
-  helper_triggers?: string[];
   /** Profile's camera is ShardBrowser's rather than the machine's. */
   camera_enabled?: boolean;
   /** The profile's name in the address bar and the window title. */
@@ -41,26 +37,6 @@ export type MigrationProgress = {
   percent: number;
   current: string;
 };
-
-/** The kinds the engine publishes. `label` is a translation key, not text —
- *  the settings page renders it through t(). */
-export const HELPER_KINDS: { value: string; label: string }[] = [
-  { value: "first_name",  label: "helperKinds.firstName" },
-  { value: "last_name",   label: "helperKinds.lastName" },
-  { value: "full_name",   label: "helperKinds.fullName" },
-  { value: "email",       label: "helperKinds.email" },
-  { value: "username",    label: "helperKinds.username" },
-  { value: "phone",       label: "helperKinds.phone" },
-  { value: "country",     label: "helperKinds.country" },
-  { value: "city",        label: "helperKinds.city" },
-  { value: "postal_code", label: "helperKinds.postalCode" },
-  { value: "street",      label: "helperKinds.street" },
-  { value: "birth_date",  label: "helperKinds.birthDate" },
-  { value: "birth_day",   label: "helperKinds.birthDay" },
-  { value: "birth_month", label: "helperKinds.birthMonth" },
-  { value: "birth_year",  label: "helperKinds.birthYear" },
-  { value: "gender",      label: "helperKinds.gender" },
-];
 
 export type ApiInfo = {
   enabled: boolean;

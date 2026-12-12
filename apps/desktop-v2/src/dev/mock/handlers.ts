@@ -746,12 +746,6 @@ export const handlers: Record<string, Handler> = {
   sync_stop: (_a, ctx) => { for (const id of Object.keys(ctx.state.running)) stopProcess(ctx.state, id); ctx.save(); return null; },
   sync_set_excluded: () => null,
   sync_close_panel: () => null,
-  helper_profiles: () => [],
-  helper_fields: () => null,
-  helper_fill: () => 0,
-  helper_show: () => null,
-  helper_close: () => null,
-  helper_dismiss: () => null,
   folder_rename: ({ old, new: next }, ctx) => {
     let n = 0;
     for (const id of ctx.state.order) {

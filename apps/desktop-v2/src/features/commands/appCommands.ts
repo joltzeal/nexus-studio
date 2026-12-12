@@ -92,7 +92,6 @@ export const SETTINGS_TABS: Record<SettingsTab, () => string> = {
   tags: () => t('settings.tabTags'),
   views: () => t('settings.tabViews'),
   api: () => t('settings.tabApi'),
-  helper: () => t('settings.tabHelper'),
   storage: () => t('settings.tabStorage'),
   sync: () => t('settings.tabSync'),
   other: () => t('settings.tabOther'),

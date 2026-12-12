@@ -5,7 +5,7 @@ import { ProxyPageLayout } from '../../../widgets/ProxyList/ProxyPageLayout'
 import { ProxyToolbarLayout } from '../../../widgets/ProxyList/ProxyToolbar'
 import { useProfileUi } from '../../../entities/profile'
 import { useHeldLoading } from '../../../shared/hooks/useHeldLoading'
-import { AddIcon, CloseIcon, CopyIcon, DeleteIcon, EditIcon, KeyIcon, NavProxiesIcon, RefreshIcon, SearchIcon } from '../../../shared/icons'
+import { AddIcon, CloseIcon, CopyIcon, DeleteIcon, EditIcon, KeyIcon, NavProxiesIcon, RefreshIcon, SearchIcon, StopIcon } from '../../../shared/icons'
 import { clip } from '../../../shared/lib/clipboard'
 import { useT } from '../../../shared/i18n'
 import { refocusPageFilter } from '../../../shared/lib/focus'
@@ -115,6 +115,7 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
   const [busy, setBusy] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [checkingIds, setCheckingIds] = useState<ReadonlySet<string> | null>(null)
+  const [stoppingCheck, setStoppingCheck] = useState(false)
   const [form, setForm] = useState<{ editing: ProxyRow | null } | null>(null)
   const [batchOpen, setBatchOpen] = useState(false)
   const [configOpen, setConfigOpen] = useState(false)
@@ -128,6 +129,7 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
   const profileRead = useRef(0)
   const mounted = useRef(false)
   const mutation = useRef(false)
+  const stopCheckRef = useRef(false)
   const hasRowsRef = useRef(false)
   hasRowsRef.current = rows.length > 0
 
@@ -135,6 +137,7 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
     mounted.current = true
     return () => {
       mounted.current = false
+      stopCheckRef.current = true
       sequence.current++
       profileRead.current++
     }
@@ -232,6 +235,12 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
     }
   }
 
+  function stopCheck() {
+    if (checkingIds === null || stopCheckRef.current) return
+    stopCheckRef.current = true
+    setStoppingCheck(true)
+  }
+
   async function check(candidates: readonly ProxyRow[], scheme: Scheme | null = null) {
     if (mutation.current || locked) return
     const ids = [...new Set(candidates.filter((row) => row.enabled).map((row) => row.id))]
@@ -240,11 +249,15 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
       toast.warn({ title: '请在桌面应用中检测代理', detail: '网页预览提供示例库存' })
       return
     }
+    stopCheckRef.current = false
+    setStoppingCheck(false)
     mutation.current = true
     setBusy(true)
     setError(null)
     const active = new Set<string>()
     setCheckingIds(new Set())
+    let started = 0
+    let passed = 0
     let failed = 0
     let unconfirmed = 0
     let lastError = ''
@@ -253,6 +266,7 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
       setRows((current) => current.map((item) => item.id === id ? row : item))
     }
     const worker = async (id: string) => {
+      started++
       active.add(id)
       if (mounted.current) setCheckingIds(new Set(active))
       try {
@@ -261,6 +275,8 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
           unconfirmed++
         } else if (!result.ok) {
           failed++
+        } else {
+          passed++
         }
         if (result.row) {
           updateRow(id, result.row)
@@ -282,20 +298,31 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
     try {
       await runBoundedQueue(ids, {
         concurrency: CHECK_CONCURRENCY,
-        shouldContinue: () => mounted.current,
+        shouldContinue: () => mounted.current && !stopCheckRef.current,
         run: worker,
       })
       if (!mounted.current) return
+      const stopped = stopCheckRef.current
       const readError = await latestRefresh.current()
       if (!mounted.current) return
-      const passed = ids.length - failed - unconfirmed
-      const title = `代理检测完成 / ${passed} 条通过${failed ? ` / ${failed} 条失败` : ''}${unconfirmed ? ` / ${unconfirmed} 条结果未确认` : ''}`
-      if (failed || unconfirmed || readError)
-        toast.warn({ title, detail: lastError || readError || (failed ? '打开代理详情查看失败原因' : '部分检测结果未保存，可重新检测') })
-      else toast.ok(title)
+      const detail =
+        lastError ||
+        readError ||
+        (failed ? '打开代理详情查看失败原因' : '部分检测结果未保存，可重新检测')
+      if (stopped) {
+        const title = `已停止批量检测 / 已检测 ${started}/${ids.length} 条，${passed} 条通过${failed ? ` / ${failed} 条失败` : ''}${unconfirmed ? ` / ${unconfirmed} 条结果未确认` : ''}`
+        if (failed || unconfirmed || readError) toast.warn({ title, detail })
+        else toast.info(title)
+      } else {
+        const title = `代理检测完成 / ${passed} 条通过${failed ? ` / ${failed} 条失败` : ''}${unconfirmed ? ` / ${unconfirmed} 条结果未确认` : ''}`
+        if (failed || unconfirmed || readError) toast.warn({ title, detail })
+        else toast.ok(title)
+      }
     } finally {
+      stopCheckRef.current = false
       mutation.current = false
       if (mounted.current) {
+        setStoppingCheck(false)
         setBusy(false)
         setCheckingIds(null)
       }
@@ -306,8 +333,7 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
   const selectedRows = rows.filter((row) => selected.has(row.id))
   const selectedIds = selectedRows.map((row) => row.id)
   const canDeleteSelection = selectedRows.length > 0
-  const batchRows = selectedRows.length > 0 ? selectedRows : rows
-  const canCheckBatch = batchRows.some((row) => row.enabled)
+  const canCheckSelection = selectedRows.some((row) => row.enabled)
   const shownSelection = useLatched(selectedIds.length > 0 ? selectedIds.length : null)
   const bottomInset = useListEndRoom(selectedIds.length > 0)
   const firstLoad = useHeldLoading(loading && config === null)
@@ -442,18 +468,17 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
               </Tooltip>
             )}
             {!empty && list.display}
-            {!empty && (
+            {checkingIds !== null && (
               <Button
                 size="xsmall"
                 mode="stroke"
-                variant="neutral"
-                disabled={locked || !canCheckBatch}
-                isLoading={checkingIds !== null}
-                aria-description={selected.size > 0 ? '检测选中的启用代理' : '检测全部筛选结果中的启用代理'}
-                leftIcon={<RefreshIcon className="size-3.5" />}
-                onClick={() => { void check(batchRows) }}
+                variant="error"
+                disabled={stoppingCheck}
+                isLoading={stoppingCheck}
+                leftIcon={<StopIcon className="size-3.5" />}
+                onClick={stopCheck}
               >
-                批量检测
+                {stoppingCheck ? '正在停止…' : '停止检测'}
               </Button>
             )}
             <HeaderMenu
@@ -461,11 +486,11 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
               items={[
                 { label: '刷新', icon: <RefreshIcon className="size-3.5" />, disabled: locked, onSelect: () => { void refresh(); void refreshProfiles() } },
                 ...(native ? [{ label: providersAvailable ? '代理服务商' : '代理服务商（需更新插件）', disabled: locked || !providersAvailable, onSelect: () => setProviderPanel({}) }] : []),
-                { label: '批量添加', disabled: locked, onSelect: () => setBatchOpen(true) },
                 { label: 'Clash 订阅', disabled: locked, onSelect: () => setSubscriptionsOpen(true) },
                 { label: '配置', disabled: locked || !config, onSelect: () => setConfigOpen(true) },
               ]}
             />
+            <Button size="xsmall" mode="stroke" variant="neutral" disabled={locked} onClick={() => setBatchOpen(true)}>批量添加</Button>
             <Button size="xsmall" mode="filled" variant="primary" leftIcon={<AddIcon className="size-3.5" />} disabled={locked} onClick={() => setForm({ editing: null })}>添加代理</Button>
           </ProxyToolbarLayout>
         }
@@ -485,7 +510,11 @@ function ProxyPoolInventory({ native, canReadHistory, canReadFacets, providersAv
               {(narrow) => (
                 <>
                   <span className="mr-1.5 text-secondary font-medium text-text-strong-950 tabular-nums">{t('bulkActionsBar.selectedCount', { n: shownSelection ?? 0 })}</span>
-                  <BulkAction label="检测选中" icon={<RefreshIcon className="size-3.5" />} narrow={narrow} keepLabel disabled={locked || !canCheckBatch} onClick={() => { void check(selectedRows) }} />
+                  {checkingIds !== null ? (
+                    <BulkAction label={stoppingCheck ? '正在停止…' : '停止检测'} icon={<StopIcon className="size-3.5" />} narrow={narrow} danger keepLabel disabled={stoppingCheck} onClick={stopCheck} />
+                  ) : (
+                    <BulkAction label="检测选中" icon={<RefreshIcon className="size-3.5" />} narrow={narrow} keepLabel disabled={locked || !canCheckSelection} onClick={() => { void check(selectedRows) }} />
+                  )}
                   <BulkAction label="复制 URL" icon={<CopyIcon className="size-3.5" />} narrow={narrow} disabled={locked} onClick={() => setUrls({ ids: selectedIds, scheme: null })} />
                   <BulkAction label="加入订阅" icon={<AddIcon className="size-3.5" />} narrow={narrow} disabled={locked} onClick={() => setSubscriptionsOpen(true)} />
                   <BulkAction label="删除" icon={<DeleteIcon className="size-3.5" />} narrow={narrow} danger keepLabel disabled={locked || !canDeleteSelection} onClick={() => setDeleting(selectedIds)} />

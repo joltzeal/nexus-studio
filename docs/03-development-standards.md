@@ -175,7 +175,7 @@ Do Not Track 和最大化合入初始表单，由原有 `show` 同时建立 `dra
 默认值读取失败时当前表单展示错误，可关闭后重新打开；设置页也提供重新读取入口。
 
 界面语言用于已接入的上游翻译组件，Raccoon 专用设置文案当前使用中文。
-内部自动化已接入 HTTP API/MCP 设置及 ShardBrowser 原生助手入口，具体范围与
+内部自动化已接入 HTTP API/MCP 设置，浏览器表单填充助手（「设置 → 助手」及 `browser_automation_helper_*`）已移除，具体范围与
 实际证据见[浏览器接入](05-browser-integration.md)和[质量记录](09-quality-and-testing.md)。
 云同步和团队服务继续显示各自未接入说明。
 ShardBrowser 专属的扩展库、Profile 模板、附加启动参数与允许清单、可选 Profile 密码密封

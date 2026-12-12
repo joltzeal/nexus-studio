@@ -1,4 +1,4 @@
-// Bundle and helper protocol adapted from ProxyShard/ShardBrowser, MIT,
+// Bundle protocol adapted from ProxyShard/ShardBrowser, MIT,
 // commit 99e780e2e685e5b3b5357c5baee8796e10b3ce1e. See engine/LICENSE.upstream.
 use super::engine::{self, cdp, host::*, model::Project, runner, wasm};
 use super::store::{
@@ -28,8 +28,6 @@ pub struct AutomationService {
     editor_sessions: Mutex<HashMap<String, CdpEndpoint>>,
     module_gate: tokio::sync::Mutex<()>,
     verified: Mutex<HashMap<String, EngineCapabilities>>,
-    helper_offers: Mutex<HashMap<String, Value>>,
-    helper_dismissed: Mutex<HashMap<String, String>>,
     host_jobs: Mutex<HashMap<String, Arc<AtomicUsize>>>,
 }
 
@@ -472,7 +470,7 @@ impl AutomationService {
                 }
             }
         }
-        super::helper::shutdown();
+        super::sync_bus::shutdown();
     }
     pub async fn list_projects(&self, connection: String) -> BrowserResult<Vec<Project>> {
         let store = self.store.clone();
@@ -602,8 +600,6 @@ impl AutomationService {
             editor_sessions: Mutex::new(HashMap::new()),
             module_gate: tokio::sync::Mutex::new(()),
             verified: Mutex::new(HashMap::new()),
-            helper_offers: Mutex::new(HashMap::new()),
-            helper_dismissed: Mutex::new(HashMap::new()),
             host_jobs: Mutex::new(HashMap::new()),
         }))
     }
@@ -1206,149 +1202,6 @@ impl AutomationService {
             Ok(value)
         })
         .await
-    }
-
-    fn helper_key(connection: &str, profile: &str) -> String {
-        json!([connection, profile]).to_string()
-    }
-
-    /// A report is the same offer while it asks for the same field kinds.
-    /// Positions move when the page scrolls, so they must not keep an offer
-    /// alive after the operator dismissed the panel.
-    fn helper_offer_key(report: &Value) -> String {
-        let mut kinds = report["fields"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|field| field["kind"].as_str())
-            .collect::<Vec<_>>();
-        kinds.sort_unstable();
-        kinds.join(",")
-    }
-
-    /// The native kernel bus submits its generated offer here. Reports are
-    /// instance-scoped and must be invalidated when that bus connection closes.
-    pub fn helper_report(
-        &self,
-        connection: &str,
-        profile: &str,
-        report: Option<Value>,
-    ) -> BrowserResult<()> {
-        self.require_profile(connection, profile)?;
-        let key = Self::helper_key(connection, profile);
-        let mut offers = self.helper_offers.lock().map_err(storage_error)?;
-        match report {
-            Some(report) => {
-                let fields = report["fields"]
-                    .as_array()
-                    .ok_or_else(|| invalid("Invalid kernel helper report"))?;
-                if fields.len() > 500
-                    || fields.iter().any(|field| {
-                        !field["kind"].is_string()
-                            || !field["select"].is_boolean()
-                            || field["x"].as_f64().is_none()
-                            || field["y"].as_f64().is_none()
-                    })
-                {
-                    return Err(invalid("Invalid kernel helper fields"));
-                }
-                offers.insert(key, report);
-            }
-            None => {
-                offers.remove(&key);
-            }
-        }
-        Ok(())
-    }
-
-    pub async fn helper_fields(
-        self: &Arc<Self>,
-        _app: tauri::AppHandle,
-        connection: &str,
-        profile: &str,
-    ) -> BrowserResult<Value> {
-        self.require_profile(connection, profile)?;
-        Ok(self
-            .helper_offers
-            .lock()
-            .map_err(storage_error)?
-            .get(&Self::helper_key(connection, profile))
-            .cloned()
-            .unwrap_or(Value::Null))
-    }
-
-    pub async fn helper_profiles(
-        self: &Arc<Self>,
-        _app: tauri::AppHandle,
-        connection: &str,
-    ) -> BrowserResult<Vec<String>> {
-        self.store.require_connection(connection)?;
-        let offers = self.helper_offers.lock().map_err(storage_error)?;
-        let dismissed = self.helper_dismissed.lock().map_err(storage_error)?;
-        let mut profiles = Vec::new();
-        for (key, offer) in offers.iter() {
-            let binding: Vec<String> = serde_json::from_str(key).map_err(storage_error)?;
-            if binding.first().map(String::as_str) == Some(connection)
-                && offer["fields"]
-                    .as_array()
-                    .is_some_and(|fields| !fields.is_empty())
-                && dismissed.get(key) != Some(&Self::helper_offer_key(offer))
-                && let Some(profile) = binding.get(1)
-            {
-                profiles.push(profile.clone());
-            }
-        }
-        Ok(profiles)
-    }
-
-    pub async fn helper_fill(
-        self: &Arc<Self>,
-        _app: tauri::AppHandle,
-        connection: &str,
-        profile: &str,
-    ) -> BrowserResult<usize> {
-        let record = self.require_profile(connection, profile)?;
-        if record.binding.provider_id != BrowserProviderId::ShardBrowser {
-            return Err(BrowserError::unsupported(
-                "This Provider has no native generated-person helper protocol",
-            ));
-        }
-        let _gate = self.editor_gate.lock().await;
-        let owner = Self::editor_owner(connection);
-        self.windows.acquire_agent_window(profile, &owner)?;
-        let filled = super::helper::fill(connection, profile);
-        let attached = self
-            .editor_sessions
-            .lock()
-            .map_err(storage_error)?
-            .contains_key(&Self::editor_scope(connection).resource_key(profile));
-        if !attached {
-            self.windows.release_agent_window(profile, &owner)?;
-        }
-        filled
-    }
-
-    pub async fn helper_dismiss(
-        self: &Arc<Self>,
-        _app: tauri::AppHandle,
-        connection: &str,
-        profile: &str,
-    ) -> BrowserResult<()> {
-        self.require_profile(connection, profile)?;
-        let key = Self::helper_key(connection, profile);
-        let report = self
-            .helper_offers
-            .lock()
-            .map_err(storage_error)?
-            .get(&key)
-            .cloned();
-        if let Some(report) = report {
-            self.helper_dismissed
-                .lock()
-                .map_err(storage_error)?
-                .insert(key, Self::helper_offer_key(&report));
-        }
-        Ok(())
     }
 
     pub async fn launch(
@@ -2783,24 +2636,6 @@ impl EngineHost for RaccoonHost {
         })
     }
 
-    fn autofill<'a>(&'a self, id: &'a str, field: &'a str) -> BoxFuture<'a, String> {
-        Box::pin(async move {
-            self.service
-                .require_profile(&self.scope.connection_id, id)?;
-            let key = AutomationService::helper_key(&self.scope.connection_id, id);
-            let offers = self.service.helper_offers.lock().map_err(storage_error)?;
-            let offer = offers.get(&key).context(
-                "The fill helper has nothing to offer yet; open a page with a form first",
-            )?;
-            offer["fields"]
-                .as_array()
-                .and_then(|fields| fields.iter().find(|entry| entry["kind"] == field))
-                .and_then(|entry| entry["value"].as_str())
-                .map(str::to_owned)
-                .ok_or_else(|| anyhow!("This helper offer has no requested person field"))
-        })
-    }
-
     fn release_profile<'a>(&'a self, worker: usize, id: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let id = id.to_owned();
@@ -2844,7 +2679,7 @@ pub fn initialize(app: &mut tauri::App) -> Result<()> {
     let database = crate::core::workspace_paths::database_path(&root);
     let windows = app.state::<Arc<WindowService>>().inner().clone();
     let service = AutomationService::new(database, root, windows)?;
-    super::helper::initialize(&service)?;
+    super::sync_bus::initialize(&service)?;
     app.manage(service);
     Ok(())
 }

@@ -47,13 +47,14 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function open(editing: ProviderSubscription | null) {
+async function open(editing: ProviderSubscription | null, providerId?: string, providerName = 'Decodo') {
   await act(async () =>
     root.render(
       <ManualProviderSubscriptionDialog
         accountId={accountId}
-        providerName="Decodo"
-        products={['datacenter', 'isp']}
+        providerId={providerId}
+        providerName={providerName}
+        products={['datacenter', 'isp', 'residential']}
         editing={editing}
         onClose={vi.fn()}
         onSaved={onSaved}
@@ -205,4 +206,59 @@ it('renews the same subscription and allows changing protocol without replacing 
     expiresAt: new Date(2026, 11, 23, 9, 0, 0, 0).toISOString(),
   })
   expect(payload).not.toHaveProperty('text')
+})
+
+it('defaults Webshare manual subscriptions to multiline text paste and submits host:port:user:pass lines', async () => {
+  await open(null, 'webshare', 'Webshare')
+  await input('input[type="text"]', 'Webshare 静态列表')
+  await pickExpiryDateTime(2026, 12, 22, '13', '10')
+  const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!
+  expect(textarea).toBeTruthy()
+  const text = '203.0.113.10:6367:demo_user:demo_pass\n203.0.113.11:6368:demo_user2:demo_pass2'
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+      textarea,
+      text,
+    )
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await save()
+  expect(native.invoke).toHaveBeenCalledWith(
+    'plugin_call',
+    expect.objectContaining({
+      input: expect.objectContaining({
+        method: 'proxy.providerSubscriptions.manual',
+        payload: expect.objectContaining({
+          accountId,
+          name: 'Webshare 静态列表',
+          text,
+        }),
+      }),
+    }),
+  )
+})
+
+it('rejects pasted text above 1000 lines before calling the plugin', async () => {
+  await open(null)
+  await input('input[type="text"]', 'Decodo 数据中心')
+  await pickExpiryDateTime(2026, 12, 22, '13', '10')
+  const tab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+    (item) => item.textContent === '粘贴多行文本',
+  )!
+  await act(async () => tab.click())
+  const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!
+  const text = Array.from(
+    { length: 1001 },
+    (_, index) => `dc.example.test:${8000 + index}:u:p`,
+  ).join('\n')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+      textarea,
+      text,
+    )
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await save()
+  expect(document.body.textContent).toContain('最多包含 1000 条代理')
+  expect(native.invoke).not.toHaveBeenCalled()
 })

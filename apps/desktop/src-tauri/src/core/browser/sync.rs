@@ -1,5 +1,5 @@
 use super::provider::BrowserResult;
-use crate::core::automation::helper;
+use crate::core::automation::sync_bus;
 use crate::core::window_service::WindowService;
 use serde_json::json;
 use std::sync::Arc;
@@ -19,7 +19,7 @@ pub async fn browser_sync_start(
         suffix.truncate(12);
         format!("fleet-{suffix}")
     });
-    helper::validate_group_name(&group)?;
+    sync_bus::validate_group_name(&group)?;
     let service = Arc::clone(&state);
     let launch_group = group.clone();
     let ids = profile_ids.clone();
@@ -44,8 +44,8 @@ pub async fn browser_sync_start(
 pub fn browser_sync_status(
     group: String,
     connection_id: Option<String>,
-) -> BrowserResult<helper::GroupStatus> {
-    helper::status_scoped(connection_id.as_deref(), &group)
+) -> BrowserResult<sync_bus::GroupStatus> {
+    sync_bus::status_scoped(connection_id.as_deref(), &group)
 }
 
 #[tauri::command]
@@ -54,14 +54,14 @@ pub fn browser_sync_set_paused(
     paused: bool,
     connection_id: Option<String>,
 ) -> BrowserResult<()> {
-    helper::set_paused_scoped(connection_id.as_deref(), &group, paused)
+    sync_bus::set_paused_scoped(connection_id.as_deref(), &group, paused)
 }
 
 #[tauri::command]
 pub fn browser_sync_arrange(
     app: tauri::AppHandle,
     group: String,
-    layout: helper::Layout,
+    layout: sync_bus::Layout,
     connection_id: Option<String>,
 ) -> BrowserResult<()> {
     let monitor = app
@@ -72,7 +72,7 @@ pub fn browser_sync_arrange(
     let position = monitor.position().to_logical::<i32>(scale);
     let size = monitor.size().to_logical::<i32>(scale);
     let top = if cfg!(target_os = "macos") { 28 } else { 0 };
-    helper::arrange_scoped(
+    sync_bus::arrange_scoped(
         connection_id.as_deref(),
         &group,
         layout,
@@ -82,7 +82,7 @@ pub fn browser_sync_arrange(
 
 #[tauri::command]
 pub fn browser_sync_stop(group: String, connection_id: Option<String>) -> BrowserResult<()> {
-    helper::stop_scoped(connection_id.as_deref(), &group)
+    sync_bus::stop_scoped(connection_id.as_deref(), &group)
 }
 
 #[tauri::command]
@@ -92,7 +92,7 @@ pub fn browser_sync_set_excluded(
     excluded: bool,
     connection_id: Option<String>,
 ) -> BrowserResult<()> {
-    helper::set_excluded_scoped(connection_id.as_deref(), &group, &profile, excluded)
+    sync_bus::set_excluded_scoped(connection_id.as_deref(), &group, &profile, excluded)
 }
 
 #[tauri::command]

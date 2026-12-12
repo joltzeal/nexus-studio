@@ -386,6 +386,7 @@ export function ProvidersDialog({
       {editor?.kind === 'manual' && (
         <ManualProviderSubscriptionDialog
           accountId={editor.accountId}
+          providerId={editor.provider.id}
           providerName={editor.provider.name}
           products={editor.provider.manualProducts}
           editing={editor.editing}

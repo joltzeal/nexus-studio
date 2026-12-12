@@ -58,6 +58,7 @@ import {
   createMailboxRelations,
   duplicateMailboxPreview,
 } from '../../../raccoon/plugins/vinted-accounts/mailbox-relations'
+import { readLinkedMailboxOtp } from '../../../raccoon/plugins/vinted-accounts/mailbox-otp'
 import { usePluginTask } from '../usePluginTask'
 import { useWorkspace, workspace } from '../../../raccoon/store'
 import { nativeApi } from '../../../raccoon/api'
@@ -617,7 +618,10 @@ export function VintedAccountsPage({
     const token = scope.begin()
     setBusy(true)
     try {
-      const result = await accountsApi.readOtp(account.id, channel, account.updatedAt)
+      const result =
+        channel === 'email' && !account.emailOtpUrl.trim() && account.mailbox
+          ? await readLinkedMailboxOtp(emailApi, account.mailbox)
+          : await accountsApi.readOtp(account.id, channel, account.updatedAt)
       if (!scope.current(token)) return
       setCodes((current) => ({
         ...current,

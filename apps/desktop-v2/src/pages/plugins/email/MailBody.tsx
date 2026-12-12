@@ -83,7 +83,7 @@ export function MailBody({
     <div
       role="region"
       aria-label="邮件正文"
-      className="mail-html mt-3 min-w-0 wrap-anywhere text-secondary text-text-strong-950"
+      className="mail-html mt-3 min-w-0 wrap-anywhere text-secondary"
       dangerouslySetInnerHTML={{ __html: safeHtml }}
     />
   ) : (

@@ -701,8 +701,6 @@ export function seed(): MockState {
       theme: "dark",
       geo_checker: "ip-api.com",
       screen_resolution_mode: "fingerprint",
-      helper_enabled: true,
-      helper_triggers: [],
       camera_enabled: true,
       show_profile_name: true,
       // `window.__shardxMockProfilePasswords = true`, set before load: the switch is on (#127).

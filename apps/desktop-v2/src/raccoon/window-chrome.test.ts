@@ -35,7 +35,7 @@ test('native chrome controls and theme sync have narrowly scoped window permissi
   const capabilities = readdirSync(new URL('capabilities/', tauri))
     .filter((name) => name.endsWith('.json'))
     .map((name) => json(`capabilities/${name}`))
-  for (const label of ['main', 'automation-helper-test', 'automation-fleet-test']) {
+  for (const label of ['main', 'automation-fleet-test', 'sync-panel']) {
     const grants = new Set(
       capabilities
         .filter((capability) =>

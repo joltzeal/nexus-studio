@@ -69,7 +69,7 @@ docker run -d \
     - `workspaces`：浏览器接入实例元数据（`connectionId`）
     - `profiles`：Raccoon `WindowRecord` v2（以 Raccoon UUID 为主键；受管内核同步完整配置及便携浏览器 `session` 流，外部 Local API 浏览器如 AdsPower / 比特浏览器同步 Raccoon 侧元数据、分组/标签及跨插件关联，不触碰厂商私有目录）
     - `folders`：连接作用域下的 UUID Folder（携带 `workspace_id`、颜色、图标与备注，不同 Workspace 同名互不冲突）
-    - `proxies`、`tags`、`templates`、`bookmarks`、`extensions`、`automation`、`settings`
+    - `proxies`、`tags`、`templates`、`bookmarks`、`extensions`、`fingerprints`、`automation`、`script_packs`、`settings`
   - `sync` 命名空间：同步控制文档（`space` 代次与同步开关配置、`stopped.<id>` 单机停用标记）
   - `plugin:<plugin_id>` 命名空间（零服务端硬编码）：
     - `config`：插件设置文档
@@ -96,8 +96,9 @@ docker run -d \
 所有大对象均以 `512 KiB` 密封分块流式写入与读取，不在内存拼装整包，引用计数 `HeldBody` 与后台分批 GC（每次持锁清理 16 个分块）协同回收：
 
 1. **可变版本化流（`/blobs/:namespace/:kind/:id`）**：
-   - 用于浏览器便携会话状态（`core/session/<profile_id>`，默认上限 `512 MiB`）与扩展包（`core/package/<ext_id>`，默认上限 `128 MiB`）。
+   - 用于浏览器便携会话状态（`core/session/<profile_id>`，默认上限 `512 MiB`）、扩展包（`core/package/<ext_id>`，默认上限 `128 MiB`）与脚本任务包归档（`core/script_pack/<pack_id>`，默认上限 `128 MiB`）。
    - `core/session/:id` 自动绑定 `core/profiles/:id` 的设备租约校验，并在长耗时流式上传期间每 `20s` 自动续期租约；支持 `base_rev` 乐观锁与可选 `X-Expected-Sha256` 完整性校验。
+   - 团队空间下的核心大对象按所属集合统一做 RBAC 校验（`session` → `core/profiles`、`package` → `core/extensions`、`script_pack` → `core/script_packs`），跨空间迁移、回收站与彻底清理自动联动对应主大对象。
 2. **内容寻址去重附件（`/cas/:namespace/:sha256`）**：
    - 专为商品图片、AI 生图结果、PDF 面单、WASM 模块等不可变插件附件设计。
    - 客户端先调用 `POST .../cas/:namespace/missing` 批量探测缺失的 SHA-256 列表，仅流式上传缺失文件；服务端边分块落盘边计算真实 SHA-256，与路径声明不一致立即拒绝（`400 hash_mismatch`）。
@@ -157,7 +158,7 @@ app_data_dir/
 ```
 
 1. **防撞库主键**：每个已加入团队在本地以 `raccoon-tls/1` 握手验证的服务端 **Ed25519 公钥哈希** 作为唯一目录键，防不同自建服务器同名或伪造 `server_id` 冲突；同一服务端重发邀请码粘贴时原地更新凭证，不产生重复条目。
-2. **单活跃舱（Single-Active-Space）**：无论加入多少个团队，同一时刻仅挂载当前选中空间的 SQLite、`/live` WebSocket 与 1 套 Node 插件子进程，其余团队零内存、零网络休眠；切换空间前若存在运行中受管窗口或自动化/Agent 任务，提示统一关闭保存会话并释放租约后再切换。
+2. **单活跃舱（Single-Active-Space）**：无论加入多少个团队，同一时刻仅挂载当前选中空间的 SQLite、`/live` WebSocket 与 1 套 Node 插件子进程，其余团队零内存、零网络休眠；切换空间前若存在运行中受管窗口、自动化、Agent 或脚本任务，提示统一关闭/停止并释放租约（及输入同步总线 `sync_bus`）后再切换；脚本任务自动启动受管 Profile 前同样遵循 `team_sync` 设备独占租约。
 3. **渐进式界面**：未创建或加入任何团队时，界面完全隐藏空间切换器；加入 1~N 个团队后，仅在侧边栏顶栏显示 `个人工作台 ⇄ 团队列表` 下拉胶囊，侧边栏底栏继续专职切换当前舱内的浏览器接入实例 `Workspace（connectionId）`。
 
 ### 8.2 加入、离团/被踢、解散与回收站全生命周期

@@ -20,7 +20,10 @@
   - `entry`：包内安全的相对 `.mjs` / `.js` 路径（禁止 `..`、绝对路径与符号链接逃逸）
   - `dryRunDefault`：默认预演开关（默认 `true`）
   - `fields`：声明式参数表单定义（支持 `text`、`password`、`number`、`boolean`、`select` 及可选 `pluginHint` 插件取数提示；`password` 字段强制标记 `secret: true`）
-- **脚本入口约定**：ESM 模块导出 `export async function run(fields, ctx)`，`ctx` 提供 `connectCdp()`、`callPlugin(pluginId, method, payload, options)`、`log(message)`、`dryRun` 与取消 `signal`。
+- **脚本入口约定**：ESM 模块导出 `export async function run(fields, ctx)`，`ctx` 提供：
+  - `connectCdp()`：通用 Chromium `playwright-core` 连接器（覆盖 ShardBrowser、CloakBrowser、AliasMode Chromium、比特与 AdsPower）；
+  - `connectShardMotion()`：**ShardBrowser 专属零暴露原生通道**（基于内置 Node 24 原生 `WebSocket`，仅启用 `Page.enable` + `DOM.enable`，绝不加载 `playwright-core`、绝不发送 `Runtime.enable` / `DOM.resolveNode` / `Input.dispatch*`，并在协议层硬拦截敏感调试域；直接调用引擎隐藏 C++ 域 `Motion.*`、`Script.run`、`Traffic.*`，且与 `connectCdp()` 双向互斥）；
+  - `callPlugin(pluginId, method, payload, options)`、`log(message)`、`dryRun` 与取消 `signal`。
 
 ## 3. Rust 宿主边界与安全约束
 
@@ -35,7 +38,7 @@ Rust 服务位于 `apps/desktop/src-tauri/src/core/script_tasks.rs`，是脚本�
   - 执行期间对 `profile_id` 持有内存独占租约（RAII 守卫释放），同一 Profile 不允许并发运行多个脚本任务；`operationId` 支持幂等读回，避免超时盲目重发。
   - 已运行的 Chromium 系 Profile（ShardBrowser、CloakBrowser、AliasMode Chromium、比特浏览器、AdsPower）优先直接复用实时 CDP 地址（`reusedCdp: true`）；未运行时走 `start_window_with_automation_options` 启动，完整遵守必需代理阻断与 `confirmDirect` 直连确认规则。Camoufox 与 Firefox 内核明确返回 `cdp_unsupported`。
 - **按需短生命周期进程与跨插件守卫**：
-  - 宿主仅在点击执行时拉起单次自带 Node 进程运行内嵌 Worker（`scripts/cdp-tasks/stdio-worker.mjs`），通过 `RACCOON_RUNTIME_PACKAGE_JSON` 共享随应用打包的 `playwright-core`，脚本包无需自带 `node_modules`。独立进程不是操作系统安全沙箱。
+  - 宿主仅在点击执行时拉起单次自带 Node 进程运行内嵌 Worker（`scripts/cdp-tasks/stdio-worker.mjs` 与同目录释放的 `scripts/cdp-tasks/shard-motion.mjs`），通过 `RACCOON_RUNTIME_PACKAGE_JSON` 共享随应用打包的 `playwright-core`，脚本包无需自带 `node_modules`。独立进程不是操作系统安全沙箱。
   - 声明式 `bindings` 与运行期 `ctx.callPlugin` 均经由宿主 stdio 通道转发至 `PluginHost`，复用 `automation_http_method_capability` 与 `guard_proxy_pool_delete` 拦截配置导入导出、内部 UI/同步钩子与使用中代理删除。
   - 所有 `secret` / `password` 输入值在写入 `logs`、`output`、`error` 与磁盘历史前递归替换为 `[REDACTED]`。
 

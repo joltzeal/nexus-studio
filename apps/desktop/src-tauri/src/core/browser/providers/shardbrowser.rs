@@ -1188,7 +1188,7 @@ impl ShardBrowserProvider {
         cancelled: Option<&(dyn Fn() -> bool + Sync)>,
     ) -> BrowserResult<()> {
         if let Some(group) = sync_group {
-            crate::core::automation::helper::validate_group_name(group)?;
+            crate::core::automation::sync_bus::validate_group_name(group)?;
         }
         let _guard = self.operations.lock().map_err(|_| unavailable())?;
         let _library_guard = crate::core::shardbrowser_extensions::library_launch_guard()?;
@@ -1376,14 +1376,11 @@ impl ShardBrowserProvider {
             .and_then(|settings| settings.stun_server.clone());
         options
             .extra_args
-            .extend(crate::core::automation::helper::launch_args(
+            .extend(crate::core::automation::sync_bus::launch_args(
                 &connection.id,
                 &record.id,
                 sync_group,
                 change_ip_proxy_id.as_deref(),
-                workbench
-                    .as_ref()
-                    .is_none_or(|settings| settings.helper_enabled),
             )?);
         if let Some(settings) = &workbench {
             options.extra_args.extend(

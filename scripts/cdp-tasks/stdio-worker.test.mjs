@@ -118,4 +118,39 @@ describe('stdio-worker and sample-pack', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('prevents mixing ctx.connectShardMotion and ctx.connectCdp in the same run so Runtime.enable cannot leak', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'raccoon-worker-stealth-'))
+    const entryPath = join(dir, 'task.mjs')
+    await writeFile(
+      entryPath,
+      `
+      export async function run(_fields, ctx) {
+        // Attempt connectShardMotion against an unreachable port first to lock sessionMode,
+        // then confirm connectCdp is immediately blocked by the zero-exposure guard.
+        await ctx.connectShardMotion({ timeoutMs: 60 }).catch(() => {})
+        await ctx.connectCdp({ timeoutMs: 60 })
+      }
+      `,
+      'utf8',
+    )
+
+    try {
+      const outcome = await runWorker({
+        entryPath,
+        taskId: 'stealth-guard',
+        connectionId: 'conn-1',
+        profileId: 'prof-1',
+        cdpWsUrl: 'ws://127.0.0.1:1/unreachable',
+        dryRun: true,
+        fields: {},
+      })
+
+      const finalResult = outcome.frames.find((f) => f.type === 'result')
+      expect(finalResult?.status).toBe('failed')
+      expect(finalResult?.error?.message).toMatch(/零暴露防线拦截/)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

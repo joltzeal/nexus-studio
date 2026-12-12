@@ -30,8 +30,9 @@ use crate::live::{Event, Hub, MAX_SOCKETS, Seat};
 use crate::model::{
     ADMIN_ID, Action, BlobMeta, ChangeEntry, Grant, Lease, ListedRecord, Member, NamespaceStat,
     PluginRequirement, RecordMeta, RecordSummary, Target, TrashEntry, admin_grants,
-    core_collections, decide, is_valid_collection, is_valid_namespace, is_valid_plugin_version,
-    is_valid_record_id, is_valid_sha256_hex, plugin_namespace, sort_grants,
+    blob_owner_collection, core_collections, decide, is_valid_collection, is_valid_namespace,
+    is_valid_plugin_version, is_valid_record_id, is_valid_sha256_hex, plugin_namespace,
+    sort_grants,
 };
 use crate::store::{
     BodyRef, BundleAppliedItem, BundleOp, CHUNK, ListFilter, ReapedLease, RecordWriteFields,
@@ -3209,6 +3210,14 @@ fn effective_lease_collection<'a>(
     }
 }
 
+/// Resolve the RBAC collection governing a streaming blob `(namespace, kind)`:
+/// known core attachments map to their owning collection (`session` -> `profiles`,
+/// `package` -> `extensions`, `script_pack` -> `script_packs`); other blob kinds
+/// fall back to `kind` directly.
+fn blob_rbac_collection<'a>(namespace: &str, kind: &'a str) -> &'a str {
+    blob_owner_collection(namespace, kind).unwrap_or(kind)
+}
+
 fn blob_headers(meta: &BlobMeta) -> [(HeaderName, HeaderValue); 4] {
     [
         (
@@ -3398,7 +3407,8 @@ async fn team_blob_head(
     ns_arg(&namespace)?;
     col_arg(&kind)?;
     id_arg(&id)?;
-    if !c.may(Action::See, &Target::collection(&namespace, &kind))
+    let rbac_col = blob_rbac_collection(&namespace, &kind);
+    if !c.may(Action::See, &Target::collection(&namespace, rbac_col))
         && !c.may(Action::See, &Target::namespace(&namespace))
     {
         return Err(ApiError::missing());
@@ -3448,7 +3458,11 @@ async fn team_blob_get(
                     }
                 }
                 _ => {
-                    let t = Target::record(ns_ref, kind_ref, id_ref, None, None);
+                    let rbac_col = blob_rbac_collection(ns_ref, kind_ref);
+                    let t = match owner {
+                        Some((_, sum)) => target_for(ns_ref, rbac_col, id_ref, sum),
+                        None => Target::record(ns_ref, rbac_col, id_ref, None, None),
+                    };
                     if !allows(g, Action::See, &t) {
                         Err(Refusal::Missing)
                     } else if may_read_payload(g, &t, false) {
@@ -3505,9 +3519,10 @@ async fn team_blob_put(
         ul.renew(&st)?;
         Some(ul)
     } else {
-        let t = Target::record(&namespace, &kind, &id, None, None);
+        let rbac_col = blob_rbac_collection(&namespace, &kind);
+        let t = Target::record(&namespace, rbac_col, &id, None, None);
         if !(c.may(Action::Edit, &t)
-            || c.may(Action::Create, &Target::collection(&namespace, &kind)))
+            || c.may(Action::Create, &Target::collection(&namespace, rbac_col)))
         {
             return Err(ApiError::forbidden());
         }
@@ -3549,10 +3564,16 @@ async fn team_blob_put(
                 match (lcol.as_deref(), owner) {
                     (Some(_), Some(_)) => Ok(()),
                     _ => {
-                        let t = Target::record(&ns, &kd, &key, None, None);
+                        let rbac_col = blob_rbac_collection(&ns, &kd);
+                        let t = match owner {
+                            Some((_, sum)) => target_for(&ns, rbac_col, &key, sum),
+                            None => Target::record(&ns, rbac_col, &key, None, None),
+                        };
                         if has_existing {
                             see_then(g, Action::Edit, &t)
-                        } else if allows(g, Action::Create, &Target::collection(&ns, &kd)) {
+                        } else if allows(g, Action::Create, &Target::collection(&ns, rbac_col))
+                            || allows(g, Action::Edit, &t)
+                        {
                             Ok(())
                         } else {
                             Err(Refusal::Forbidden)
@@ -3564,11 +3585,18 @@ async fn team_blob_put(
     })
     .await??;
 
+    let notify_col = lease_col
+        .as_deref()
+        .unwrap_or_else(|| blob_rbac_collection(&namespace, &kind));
     notify_team(&st, meta.seq, &namespace, &kind, &id, "blob", |g| {
-        if let (Some(col), Some(sum)) = (lease_col.as_deref(), owner_sum.as_ref()) {
-            allows(g, Action::See, &target_for(&namespace, col, &id, sum))
+        if let Some(sum) = owner_sum.as_ref() {
+            allows(
+                g,
+                Action::See,
+                &target_for(&namespace, notify_col, &id, sum),
+            )
         } else {
-            allows(g, Action::See, &Target::collection(&namespace, &kind))
+            allows(g, Action::See, &Target::collection(&namespace, notify_col))
         }
     })
     .await;
@@ -3588,6 +3616,7 @@ async fn team_blob_delete(
     let ns_ref = namespace.as_str();
     let kind_ref = kind.as_str();
     let id_ref = id.as_str();
+    let rbac_col = blob_rbac_collection(ns_ref, kind_ref);
     let seq = st.store.blob_delete(
         TEAM_SPACE,
         ns_ref,
@@ -3599,13 +3628,13 @@ async fn team_blob_delete(
             see_then(
                 live_grants(s)?,
                 Action::Delete,
-                &Target::record(ns_ref, kind_ref, id_ref, None, None),
+                &Target::record(ns_ref, rbac_col, id_ref, None, None),
             )
         },
     )??;
     spawn_gc(&st.store);
     notify_team(&st, seq, &namespace, &kind, &id, "blob-delete", |g| {
-        allows(g, Action::See, &Target::collection(&namespace, &kind))
+        allows(g, Action::See, &Target::collection(&namespace, rbac_col))
     })
     .await;
     Ok(StatusCode::NO_CONTENT)

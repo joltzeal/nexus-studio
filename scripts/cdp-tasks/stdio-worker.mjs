@@ -4,6 +4,8 @@ import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
 import { format } from 'node:util'
 
+import { connectShardMotion } from './shard-motion.mjs'
+
 /**
  * Self-contained stdio JSON-line worker used by Raccoon's Rust ScriptTaskService
  * (embedded via `include_str!` so packaged builds have zero repo-file dependency).
@@ -127,6 +129,9 @@ rl.on('close', () => {
 async function executeInit(initFrame) {
   const trackedSessions = []
   let lastObservedPage = null
+  let sessionMode = null // 'playwright' | 'shard-motion'
+
+  const getObservedUrl = () => lastObservedPage?.url?.() ?? null
 
   const ctx = {
     taskId: initFrame.taskId,
@@ -143,12 +148,37 @@ async function executeInit(initFrame) {
       if (abortController.signal.aborted) {
         throw new Error('Script execution was cancelled')
       }
+      if (sessionMode === 'shard-motion') {
+        throw new Error(
+          '[零暴露防线拦截] 当前任务已启用 connectShardMotion (零 Runtime.enable 模式)，禁止混用 connectCdp (playwright-core 会自动广播 Runtime.enable 导致暴露)',
+        )
+      }
+      sessionMode = 'playwright'
       const session = await openCdpSession(initFrame.cdpWsUrl, {
         timeoutMs: options.timeoutMs ?? Math.min(initFrame.timeoutMs ?? 30_000, 30_000),
         reuseExistingPage: options.reuseExistingPage !== false,
       })
       trackedSessions.push(session)
       lastObservedPage = session.page
+      return session
+    },
+    async connectShardMotion(options = {}) {
+      if (abortController.signal.aborted) {
+        throw new Error('Script execution was cancelled')
+      }
+      if (sessionMode === 'playwright') {
+        throw new Error(
+          '[零暴露防线拦截] 当前任务已调用过 connectCdp (playwright-core 已激活 Runtime.enable)，请移除 connectCdp 并仅使用 connectShardMotion',
+        )
+      }
+      sessionMode = 'shard-motion'
+      const session = await connectShardMotion(initFrame.cdpWsUrl, {
+        ...options,
+        signal: options.signal ?? abortController.signal,
+        timeoutMs: options.timeoutMs ?? Math.min(initFrame.timeoutMs ?? 15_000, 30_000),
+      })
+      trackedSessions.push(session)
+      lastObservedPage = session
       return session
     },
     async callPlugin(pluginId, method, payload = {}, options = {}) {
@@ -189,7 +219,7 @@ async function executeInit(initFrame) {
       sendFrame({
         type: 'result',
         status: 'cancelled',
-        currentUrl: lastObservedPage?.url?.() ?? null,
+        currentUrl: getObservedUrl(),
         output: null,
         error: { code: 'cancelled', message: 'Script execution was cancelled' },
       })
@@ -209,7 +239,7 @@ async function executeInit(initFrame) {
         currentUrl:
           typeof rawOutcome.currentUrl === 'string'
             ? rawOutcome.currentUrl
-            : (lastObservedPage?.url?.() ?? null),
+            : getObservedUrl(),
         output:
           rawOutcome.output && typeof rawOutcome.output === 'object'
             ? rawOutcome.output
@@ -233,7 +263,7 @@ async function executeInit(initFrame) {
     sendFrame({
       type: 'result',
       status: ctx.dryRun ? 'dry_run_ok' : 'completed',
-      currentUrl: lastObservedPage?.url?.() ?? null,
+      currentUrl: getObservedUrl(),
       output: normalizedOutput,
       error: null,
     })
@@ -247,7 +277,7 @@ async function executeInit(initFrame) {
     sendFrame({
       type: 'result',
       status: isCancelled ? 'cancelled' : isTimeout ? 'timeout' : 'failed',
-      currentUrl: lastObservedPage?.url?.() ?? null,
+      currentUrl: getObservedUrl(),
       output: null,
       error: {
         code: isCancelled ? 'cancelled' : isTimeout ? 'timeout' : 'script_exception',

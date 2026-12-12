@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  CORE_COLLECTIONS,
   decideGrant,
   decideProfileRights,
   expandGroupedRules,
@@ -120,4 +121,47 @@ test('resolvePluginGate and isValidSemver handle team permission and version loc
   assert.equal(resolvePluginGate('studio.unknown', gates, false).usable, true)
   assert.equal(isValidSemver('1.2.3'), true)
   assert.equal(isValidSemver('01.2.3'), false)
+})
+
+test('CORE_COLLECTIONS includes templates, fingerprints, and script_packs for scoped RBAC', () => {
+  assert.equal(CORE_COLLECTIONS.includes('templates'), true)
+  assert.equal(CORE_COLLECTIONS.includes('fingerprints'), true)
+  assert.equal(CORE_COLLECTIONS.includes('script_packs'), true)
+
+  const grants: SyncGrant[] = [
+    {
+      scope: { kind: 'collection', namespace: 'core', collection: 'script_packs' },
+      action: 'read',
+      allow: true,
+    },
+    {
+      scope: { kind: 'collection', namespace: 'core', collection: 'fingerprints' },
+      action: 'see',
+      allow: true,
+    },
+  ]
+  assert.equal(
+    decideGrant(grants, 'read', {
+      namespace: 'core',
+      collection: 'script_packs',
+      id: 'warmup-pack',
+    }),
+    true,
+  )
+  assert.equal(
+    decideGrant(grants, 'edit', {
+      namespace: 'core',
+      collection: 'script_packs',
+      id: 'warmup-pack',
+    }),
+    false,
+  )
+  assert.equal(
+    decideGrant(grants, 'see', {
+      namespace: 'core',
+      collection: 'fingerprints',
+      id: 'custom-fp-1',
+    }),
+    true,
+  )
 })

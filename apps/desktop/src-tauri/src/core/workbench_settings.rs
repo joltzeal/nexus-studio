@@ -47,8 +47,6 @@ pub struct WorkbenchSettings {
     pub show_profile_name: bool,
     #[serde(default = "default_true")]
     pub camera_enabled: bool,
-    #[serde(default = "default_true")]
-    pub helper_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geo_custom_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,7 +75,6 @@ impl Default for WorkbenchSettings {
             shardbrowser_launch_arg_allowlist: String::new(),
             show_profile_name: true,
             camera_enabled: true,
-            helper_enabled: true,
             geo_custom_url: None,
             stun_server: None,
             profile_defaults: ProfileDefaults::default(),
@@ -96,6 +93,17 @@ fn connect(app: &tauri::AppHandle) -> Result<rusqlite::Connection, String> {
     open_database(&database_path(&root(app)?))
 }
 
+fn parse_stored_settings(text: &str) -> Result<WorkbenchSettings, String> {
+    let mut raw: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| "工作台设置已损坏".to_string())?;
+    // Existing databases created before removing the browser fill helper may
+    // still contain `helperEnabled`; ignore only that retired key on read.
+    if let Some(object) = raw.as_object_mut() {
+        object.remove("helperEnabled");
+    }
+    serde_json::from_value(raw).map_err(|_| "工作台设置已损坏".to_string())
+}
+
 fn read_settings(db: &rusqlite::Connection) -> Result<WorkbenchSettings, String> {
     let text: Option<String> = db
         .query_row(
@@ -106,7 +114,7 @@ fn read_settings(db: &rusqlite::Connection) -> Result<WorkbenchSettings, String>
         .optional()
         .map_err(|_| "无法读取工作台设置")?;
     let value = text
-        .map(|text| serde_json::from_str(&text).map_err(|_| "工作台设置已损坏".to_string()))
+        .map(|text| parse_stored_settings(&text))
         .transpose()?
         .unwrap_or_default();
     validate(&value)?;
@@ -441,5 +449,34 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         && window.minimize().is_ok()
     {
         api.prevent_close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WorkbenchSettings, parse_stored_settings};
+
+    #[test]
+    fn stored_settings_ignores_retired_helper_enabled_field() {
+        let mut raw = serde_json::to_value(WorkbenchSettings::default()).expect("serialize");
+        raw.as_object_mut()
+            .expect("settings object")
+            .insert("helperEnabled".into(), serde_json::Value::Bool(true));
+        let text = serde_json::to_string(&raw).expect("encode");
+
+        let parsed = parse_stored_settings(&text).expect("load legacy settings");
+        let reencoded = serde_json::to_value(&parsed).expect("re-encode");
+        assert!(reencoded.get("helperEnabled").is_none());
+    }
+
+    #[test]
+    fn stored_settings_still_rejects_unknown_fields() {
+        let mut raw = serde_json::to_value(WorkbenchSettings::default()).expect("serialize");
+        raw.as_object_mut()
+            .expect("settings object")
+            .insert("unexpectedField".into(), serde_json::Value::Bool(true));
+        let text = serde_json::to_string(&raw).expect("encode");
+
+        assert!(parse_stored_settings(&text).is_err());
     }
 }

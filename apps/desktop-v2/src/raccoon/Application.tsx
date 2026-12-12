@@ -32,7 +32,6 @@ import { KERNEL_UPDATE_CHECK_INTERVAL_MS } from './kernel-update'
 import { nativeApi } from './api'
 import { captureAutomationScope } from '../entities/automation/lib/scope'
 import { useAppKeys } from '../features/commands'
-import { NativeHelperWatcher } from './automation/connect'
 import { usePluginCatalog, watchPluginCatalog } from './plugins/catalog'
 import { watchExtensionUpdates } from '../entities/extension'
 import { shellPadClass, titleBarOnMouseDown } from '../shared/lib/dragWindow'
@@ -822,10 +821,6 @@ export function NativeApplication() {
           </>
         )}
       </main>
-      <NativeHelperWatcher
-        key={`helper:${captureAutomationScope().key}`}
-        connectionId={state.connectionId}
-      />
       <PluginUiRuntime />
       <ToastHost />
       <ConfirmHost />

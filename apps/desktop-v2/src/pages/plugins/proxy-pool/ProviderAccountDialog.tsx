@@ -18,13 +18,15 @@ export function ProviderAccountDialog({
   onClose: () => void
   onSaved: (account: ProviderAccount) => void
 }) {
+  const isWebshare = provider.id === 'webshare'
   const initialName = editing?.name ?? provider.name
+  const initialEndpointCount = editing?.endpointCount ?? (isWebshare ? 100 : 10)
   const [name, setName] = useState(initialName)
   const [enabled, setEnabled] = useState(editing?.enabled ?? true)
   const [username, setUsername] = useState(editing?.username ?? '')
   const [apiKey, setApiKey] = useState<string>()
   const [password, setPassword] = useState<string>()
-  const [endpointCount, setEndpointCount] = useState(String(editing?.endpointCount ?? 10))
+  const [endpointCount, setEndpointCount] = useState(String(initialEndpointCount))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const saving = useRef(false)
@@ -77,7 +79,7 @@ export function ProviderAccountDialog({
         username !== (editing?.username ?? '') ||
         apiKey !== undefined ||
         password !== undefined ||
-        endpointCount !== String(editing?.endpointCount ?? 10)
+        endpointCount !== String(initialEndpointCount)
       }
       onOpenChange={(open) => {
         if (!open && !saving.current) onClose()
@@ -100,7 +102,9 @@ export function ProviderAccountDialog({
         {provider.apiProducts.length > 0 && (
           <>
             <p className="text-secondary text-text-sub-600">
-              手动订阅只需接入名称。以下字段用于 API 同步。
+              {isWebshare
+                ? '手动订阅只需接入名称。API 同步只需填写 Webshare API Key，无需额外填写代理用户名和密码。'
+                : '手动订阅只需接入名称。以下字段用于 API 同步。'}
             </p>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Input
@@ -120,25 +124,30 @@ export function ProviderAccountDialog({
                 min={1}
                 max={1000}
                 value={endpointCount}
+                hint={isWebshare ? '单次同步最多拉取的代理条数（1–1000）' : undefined}
                 onChange={(event) => setEndpointCount(event.target.value)}
               />
-              <Input
-                label="代理用户名"
-                inputSize="xsmall"
-                maxLength={128}
-                value={username}
-                onChange={(event) => setUsername(event.target.value)}
-              />
-              <Input
-                label="代理密码"
-                secret
-                type="password"
-                inputSize="xsmall"
-                maxLength={512}
-                value={password ?? ''}
-                placeholder={editing?.hasProxyPassword ? '已配置' : '选填'}
-                onChange={(event) => setPassword(event.target.value)}
-              />
+              {!isWebshare && (
+                <>
+                  <Input
+                    label="代理用户名"
+                    inputSize="xsmall"
+                    maxLength={128}
+                    value={username}
+                    onChange={(event) => setUsername(event.target.value)}
+                  />
+                  <Input
+                    label="代理密码"
+                    secret
+                    type="password"
+                    inputSize="xsmall"
+                    maxLength={512}
+                    value={password ?? ''}
+                    placeholder={editing?.hasProxyPassword ? '已配置' : '选填'}
+                    onChange={(event) => setPassword(event.target.value)}
+                  />
+                </>
+              )}
             </div>
           </>
         )}

@@ -14,5 +14,16 @@ export function PluginUiRuntime() {
       stop()
     }
   }, [])
+  useEffect(() => {
+    let cancelled = false
+    let stop: () => void = () => undefined
+    void import('./vinted-monitor/error-watcher').then((watcher) => {
+      if (!cancelled) stop = watcher.startVintedMonitorErrorWatcher()
+    })
+    return () => {
+      cancelled = true
+      stop()
+    }
+  }, [])
   return null
 }

@@ -99,7 +99,7 @@ async function clickButton(label: string) {
   await act(async () => button!.click())
 }
 
-it('opens the shared adjacent Peek and refreshes its saved exit data after a batch check', async () => {
+it('opens the shared adjacent Peek and refreshes its saved exit data after checking selected rows', async () => {
   await act(async () => root.render(<ProxyPoolPage onManage={vi.fn()} />))
   const row = container.querySelector<HTMLElement>('[data-row-id="1"]')!
   expect(row.style.height).toBe('36px')
@@ -120,7 +120,8 @@ it('opens the shared adjacent Peek and refreshes its saved exit data after a bat
     }
     return { ok: id === '1', saved: true, row: null }
   })
-  await clickButton('批量检测')
+  await act(async () => container.querySelector<HTMLInputElement>('[aria-label="全选"]')!.click())
+  await clickButton('检测选中')
   expect(proxyPoolApi.check).toHaveBeenCalledTimes(2)
   expect(proxyPoolApi.check).toHaveBeenCalledWith('1', null)
   expect(proxyPoolApi.check).toHaveBeenCalledWith('2', null)
@@ -133,7 +134,7 @@ it('checks only the selected endpoint or the currently opened endpoint', async (
   await act(async () => root.render(<ProxyPoolPage onManage={vi.fn()} />))
   const row = container.querySelector<HTMLElement>('[data-row-id="2"]')!
   await act(async () => row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
-  await clickButton('批量检测')
+  await clickButton('检测选中')
   expect(vi.mocked(proxyPoolApi.check).mock.calls).toEqual([['2', null]])
   await act(async () => container.querySelector<HTMLElement>('[data-row-id="1"]')!.click())
   await clickButton('检测出口')
@@ -147,11 +148,52 @@ it('keeps check progress out of the page above the table', async () => {
   }))
   await act(async () => root.render(<ProxyPoolPage onManage={vi.fn()} />))
 
-  await clickButton('批量检测')
+  await act(async () => container.querySelector<HTMLInputElement>('[aria-label="全选"]')!.click())
+  await clickButton('检测选中')
   expect(container.textContent).not.toContain('已检测')
   expect(container.textContent).not.toContain('同时检测')
 
   await act(async () => resolvers.splice(0).forEach((resolve) => resolve()))
+})
+
+it('exposes batch add in the toolbar, omits top batch check, and stops queued batch checks on demand', async () => {
+  rows = Array.from({ length: 12 }, (_, index) => ({
+    ...endpoint,
+    id: String(index + 1),
+    name: `代理 ${index + 1}`,
+  }))
+  const resolvers: (() => void)[] = []
+  vi.mocked(proxyPoolApi.check).mockImplementation(() => new Promise((resolve) => {
+    resolvers.push(() => resolve({ ok: true, saved: true, row: null }))
+  }))
+
+  await act(async () => root.render(<ProxyPoolPage onManage={vi.fn()} />))
+
+  const toolbarLabels = [...container.querySelectorAll('button')].map((item) => item.textContent?.trim())
+  expect(toolbarLabels).toContain('批量添加')
+  expect(toolbarLabels).not.toContain('批量检测')
+
+  await clickButton('批量添加')
+  expect(document.body.textContent).toContain('批量添加代理')
+  await clickButton('关闭')
+
+  await act(async () => container.querySelector<HTMLInputElement>('[aria-label="全选"]')!.click())
+  await clickButton('检测选中')
+  expect(proxyPoolApi.check).toHaveBeenCalledTimes(10)
+
+  await clickButton('停止检测')
+  expect(document.body.textContent).toContain('正在停止…')
+
+  await act(async () => resolvers.splice(0).forEach((resolve) => resolve()))
+  expect(proxyPoolApi.check).toHaveBeenCalledTimes(10)
+  expect(useToastStore.getState().items).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'info',
+        title: '已停止批量检测 / 已检测 10/12 条，10 条通过',
+      }),
+    ]),
+  )
 })
 
 it('renders the full inventory without pagination controls', async () => {

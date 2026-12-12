@@ -142,7 +142,9 @@ export function AccountPeek({
   const smsOtp: AccountOtpResult | null =
     smsOtpEntry?.revision === shown.updatedAt ? smsOtpEntry.result : null
 
-  const hasEmailOtpSource = Boolean(shown.mailbox || shown.emailOtpUrl.trim())
+  const hasEmailOtpSource = Boolean(
+    shown.emailOtpUrl.trim() || (shown.mailbox && canReadMailbox),
+  )
   const hasSmsOtpSource = Boolean(shown.smsOtpUrl.trim())
   const amounts = balanceSummary(shown.observation)
   const bank = bankSummary(shown.observation)

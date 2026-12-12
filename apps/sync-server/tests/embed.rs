@@ -288,3 +288,177 @@ async fn team_plugin_version_lock_and_atomic_bundle_enforce_invariants_end_to_en
     drop(srv);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn script_packs_and_extensions_blobs_follow_owning_collection_rbac_and_transfer() {
+    let dir = std::env::temp_dir().join(format!("raccoon-sync-blobs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let srv = TestServer::start(&dir).await.unwrap();
+    let key = srv.server.public_key();
+    let admin = srv.admin_token.clone();
+
+    // Member granted ONLY `core/script_packs` (see/read/create/edit) and `core/extensions` (see/read).
+    // Before blob_owner_collection resolution, `/blobs/core/script_pack/*` and `/blobs/core/package/*`
+    // checked the blob kind slug instead of the owning collection and wrongly denied these members.
+    let member_grants = vec![
+        Grant {
+            scope: Scope::Collection {
+                namespace: "core".into(),
+                collection: "script_packs".into(),
+            },
+            action: Action::See,
+            allow: true,
+        },
+        Grant {
+            scope: Scope::Collection {
+                namespace: "core".into(),
+                collection: "script_packs".into(),
+            },
+            action: Action::Read,
+            allow: true,
+        },
+        Grant {
+            scope: Scope::Collection {
+                namespace: "core".into(),
+                collection: "script_packs".into(),
+            },
+            action: Action::Create,
+            allow: true,
+        },
+        Grant {
+            scope: Scope::Collection {
+                namespace: "core".into(),
+                collection: "script_packs".into(),
+            },
+            action: Action::Edit,
+            allow: true,
+        },
+        Grant {
+            scope: Scope::Collection {
+                namespace: "core".into(),
+                collection: "extensions".into(),
+            },
+            action: Action::See,
+            allow: true,
+        },
+        Grant {
+            scope: Scope::Collection {
+                namespace: "core".into(),
+                collection: "extensions".into(),
+            },
+            action: Action::Read,
+            allow: true,
+        },
+    ];
+    let member = srv.add_member("Bob", &member_grants).unwrap();
+
+    // 1. Admin creates a script pack + primary `script_pack` blob in Personal space, then moves to Team.
+    let pack_rec = r#"{"name":"Warmup Pack","data":"eyJpZCI6Indhcm11cCJ9","base_revision":0,"summary":{"schema_version":1,"content_hash":"sp1"}}"#;
+    let (code, body) = request(
+        &srv.url,
+        &key,
+        "PUT",
+        "/me/records/core/script_packs/warmup-pack",
+        &admin,
+        pack_rec,
+    )
+    .await;
+    assert_eq!(code, 201, "{body}");
+
+    let (code, body) = request(
+        &srv.url,
+        &key,
+        "PUT",
+        "/me/blobs/core/script_pack/warmup-pack",
+        &admin,
+        "ARCHIVE-PAYLOAD-V1",
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+
+    let (code, body) = request(
+        &srv.url,
+        &key,
+        "POST",
+        "/me/records/core/script_packs/warmup-pack/to-team",
+        &admin,
+        r#"{"mode":"copy"}"#,
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+
+    // 2. Member with `core/script_packs` grant can HEAD, GET, and update the `script_pack` blob in Team.
+    let (code, body) = request(
+        &srv.url,
+        &key,
+        "GET",
+        "/blobs/core/script_pack/warmup-pack",
+        &member.token,
+        "",
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body, "ARCHIVE-PAYLOAD-V1");
+
+    let (code, body) = request(
+        &srv.url,
+        &key,
+        "PUT",
+        "/blobs/core/script_pack/warmup-pack",
+        &member.token,
+        "ARCHIVE-PAYLOAD-V2",
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+
+    // 3. Admin uploads an extension + `package` blob; member with read-only `core/extensions` can GET but cannot PUT.
+    let ext_rec = r#"{"name":"Helper Ext","data":"eyJpZCI6ImV4dDEifQ==","base_revision":0,"summary":{"workspace_id":"builtin-shardbrowser","schema_version":1,"content_hash":"ex1"}}"#;
+    let (code, body) = request(
+        &srv.url,
+        &key,
+        "PUT",
+        "/records/core/extensions/ext-1",
+        &admin,
+        ext_rec,
+    )
+    .await;
+    assert_eq!(code, 201, "{body}");
+
+    let (code, body) = request(
+        &srv.url,
+        &key,
+        "PUT",
+        "/blobs/core/package/ext-1",
+        &admin,
+        "EXT-CRX-BYTES",
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+
+    let (code, body) = request(
+        &srv.url,
+        &key,
+        "GET",
+        "/blobs/core/package/ext-1",
+        &member.token,
+        "",
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body, "EXT-CRX-BYTES");
+
+    let (code, body) = request(
+        &srv.url,
+        &key,
+        "PUT",
+        "/blobs/core/package/ext-1",
+        &member.token,
+        "TAMPERED",
+    )
+    .await;
+    assert_eq!(code, 403, "{body}");
+
+    drop(srv);
+    let _ = std::fs::remove_dir_all(&dir);
+}

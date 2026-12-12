@@ -24,6 +24,7 @@ const PACK_META_FILE: &str = ".raccoon-script-meta.json";
 const RUN_HISTORY_FILE: &str = "script-runs.json";
 const WORKER_SCRIPT_SOURCE: &str =
     include_str!("../../../../../scripts/cdp-tasks/stdio-worker.mjs");
+const SHARD_MOTION_SOURCE: &str = include_str!("../../../../../scripts/cdp-tasks/shard-motion.mjs");
 const MAX_PACK_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_RUN_HISTORY: usize = 100;
 const MAX_RUN_LOGS: usize = 300;
@@ -763,6 +764,13 @@ impl ScriptTaskService {
         })
     }
 
+    pub fn has_active_work(&self) -> bool {
+        self.state
+            .lock()
+            .map(|guard| !guard.active_runs.is_empty())
+            .unwrap_or(false)
+    }
+
     pub fn catalog(&self) -> ScriptTaskResult<Vec<ScriptPackView>> {
         let mut by_id = BTreeMap::<String, ScriptPackView>::new();
 
@@ -967,18 +975,23 @@ impl ScriptTaskService {
         let worker_dir = self.packs_root.join(".worker");
         fs::create_dir_all(&worker_dir)
             .map_err(|_| ScriptTaskError::new("io_error", "无法初始化脚本 Worker 目录"))?;
-        let worker_path = worker_dir.join("stdio-worker-v1.mjs");
-        let needs_write = fs::read_to_string(&worker_path)
-            .map(|existing| existing != WORKER_SCRIPT_SOURCE)
-            .unwrap_or(true);
-        if needs_write {
-            let tmp = worker_dir.join(format!("stdio-worker-{}.tmp", uuid::Uuid::new_v4()));
-            fs::write(&tmp, WORKER_SCRIPT_SOURCE.as_bytes())
-                .map_err(|_| ScriptTaskError::new("io_error", "无法写入脚本 Worker 文件"))?;
-            fs::rename(&tmp, &worker_path)
-                .map_err(|_| ScriptTaskError::new("io_error", "无法更新脚本 Worker 文件"))?;
+        for (filename, source) in [
+            ("shard-motion.mjs", SHARD_MOTION_SOURCE),
+            ("stdio-worker-v1.mjs", WORKER_SCRIPT_SOURCE),
+        ] {
+            let target_path = worker_dir.join(filename);
+            let needs_write = fs::read_to_string(&target_path)
+                .map(|existing| existing != source)
+                .unwrap_or(true);
+            if needs_write {
+                let tmp = worker_dir.join(format!("{filename}-{}.tmp", uuid::Uuid::new_v4()));
+                fs::write(&tmp, source.as_bytes())
+                    .map_err(|_| ScriptTaskError::new("io_error", "无法写入脚本 Worker 文件"))?;
+                fs::rename(&tmp, &target_path)
+                    .map_err(|_| ScriptTaskError::new("io_error", "无法更新脚本 Worker 文件"))?;
+            }
         }
-        Ok(worker_path)
+        Ok(worker_dir.join("stdio-worker-v1.mjs"))
     }
 
     fn runtime_package_json(&self) -> Option<PathBuf> {
@@ -1251,35 +1264,76 @@ impl ScriptTaskService {
             return Ok(record);
         }
 
-        let cdp_acquire = {
+        let existing_cdp = {
+            let windows = Arc::clone(&self.windows);
+            let cid = req.connection_id.clone();
+            let pid = req.profile_id.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                windows
+                    .cdp_info(&cid, &pid)
+                    .ok()
+                    .map(|info| info.web_socket_debugger_url)
+                    .filter(|url| !url.is_empty())
+            })
+            .await
+            .map_err(|_| ScriptTaskError::new("unavailable", "获取 Profile CDP 地址任务中断"))?
+        };
+
+        let cdp_acquire: ScriptTaskResult<(String, bool)> = if let Some(ws_url) = existing_cdp {
+            Ok((ws_url, true))
+        } else {
+            let mut acquired_lease = false;
+            if let Some(sync) = self
+                .app_handle
+                .try_state::<Arc<crate::core::team_sync::TeamSyncService>>()
+            {
+                match sync.acquire_profile_lease(&req.profile_id).await {
+                    Ok(()) => acquired_lease = true,
+                    Err(msg) => {
+                        record.status = "profile_error".into();
+                        record.error = Some(ScriptTaskError::new("profile_busy", msg));
+                        record.finished_at = Some(now_iso_utc());
+                        record.duration_ms = started_instant.elapsed().as_millis() as u64;
+                        self.record_run(record.clone());
+                        return Ok(record);
+                    }
+                }
+            }
             let windows = Arc::clone(&self.windows);
             let cid = req.connection_id.clone();
             let pid = req.profile_id.clone();
             let password = req.password.clone();
             let headless = req.headless.unwrap_or(false);
             let confirm_direct = req.confirm_direct.unwrap_or(false);
-            tauri::async_runtime::spawn_blocking(move || -> ScriptTaskResult<(String, bool)> {
-                if let Ok(existing) = windows.cdp_info(&cid, &pid)
-                    && !existing.web_socket_debugger_url.is_empty()
-                {
-                    return Ok((existing.web_socket_debugger_url, true));
-                }
-                windows
-                    .start_window_with_automation_options(
-                        &pid,
-                        password.as_deref(),
-                        headless,
-                        true,
-                        confirm_direct,
-                    )
-                    .map_err(|err| ScriptTaskError::new(err.code, err.message))?;
-                let started = windows
-                    .cdp_info(&cid, &pid)
-                    .map_err(|err| ScriptTaskError::new(err.code, err.message))?;
-                Ok((started.web_socket_debugger_url, false))
-            })
+            let start_result = tauri::async_runtime::spawn_blocking(
+                move || -> ScriptTaskResult<(String, bool)> {
+                    windows
+                        .start_window_with_automation_options(
+                            &pid,
+                            password.as_deref(),
+                            headless,
+                            true,
+                            confirm_direct,
+                        )
+                        .map_err(|err| ScriptTaskError::new(err.code, err.message))?;
+                    let started = windows
+                        .cdp_info(&cid, &pid)
+                        .map_err(|err| ScriptTaskError::new(err.code, err.message))?;
+                    Ok((started.web_socket_debugger_url, false))
+                },
+            )
             .await
-            .map_err(|_| ScriptTaskError::new("unavailable", "获取 Profile CDP 地址任务中断"))?
+            .map_err(|_| ScriptTaskError::new("unavailable", "获取 Profile CDP 地址任务中断"))?;
+
+            if start_result.is_err()
+                && acquired_lease
+                && let Some(sync) = self
+                    .app_handle
+                    .try_state::<Arc<crate::core::team_sync::TeamSyncService>>()
+            {
+                sync.release_profile_lease(&req.profile_id).await;
+            }
+            start_result
         };
 
         let (cdp_ws_url, reused_cdp) = match cdp_acquire {

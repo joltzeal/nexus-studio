@@ -109,6 +109,12 @@ async fn ensure_quiescent_for_switch(
         {
             return Err("当前空间仍有运行中的 Agent 任务，请先停止任务后再切换空间".into());
         }
+        if let Some(scripts) =
+            app_clone.try_state::<Arc<crate::core::script_tasks::ScriptTaskService>>()
+            && scripts.has_active_work()
+        {
+            return Err("当前空间仍有运行中的脚本任务，请先停止任务后再切换空间".into());
+        }
         sync_clone
             .windows
             .ensure_quiescent_for_space_switch()
@@ -129,6 +135,7 @@ fn schedule_detached_relaunch(
     let sync_clone = Arc::clone(sync);
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
+        crate::core::automation::sync_bus::shutdown();
         sync_clone.windows.shutdown_all();
         sync_clone.host.shutdown();
         if let Some(dir) = wipe_dir {

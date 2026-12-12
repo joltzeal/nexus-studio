@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { SyncIcon } from "../icons";
 import { dragWindowOnMouseDown } from "../lib/dragWindow";
 
-/// Shell of the small always-on-top windows (sync panel, helper panel): the
+/// Shell of the small always-on-top windows (sync panel, fleet monitor): the
 /// whole surface drags the window, with a title row and its actions on top.
 /// Controls inside stop mousedown propagation so they stay clickable.
 export function FloatingPanel({ title, actions, children }: {

@@ -176,6 +176,11 @@ it('shows the project and SMS API on a record, and only buys after confirmation'
 
   await click('买号')
   expect(sim8Api.buy).not.toHaveBeenCalled()
+  const searchInput = container.querySelector<HTMLInputElement>(
+    'input[placeholder="按项目名搜索"]',
+  )
+  expect(searchInput?.closest('section')?.className).toContain('tile')
+  expect(searchInput?.parentElement?.className).toContain('ring-stroke-soft-200')
 
   await click('购买')
   expect(sim8Api.buy).not.toHaveBeenCalled()

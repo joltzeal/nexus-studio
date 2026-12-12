@@ -107,12 +107,6 @@ pub fn run() {
             core::automation::commands::browser_automation_export,
             core::automation::commands::browser_automation_import,
             core::automation::commands::browser_automation_display,
-            core::automation::commands::browser_automation_helper_fields,
-            core::automation::commands::browser_automation_helper_fill,
-            core::automation::commands::browser_automation_helper_profiles,
-            core::automation::commands::browser_automation_helper_show,
-            core::automation::commands::browser_automation_helper_close,
-            core::automation::commands::browser_automation_helper_dismiss,
             core::automation::http::browser_automation_http_start,
             core::automation::http::browser_automation_http_status,
             core::automation::http::browser_automation_http_stop,
@@ -472,9 +466,9 @@ mod window_chrome_tests {
         config.app.windows[0].width = 1120.0;
         config.app.windows[0].height = 760.0;
         config.app.windows[0].visible = false;
-        let mut helper = config.app.windows[0].clone();
-        helper.label = "automation-helper-test".into();
-        config.app.windows.push(helper.clone());
+        let mut fleet = config.app.windows[0].clone();
+        fleet.label = "automation-fleet-test".into();
+        config.app.windows.push(fleet.clone());
         let security = config.app.security.clone();
 
         configure_main_window(&mut config);
@@ -482,7 +476,7 @@ mod window_chrome_tests {
         let main = &config.app.windows[0];
         assert_eq!((main.width, main.height), (1120.0, 760.0));
         assert!(!main.visible);
-        assert_eq!(config.app.windows[1], helper);
+        assert_eq!(config.app.windows[1], fleet);
         assert_eq!(config.app.security, security);
     }
 

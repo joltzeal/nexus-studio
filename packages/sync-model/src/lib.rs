@@ -4,7 +4,7 @@
 //! Unlike single-browser sync servers that hardcode a closed set of tables, Raccoon
 //! organizes synchronized data into open-ended `(namespace, collection, id)` coordinates:
 //! - `core` namespace: `workspaces`, `profiles`, `folders`, `proxies`, `tags`, `templates`,
-//!   `bookmarks`, `extensions`, `automation`, `settings`.
+//!   `bookmarks`, `extensions`, `fingerprints`, `automation`, `script_packs`, `settings`.
 //! - `sync` namespace: sync control documents (`space`, `stopped.<id>` marks, device metadata).
 //! - `plugin:<plugin_id>` namespaces (e.g. `plugin:studio.account-pool`,
 //!   `plugin:studio.products`, `plugin:studio.proxy-pool`, `plugin:studio.virtual-cards`):
@@ -37,8 +37,39 @@ pub mod core_collections {
     pub const TEMPLATES: &str = "templates";
     pub const BOOKMARKS: &str = "bookmarks";
     pub const EXTENSIONS: &str = "extensions";
+    pub const FINGERPRINTS: &str = "fingerprints";
     pub const AUTOMATION: &str = "automation";
+    pub const SCRIPT_PACKS: &str = "script_packs";
     pub const SETTINGS: &str = "settings";
+}
+
+/// Canonical primary streaming blob kinds attached to `core` collections.
+pub mod core_blob_kinds {
+    pub const SESSION: &str = "session";
+    pub const PACKAGE: &str = "package";
+    pub const SCRIPT_PACK: &str = "script_pack";
+}
+
+/// Return the primary streaming blob kind owned by `(namespace, collection)`, if any.
+pub fn primary_blob_kind(namespace: &str, collection: &str) -> Option<&'static str> {
+    match (namespace, collection) {
+        (CORE_NAMESPACE, core_collections::PROFILES) => Some(core_blob_kinds::SESSION),
+        (CORE_NAMESPACE, core_collections::EXTENSIONS) => Some(core_blob_kinds::PACKAGE),
+        (CORE_NAMESPACE, core_collections::SCRIPT_PACKS) => Some(core_blob_kinds::SCRIPT_PACK),
+        _ => None,
+    }
+}
+
+/// Resolve the owning record collection for a streaming blob `(namespace, kind)` when the
+/// blob kind is a known `core` attachment (`session` -> `profiles`, `package` -> `extensions`,
+/// `script_pack` -> `script_packs`).
+pub fn blob_owner_collection(namespace: &str, kind: &str) -> Option<&'static str> {
+    match (namespace, kind) {
+        (CORE_NAMESPACE, core_blob_kinds::SESSION) => Some(core_collections::PROFILES),
+        (CORE_NAMESPACE, core_blob_kinds::PACKAGE) => Some(core_collections::EXTENSIONS),
+        (CORE_NAMESPACE, core_blob_kinds::SCRIPT_PACK) => Some(core_collections::SCRIPT_PACKS),
+        _ => None,
+    }
 }
 
 // ---- Identifier validation ----
@@ -1073,5 +1104,28 @@ mod tests {
             .is_personal_only()
         );
         assert!(!EncryptionMode::ServerVault.is_personal_only());
+    }
+
+    #[test]
+    fn core_collection_and_blob_kind_mappings_round_trip() {
+        for (col, kind) in [
+            (core_collections::PROFILES, core_blob_kinds::SESSION),
+            (core_collections::EXTENSIONS, core_blob_kinds::PACKAGE),
+            (core_collections::SCRIPT_PACKS, core_blob_kinds::SCRIPT_PACK),
+        ] {
+            assert!(is_valid_collection(col));
+            assert!(is_valid_collection(kind));
+            assert_eq!(primary_blob_kind(CORE_NAMESPACE, col), Some(kind));
+            assert_eq!(blob_owner_collection(CORE_NAMESPACE, kind), Some(col));
+        }
+        assert!(is_valid_collection(core_collections::FINGERPRINTS));
+        assert_eq!(
+            primary_blob_kind(CORE_NAMESPACE, core_collections::FINGERPRINTS),
+            None
+        );
+        assert_eq!(
+            blob_owner_collection("plugin:studio.products", core_blob_kinds::PACKAGE),
+            None
+        );
     }
 }

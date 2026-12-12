@@ -10,7 +10,9 @@ export const VINTED_IMAGE_MIME_TYPES = [
 ] as const
 export const VINTED_IMAGE_MAX_BYTES = 8 * 1024 * 1024
 export const VINTED_IMAGE_MAX_CHUNK = 256 * 1024
-export const VINTED_PAGE_SIZE = 20
+export const VINTED_PAGE_SIZES = [20, 50] as const
+export type VintedPageSize = (typeof VINTED_PAGE_SIZES)[number]
+export const VINTED_PAGE_SIZE: VintedPageSize = 20
 
 export type MonitorKind = 'catalog' | 'member'
 export type RunStatus = 'running' | 'success' | 'partial' | 'failed' | 'interrupted'
@@ -58,6 +60,10 @@ export interface Monitor {
   updatedAt: string
   lastRunAt: string | null
   lastStatus: RunStatus | null
+  lastError?: string | null
+  consecutiveFailures?: number
+  firstFailureAt?: string | null
+  lastFailureAt?: string | null
 }
 
 export interface MonitorInput {
@@ -213,6 +219,12 @@ export const EMPTY_FILTERS = {
 
 export type FilterDraft = { [Key in keyof typeof EMPTY_FILTERS]: string }
 
+export const DEFAULT_FILTERS: FilterDraft = {
+  ...EMPTY_FILTERS,
+  favouriteCountOp: 'gt',
+  favouriteCount: '0',
+}
+
 export const AVAILABILITY_LABELS: Record<AvailabilityStatus, string> = {
   unknown: '未核查',
   pending: '待核查',
@@ -268,19 +280,22 @@ export function itemFilterParams(draft: FilterDraft): ItemFilters {
       ({ value }) => value === draft.favouriteCountOp,
     )?.value
     if (!operator) throw new Error('收藏数筛选方式无效')
-    result.favouriteCountOp = operator
-    if (operator === 'between') {
+    if (operator === 'isNull' || operator === 'notNull') {
+      result.favouriteCountOp = operator
+    } else if (operator === 'between') {
       const start = draft.favouriteCount.trim() ? count(draft.favouriteCount) : undefined
       const end = draft.favouriteCountEnd.trim()
         ? count(draft.favouriteCountEnd)
         : undefined
-      if (start === undefined && end === undefined)
-        throw new Error('请至少填写一个收藏数区间边界')
       if (start !== undefined && end !== undefined && start > end)
         throw new Error('收藏数下限不能大于上限')
-      if (start !== undefined) result.favouriteCountStart = start
-      if (end !== undefined) result.favouriteCountEnd = end
-    } else if (operator !== 'isNull' && operator !== 'notNull') {
+      if (start !== undefined || end !== undefined) {
+        result.favouriteCountOp = operator
+        if (start !== undefined) result.favouriteCountStart = start
+        if (end !== undefined) result.favouriteCountEnd = end
+      }
+    } else if (draft.favouriteCount.trim()) {
+      result.favouriteCountOp = operator
       result.favouriteCount = count(draft.favouriteCount)
     }
   }

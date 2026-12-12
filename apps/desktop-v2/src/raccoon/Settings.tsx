@@ -67,7 +67,6 @@ type SettingsTab =
   | 'tags'
   | 'views'
   | 'api'
-  | 'helper'
   | 'storage'
   | 'sync'
   | 'other'
@@ -84,26 +83,12 @@ function getSettingsTabs(t: T): { value: SettingsTab; label: string }[] {
     { value: 'tags', label: t('settings.tabTags') },
     { value: 'views', label: t('settings.tabViews') },
     { value: 'api', label: t('settings.tabApi') },
-    { value: 'helper', label: t('settings.tabHelper') },
     { value: 'storage', label: t('settings.tabStorage') },
     { value: 'sync', label: t('settings.tabSync') },
     { value: 'other', label: t('settings.tabOther') },
     { value: 'laboratory', label: t('settings.tabLaboratory') },
     { value: 'about', label: t('settings.tabAbout') },
   ]
-}
-
-function getCapabilityNote(
-  tab: SettingsTab,
-  t: T,
-): { title: string; help: string } | null {
-  if (tab === 'helper') {
-    return {
-      title: t('raccoon.settings.helperCapTitle'),
-      help: t('raccoon.settings.helperCapHelp'),
-    }
-  }
-  return null
 }
 
 async function refreshNativeStatus() {
@@ -878,18 +863,6 @@ export function NativeSettingsPage() {
             {tab === 'about' && <NativeInfo storage={false} />}
             {tab === 'api' && <NativeAutomationApiSettings />}
             {tab === 'sync' && <NativeSyncSettings />}
-            {(() => {
-              const note = getCapabilityNote(tab, t)
-              return note ? (
-                <SettingsGroup>
-                  <SettingRow
-                    id={`native-capability-${tab}`}
-                    title={note.title}
-                    help={note.help}
-                  />
-                </SettingsGroup>
-              ) : null
-            })()}
             {tab === 'other' && currentSettings && (
               <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
                 <NativeProxyProbes

@@ -69,7 +69,6 @@ import {
   Touch01Icon,
   TouchInteraction01Icon,
   Upload04Icon,
-  User03Icon,
   UserAdd01Icon,
   UserIcon,
   UserRemove01Icon,
@@ -900,16 +899,6 @@ export const PALETTE: Category[] = [
           { name: "op", label: "palette.varMath.op.label", kind: "select", options: ["+", "-", "*", "/", "%", "min", "max"], default: "+" },
           { name: "b", label: "palette.varMath.b.label", kind: "text", hint: "palette.varMath.b.hint" },
           { name: "into", label: "palette.varMath.into.label", kind: "text", hint: "palette.varMath.into.hint" },
-        ],
-      },
-      {
-        kind: "var.autofill",
-        icon: User03Icon,
-        label: "palette.varAutofill.label",
-        about: "palette.varAutofill.about",
-        params: [
-          { name: "field", label: "palette.varAutofill.field.label", kind: "text", hint: "palette.varAutofill.field.hint" },
-          { name: "into", label: "palette.varAutofill.into.label", kind: "text", hint: "palette.varAutofill.into.hint" },
         ],
       },
       {

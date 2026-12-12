@@ -13,11 +13,7 @@
 插件包位于 `plugins/sim8`，实现 `verification.provider` 能力的方法、私有 JSON
 存储与逐行 JSON RPC 服务端。当前 `0.2` 专用页面位于 `apps/desktop-v2/src/pages/plugins/sim8/`（含右侧 `Sim8Peek.tsx`），受控 RPC 与领域适配位于 `apps/desktop-v2/src/raccoon/plugins/sim8/`，统一使用 ShardX UI Kit 并经 `plugin_call` 访问插件；旧版 `0.1` 页面目录 `apps/desktop/src/features/sim8` 已随 `apps/desktop/src` 退役。
 
-2026-11-19 修正 desktop-v2 的输入控件边界：Kit 默认 field 变体没有边框，
-SIM8 的 Input、Textarea 采用局部 `border-stroke-soft-200`，Select 仅给实际 combobox
-框体加边框，不把标签/说明包在边框内，不修改全局 Kit。号码与订单搜索补可见标签，
-搜索、枚举选择和操作按钮分组并使用合理列宽。按用户要求仅做源码和静态检查，
-未执行后续插件 build 或图像验证。
+2026-12-10 修正 desktop-v2 卡片表面与输入控件对比度：SIM8 买号、筛选检测、到期提醒与设置页的卡片容器统一采用 ShardX `tile` 表面角色（重置卡片内 `--control-fill: var(--bg-on-tile)`，避免继承 `.page-ground` 的 `--bg-on-page` 导致输入框与卡片完全同色），同时为卡片内 `Input`、`Textarea` 与 `Select` 的实际 `combobox` 框体叠加 `ring-1 ring-inset ring-stroke-soft-200` 细描边，不把标签或说明包在边框内，也不修改全局 Kit。号码与订单搜索保留可见标签。
 
 - 覆盖 SIM8 OpenAPI 的全部 15 个 HTTP 端点，加上本地管理与接码链接请求共 24 个业务 RPC 方法（另有 3 个通用配置迁移方法）：
   买号、后分配、订单、续费、换链接、筛选检测与取码都能在页面里完成。

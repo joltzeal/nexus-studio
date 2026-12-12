@@ -12,6 +12,7 @@
 
 - `SCRIPT_PACK_SPEC.md`：Raccoon 桌面端「插件 → 脚本任务」脚本包开发规范（`raccoon.script.json` 清单与 `run(fields, ctx)` 完整契约）。
 - `stdio-worker.mjs`：由 Rust 宿主内嵌并按需拉起的短生命周期脚本执行 Worker。
+- `shard-motion.mjs`：ShardBrowser 专属零暴露原生客户端（不加载 `playwright-core`、不启用 `Runtime.enable` / `DOM.resolveNode`，协议级拦截敏感调试域，完整封装 C++ 隐藏域 `Motion.*`、`Script.run`、`Traffic.*` 与 `>>>` Shadow DOM 穿透）。
 - `sample-pack/`：标准示例脚本包（含状态巡检、多页预热、受控表单预演）。
 - `contract.mjs`：`TaskDefinition`、`TaskRunInput`、状态枚举与敏感字段脱敏校验。
 - `data-resolver.mjs`：字段合并（`defaultValue` < 插件 `bindings` < 显式 `fields`）与浏览器启动前的本地预校验。

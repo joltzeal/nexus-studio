@@ -17,7 +17,6 @@ import { ProfileDefaultsSection } from "./sections/ProfileDefaults";
 import { TagsSection } from "./sections/Tags";
 import { ViewsSection } from "./sections/Views";
 import { ApiSection } from "./sections/Api";
-import { HelperSection } from "./sections/Helper";
 import { StorageSection } from "./sections/Storage";
 import { SyncSection } from "./sections/Sync";
 import { OtherSection } from "./sections/Other";
@@ -46,7 +45,6 @@ const SECTIONS: Record<SettingsTab, ComponentType<SectionProps>> = {
   tags: TagsSection,
   views: ViewsSection,
   api: ApiSection,
-  helper: HelperSection,
   storage: StorageSection,
   sync: SyncSection,
   other: OtherSection,
@@ -63,7 +61,6 @@ const TAB_LABEL: Record<SettingsTab, string> = {
   tags: "settings.tabTags",
   views: "settings.tabViews",
   api: "settings.tabApi",
-  helper: "settings.tabHelper",
   storage: "settings.tabStorage",
   sync: "settings.tabSync",
   other: "settings.tabOther",
@@ -164,7 +161,6 @@ function UpstreamSettingsPage() {
               { value: "tags", label: t("settings.tabTags") },
               { value: "views", label: t("settings.tabViews") },
               { value: "api", label: t("settings.tabApi") },
-              { value: "helper", label: t("settings.tabHelper") },
               { value: "storage", label: t("settings.tabStorage") },
               // A backend without sync commands (a build before them) has no Sync tab.
               ...(syncMissing ? [] : [{ value: "sync", label: t("settings.tabSync") }]),
