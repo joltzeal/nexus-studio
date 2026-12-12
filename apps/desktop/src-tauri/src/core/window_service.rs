@@ -799,12 +799,10 @@ impl WindowService {
         connections
             .reset_confirmations()
             .map_err(|e| e.to_string())?;
-        let builtin = Arc::new(CloakBrowserProvider::new(
-            root,
-            license,
-            runtime.clone(),
-            None,
-        ));
+        let builtin = Arc::new(
+            CloakBrowserProvider::new(root, license, runtime.clone(), None)
+                .with_database(path.clone()),
+        );
         let alias_kernels = Arc::new(AliasModeKernelService::new(
             kernels_root.join("aliasmode-kernels"),
             None,
@@ -818,12 +816,15 @@ impl WindowService {
             kernels_root.join("aliasmode-firefox-fonts"),
             None,
         ));
-        let alias = Arc::new(AliasModeProvider::new(
-            store.root().join("aliasmode"),
-            alias_kernels,
-            firefox_kernels,
-            alias_font_packs,
-        ));
+        let alias = Arc::new(
+            AliasModeProvider::new(
+                store.root().join("aliasmode"),
+                alias_kernels,
+                firefox_kernels,
+                alias_font_packs,
+            )
+            .with_database(path.clone()),
+        );
         let shard_kernels = Arc::new(ShardKernelService::new(
             kernels_root.join("shardbrowser-kernels"),
             None,
@@ -836,10 +837,10 @@ impl WindowService {
             kernels_root.join("camoufox-kernels"),
             None,
         ));
-        let camoufox = Arc::new(CamoufoxProvider::new(
-            store.root().join("camoufox"),
-            camoufox_kernels,
-        ));
+        let camoufox = Arc::new(
+            CamoufoxProvider::new(store.root().join("camoufox"), camoufox_kernels)
+                .with_database(path.clone()),
+        );
         let bitbrowser = Arc::new(BitBrowserProvider::new());
         let mut registry = ProviderRegistry::default();
         registry.register(builtin.clone());
@@ -894,24 +895,28 @@ impl WindowService {
 
     pub fn with_network(mut self, network: NetworkProxyStore) -> Self {
         self.rebuild_managed_providers(Some(network.clone()));
-        self.builtin = Arc::new(CloakBrowserProvider::new(
-            self.store.root().into(),
-            self.builtin.license_store.clone(),
-            self.builtin.runtime.clone(),
-            Some(network),
-        ));
+        self.builtin = Arc::new(
+            CloakBrowserProvider::new(
+                self.store.root().into(),
+                self.builtin.license_store.clone(),
+                self.builtin.runtime.clone(),
+                Some(network),
+            )
+            .with_database(self.store.database_path()),
+        );
         self.registry.register(self.builtin.clone());
         self
     }
 
     fn rebuild_managed_providers(&mut self, network: Option<NetworkProxyStore>) {
+        let database = self.store.database_path();
         let shard_kernels = Arc::new(ShardKernelService::new(
             self.kernels_root.join("shardbrowser-kernels"),
             network.clone(),
         ));
         self.shard = Arc::new(
             ShardBrowserProvider::new(self.store.root().join("shardbrowser"), shard_kernels)
-                .with_database(self.store.database_path()),
+                .with_database(database.clone()),
         );
         self.registry.register(self.shard.clone());
         let alias_kernels = Arc::new(AliasModeKernelService::new(
@@ -927,21 +932,24 @@ impl WindowService {
             self.kernels_root.join("aliasmode-firefox-fonts"),
             network.clone(),
         ));
-        self.alias = Arc::new(AliasModeProvider::new(
-            self.store.root().join("aliasmode"),
-            alias_kernels,
-            firefox_kernels,
-            alias_font_packs,
-        ));
+        self.alias = Arc::new(
+            AliasModeProvider::new(
+                self.store.root().join("aliasmode"),
+                alias_kernels,
+                firefox_kernels,
+                alias_font_packs,
+            )
+            .with_database(database.clone()),
+        );
         self.registry.register(self.alias.clone());
         let camoufox_kernels = Arc::new(CamoufoxKernelService::new(
             self.kernels_root.join("camoufox-kernels"),
             network,
         ));
-        self.camoufox = Arc::new(CamoufoxProvider::new(
-            self.store.root().join("camoufox"),
-            camoufox_kernels,
-        ));
+        self.camoufox = Arc::new(
+            CamoufoxProvider::new(self.store.root().join("camoufox"), camoufox_kernels)
+                .with_database(database),
+        );
         self.registry.register(self.camoufox.clone());
     }
 
@@ -3219,6 +3227,12 @@ impl WindowService {
                 connection_url: url,
             },
         ))
+    }
+    pub(crate) fn resolve_proxy_for_record(
+        &self,
+        record: &WindowRecord,
+    ) -> BrowserResult<ResolvedProxy> {
+        self.proxy(record).map(|(_, resolved)| resolved)
     }
     fn transient(&self, record: &WindowRecord) -> BrowserResult<WindowRecord> {
         let mut transient = record.clone();

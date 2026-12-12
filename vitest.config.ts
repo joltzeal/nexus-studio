@@ -159,6 +159,7 @@ export default defineConfig({
             'apps/desktop-v2/src/raccoon/companion-ui.test.ts',
             'apps/desktop-v2/src/features/manage-extensions/lib/stopAndUpdate.vitest.ts',
             'apps/desktop-v2/src/raccoon/attach/*.test.tsx',
+            'apps/desktop-v2/src/raccoon/payment-verify/*.test.tsx',
             'apps/desktop-v2/src/raccoon/profile-copy/*.test.tsx',
             'apps/desktop-v2/src/raccoon/plugins/configuration.test.ts',
             'apps/desktop-v2/src/features/manage-profiles/ui/NewProfileButton.test.tsx',

@@ -128,11 +128,19 @@ fn launch_failure(error: impl std::fmt::Display) -> BrowserError {
     {
         return BrowserError::new("invalid_config", "代理配置无效，请重新选择或编辑代理");
     }
+    if message.contains("proxy authentication failed") || message.contains("http 407") {
+        return BrowserError::new(
+            "invalid_config",
+            "窗口代理鉴权失败，请检查代理用户名或密码后重试",
+        );
+    }
     let proxy_network_failure = message.contains("error sending request")
         || message.contains("timed out")
         || message.contains("dns")
         || message.contains("connection refused")
         || message.contains("connection reset")
+        || message.contains("host unreachable")
+        || message.contains("connect failed")
         || message.contains("auth failed");
     if message.contains("proxy exit identity")
         || message.contains("every geo source failed")
@@ -141,7 +149,9 @@ fn launch_failure(error: impl std::fmt::Display) -> BrowserError {
             && (message.contains("proxy")
                 || message.contains("ipwho.is")
                 || message.contains("ip-api")
-                || message.contains("ipapi.co"))
+                || message.contains("ipapi.co")
+                || message.contains("get.geojs.io")
+                || message.contains("api.ip.sb"))
     {
         return BrowserError::new(
             "not_submitted",

@@ -661,7 +661,7 @@ fn parse_line(line: &str, default_kind: &ProxyKind) -> BrowserResult<ProxyEntry>
     let kind = match scheme.as_str() {
         "http" => ProxyKind::Http,
         "https" => ProxyKind::Https,
-        "socks5" => ProxyKind::Socks5,
+        "socks5" | "socks5h" => ProxyKind::Socks5,
         _ => return Err(invalid("代理协议无效")),
     };
     let (host, port, username, password) = if address.contains('@') || address.starts_with('[') {
@@ -810,7 +810,7 @@ fn probe_with(
         udp_ms: udp.0,
         udp_error: udp.1,
         geo_error: None,
-        provider: "ip-api.com / ipapi.co / ipwho.is".into(),
+        provider: "ip-api.com / ipapi.co / ipwho.is / get.geojs.io / api.ip.sb".into(),
     };
     match geo {
         (Ok(info), elapsed) => {

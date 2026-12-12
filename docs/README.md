@@ -91,6 +91,7 @@ Workspace 状态通过 `browser_workspace_poll` 周期同步并监听 `raccoon:/
 - 跨 Workspace Profile 复制（源码接入）：支持 **CloakBrowser ↔ ShardBrowser** 双向及同引擎复制，
   代理、Folder 与标签跟随；目标按各自能力转换指纹或生成新种子，可选离线复制便携 Cookie，扩展和站点存储延后。
   详见[浏览器接入](05-browser-integration.md)的对应章节。源码接入不等于真实联调已通过。
+- 内置支付连通性验证（源码接入）：支持在代理库批量选择代理执行快速隧道探测（Stripe / PayPal 关键域名 `HTTP CONNECT`、`SOCKS5` 与代理认证/403 诊断），以及在全 Workspace（AdsPower、BitBrowser、CloakBrowser、AliasMode、ShardBrowser、Camoufox）对任意未加锁 Profile 执行快速路径验证与可选 Chromium CDP 实时 Stripe Payment Element 表单实测；结果剥离代理认证凭据。源码接入，尚未完成全部真实商户结账与远程真机回归。
 - [Raccoon 内部自动化与多 Browser Provider 实现方案](superpowers/specs/2026-11-18-raccoon-internal-automation-design.md)：
   已确认并完成本轮源码接入，沿用 ShardBrowser 自动化界面、Rust runner、CDP 和 WASM 机制。
   Provider 能力适配、Workspace 隔离及恢复逻辑的交付状态见

@@ -108,6 +108,7 @@ const SYNC_TEAM_IDS = new Set([
 const SECURITY_RUN_IDS = new Set([
   'profile.startHeadless',
   'profile.copyCdp',
+  'profile.verifyPayment',
   'profile.resetClosingState',
   'profile.setPassword',
   'profile.changePassword',

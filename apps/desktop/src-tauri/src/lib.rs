@@ -141,6 +141,8 @@ pub fn run() {
             core::browser::proxy_library::browser_proxy_bulk_parse,
             core::browser::proxy_library::browser_proxy_bulk_save,
             core::browser::proxy_library::browser_proxy_bulk_import,
+            core::payment_verify::browser_payment_verify_proxies,
+            core::payment_verify::browser_payment_verify_profile,
             core::clipboard::browser_clipboard_read,
             core::clipboard::browser_clipboard_write,
             core::window_service::browser_window_list,

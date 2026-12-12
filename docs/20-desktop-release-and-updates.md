@@ -1,5 +1,9 @@
 # 桌面发行与应用内更新
 
+## 0.2.31 修复原生测试编译门禁并完成本机 macOS 打包与发版（2026-12-13）
+
+`v0.2.30` 在 GitHub Actions 三端原生测试阶段因 `shardbrowser_fingerprints.rs` 的 `DirStamp` 缺少 `#[derive(Debug)]` 未能通过编译；该标签保留原样。主程序升级至 `0.2.31` 修复 `DirStamp`（含 `DirFileStamp`、`LibraryCacheKey`）`Debug` 派生，并同步完成 `payment_verify.rs` 的 `cargo fmt` 格式化与 `unused_assignments` Clippy 告警清理，同时纳入新增的支付环境检测（`payment-verify`）与跨 Provider 代理出口地理探测（`proxy_geo` / `online-proxy-geo`）增强，使 `rust:test` 与 `rust:lint` 全部通过；随后在本机完成 `Raccoon_0.2.31_aarch64.dmg`（ad-hoc 签名、未公证）打包与 `runtime:verify-packaged` 校验，并由 GitHub Actions 在 `v0.2.31` 标签全部门禁通过后构建并发布三平台正式安装包及 `raccoon-v2` 自动更新清单。
+
 ## 0.2.30 代理池与 Webshare、Vinted 监控后端分页及防积压异常通知（2026-12-13）
 
 桌面主程序升级至 `0.2.30`：代理池工具栏直接露出「批量添加」并移除顶部「批量检测」按钮，多选批量检测新增「停止检测」控制；「代理服务商」集成 Webshare，支持 API Key 同步拉取与 `host:port:user:pass` 多行文本/TXT 手动订阅（配套 `studio.proxy-pool` `1.3.5` 已独立发布至 R2）。Vinted 商品监控升级为后端 `20 / 50` 分页、统一列对齐与排序列头、默认筛选收藏 `> 0`，并新增持续错误防积压汇总提示与弹窗交互（配套 `studio.vinted-monitor` `1.1.8` 已独立发布至 R2）。同时合入 Vinted 账号池邮箱验证码主题匹配扩展（配套 `studio.vinted-accounts` `1.6.2` 已发布至 R2）、SIM8 卡片对比度与深色模式 HTML 邮件可读性修复，以及旧 Helper 清理、自动化 `sync_bus`、本地 CDP 脚本任务增强与同步服务端回归测试。三平台正式安装包与 `raccoon-v2` 更新清单由 GitHub Actions 在 `v0.2.30` 标签全部门禁通过后构建与发布。

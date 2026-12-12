@@ -19,7 +19,7 @@ use tauri::State;
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 static CUSTOM_WRITES: Mutex<()> = Mutex::new(());
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct DirFileStamp {
     name: OsString,
     is_file: bool,
@@ -27,14 +27,14 @@ struct DirFileStamp {
     modified: Option<SystemTime>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct DirStamp {
     path: PathBuf,
     exists: bool,
     files: Vec<DirFileStamp>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct LibraryCacheKey {
     dirs: Vec<DirStamp>,
 }

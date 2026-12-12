@@ -27,7 +27,10 @@ impl ProxyRelay {
             .ok_or("代理地址无效")?
             .trim_matches(['[', ']'])
             .to_string();
-        let upstream_port = url.port().ok_or("代理端口无效")?;
+        let upstream_port = url
+            .port_or_known_default()
+            .filter(|port| *port != 0)
+            .ok_or("代理端口无效")?;
         let decode = |raw: &str| -> Result<String, String> {
             let query = format!("value={}", raw.replace('+', "%2B"));
             url::form_urlencoded::parse(query.as_bytes())
@@ -231,7 +234,10 @@ fn relay(
     {
         return Err(invalid());
     }
-    let destination = target.host_str().ok_or_else(invalid)?;
+    let destination = target
+        .host_str()
+        .ok_or_else(invalid)?
+        .trim_matches(['[', ']']);
     let target_port = target.port_or_known_default().ok_or_else(invalid)?;
     let mut server = connect_upstream(host, port)?;
     let auth = (!username.is_empty() || !password.is_empty())

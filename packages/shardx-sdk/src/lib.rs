@@ -57,7 +57,10 @@ pub use browser::{singleton_lock_held, Browser, BrowserSession, LaunchOptions, W
 pub use chromiumoxide;
 #[cfg(feature = "control")]
 pub use control::Session;
-pub use geo::{geo_check_via, GeoInfo};
+pub use geo::{
+    geo_check_via, geo_check_via_with_requirements, geo_check_via_with_retry, GeoInfo,
+    GEO_MAX_ATTEMPTS,
+};
 pub use host::{host_logical_cores, host_ram_bucket_gb, host_ram_gb, host_screen_size, Size};
 #[cfg(feature = "control")]
 pub use motion::Motion;

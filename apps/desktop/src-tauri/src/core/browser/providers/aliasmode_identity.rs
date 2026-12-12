@@ -1212,13 +1212,13 @@ pub fn effective_timezone(
     settings: &WindowSettings,
     geo: Option<&ResolvedGeoIp>,
 ) -> Option<String> {
+    if !settings.timezone.trim().is_empty() {
+        return Some(settings.timezone.trim().to_string());
+    }
     if let Some(g) = geo
         && !g.timezone.is_empty()
     {
         return Some(g.timezone.clone());
-    }
-    if !settings.timezone.trim().is_empty() {
-        return Some(settings.timezone.trim().to_string());
     }
     None
 }

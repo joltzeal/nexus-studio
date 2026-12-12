@@ -125,6 +125,7 @@ type SharedSession = Arc<Mutex<Session>>;
 pub struct CloakBrowserProvider {
     /// The existing app-data `profiles` directory, not the app-data root.
     root: PathBuf,
+    database: Option<PathBuf>,
     pub(crate) license_store: LicenseStore,
     pub(crate) runtime: RuntimePaths,
     pub(crate) kernels: KernelService,
@@ -147,6 +148,7 @@ impl CloakBrowserProvider {
         }
         Self {
             root,
+            database: None,
             license_store,
             runtime,
             kernels,
@@ -155,6 +157,11 @@ impl CloakBrowserProvider {
             process_locks: Mutex::new(HashMap::new()),
             quitting: Mutex::new(false),
         }
+    }
+
+    pub fn with_database(mut self, database: PathBuf) -> Self {
+        self.database = Some(database);
+        self
     }
 
     fn process_lock(&self, id: &str) -> BrowserResult<Arc<Mutex<()>>> {
@@ -674,9 +681,20 @@ impl CloakBrowserProvider {
             .env_remove("CLOAKBROWSER_SKIP_CHECKSUM")
             .env_remove("NEXUS_CLOAK_HEADLESS")
             .env_remove("NEXUS_CLOAK_MANUAL")
+            .env_remove("NEXUS_GEO_CUSTOM_URL")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(geo_custom_url) = self
+            .database
+            .as_deref()
+            .and_then(|path| crate::core::workbench_settings::load_from_path(path).ok())
+            .and_then(|settings| settings.geo_custom_url)
+            .map(|url| url.trim().to_string())
+            .filter(|url| !url.is_empty())
+        {
+            command.env("NEXUS_GEO_CUSTOM_URL", geo_custom_url);
+        }
         if headless {
             command.env("NEXUS_CLOAK_HEADLESS", "1");
         } else if manual {

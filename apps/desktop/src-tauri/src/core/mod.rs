@@ -21,6 +21,7 @@ pub mod license_store;
 #[cfg(test)]
 mod license_store_tests;
 pub mod network_proxy;
+pub mod payment_verify;
 pub mod plugin_host;
 pub mod plugin_pdf_export;
 pub mod plugin_service;

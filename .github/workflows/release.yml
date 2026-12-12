@@ -13,7 +13,8 @@ env:
     - 代理池工具栏与 Webshare 服务商支持：代理池页头工具栏直接露出「批量添加」并移除顶部「批量检测」按钮，多选批量检测新增「停止检测」队列控制与进度汇总；「代理服务商」集成 Webshare（支持 API Key 同步与 `host:port:user:pass` 多行文本/TXT 手动订阅；配套 `studio.proxy-pool` `1.3.5` 已独立发布至 R2）。
     - Vinted 商品监控表格分页与防积压异常通知：商品列表升级为后端 `20 / 50` 分页、规范列对齐与排序列头换行，默认筛选收藏数 `> 0` 商品；新增监控配置连续失败追踪、后台异常轮询及防积压摘要提醒，一键直达异常配置排查或忽略（配套 `studio.vinted-monitor` `1.1.8` 已独立发布至 R2）。
     - 账号池、接码与邮件阅读体验修复：扩展 Vinted 邮箱验证码标题匹配逻辑避免超时误判（配套 `studio.vinted-accounts` `1.6.2` 已独立发布至 R2），增强 SIM8 接码卡片输入表面对比度，并为深色模式下的 HTML 邮件正文增加独立亮色阅读画布。
-    - 运行时与工具链收口：清理旧版 Helper 面板与原生命令、补齐自动化 `sync_bus`、增强本地 CDP 脚本任务（含 `shard-motion`）与团队同步服务端测试。
+    - 支付环境检测与代理地理探测增强：新增支付环境验证（`payment-verify`）弹窗与 Rust 宿主实时检测（支持 Stripe / Google Pay / PayPal 连通性与阻塞分类），优化跨 Provider（ShardBrowser / CloakBrowser / AliasMode / Camoufox / `online-proxy-geo`）代理出口 GeoIP 探测。
+    - 运行时与工具链收口：修复 `shardbrowser_fingerprints` `DirStamp: Debug` 与 `payment_verify` 原生测试/Clippy 门禁，清理旧版 Helper 面板与原生命令、补齐自动化 `sync_bus`、增强本地 CDP 脚本任务（含 `shard-motion`）与团队同步服务端测试。
     - 插件包独立发布至 R2，应用安装包不内置插件。
 
     安装包包含 macOS（Apple Silicon / Intel）与 Windows x64，尚未公证或代码签名；更新包继续使用固定签名公钥校验。

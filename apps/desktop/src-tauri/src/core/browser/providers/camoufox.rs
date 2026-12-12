@@ -15,8 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -80,6 +79,7 @@ impl ProcessTable {
 
 pub struct CamoufoxProvider {
     root: PathBuf,
+    database: Option<PathBuf>,
     pub kernels: Arc<CamoufoxKernelService>,
     sessions: Mutex<HashMap<String, Session>>,
     operations: Mutex<()>,
@@ -89,10 +89,16 @@ impl CamoufoxProvider {
     pub fn new(root: PathBuf, kernels: Arc<CamoufoxKernelService>) -> Self {
         Self {
             root,
+            database: None,
             kernels,
             sessions: Mutex::new(HashMap::new()),
             operations: Mutex::new(()),
         }
+    }
+
+    pub fn with_database(mut self, database: PathBuf) -> Self {
+        self.database = Some(database);
+        self
     }
 
     pub(crate) fn shutdown(&self) {
@@ -360,7 +366,7 @@ impl CamoufoxProvider {
                 let url = url::Url::parse(raw).map_err(|_| missing_proxy())?;
                 if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h")
                     || url.host().is_none()
-                    || url.port().is_none()
+                    || url.port_or_known_default().is_none_or(|port| port == 0)
                     || !matches!(url.path(), "" | "/")
                     || url.query().is_some()
                     || url.fragment().is_some()
@@ -373,141 +379,24 @@ impl CamoufoxProvider {
         }
     }
 
-    fn verify_upstream_tcp(url: &url::Url) -> BrowserResult<()> {
-        let host = url
-            .host_str()
-            .ok_or_else(missing_proxy)?
-            .trim_matches(['[', ']']);
-        let port = url.port().ok_or_else(missing_proxy)?;
-        let addrs = (host, port).to_socket_addrs().map_err(|_| {
-            BrowserError::new(
-                "unavailable",
-                "无法解析所选代理服务器地址，已阻止浏览器启动",
-            )
-        })?;
-        for addr in addrs {
-            if TcpStream::connect_timeout(&addr, Duration::from_secs(8)).is_ok() {
-                return Ok(());
-            }
-        }
-        Err(BrowserError::new(
-            "unavailable",
-            "无法连接所选窗口代理服务器，已阻止浏览器启动",
-        ))
-    }
-
-    fn proxy_geoip(raw: &str) -> BrowserResult<ResolvedGeoIp> {
-        let client = reqwest::blocking::Client::builder()
-            .user_agent("Raccoon/0.2")
-            .no_proxy()
-            .proxy(reqwest::Proxy::all(raw).map_err(|_| missing_proxy())?)
-            .timeout(Duration::from_secs(12))
-            .build()
-            .map_err(|_| missing_proxy())?;
-
-        if let Ok(resolved) = Self::query_ipwhois(&client) {
-            return Ok(resolved);
-        }
-        Self::query_ipsb(&client)
-    }
-
-    fn query_ipwhois(client: &reqwest::blocking::Client) -> BrowserResult<ResolvedGeoIp> {
-        let response = client
-            .get("https://ipwho.is/")
-            .send()
-            .map_err(|_| BrowserError::new("unavailable", "无法通过窗口代理查询出口 IP"))?;
-        if !response.status().is_success() {
-            return Err(BrowserError::new("unavailable", "代理出口 IP 查询失败"));
-        }
-        let mut bytes = Vec::new();
-        response
-            .take(16 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| unavailable())?;
-        if bytes.len() > 16 * 1024 {
-            return Err(unavailable());
-        }
-        let body: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-        if body.get("success").and_then(Value::as_bool) == Some(false) {
-            return Err(unavailable());
-        }
-        let ip = body["ip"]
-            .as_str()
-            .filter(|ip| ip.parse::<std::net::IpAddr>().is_ok())
-            .ok_or_else(unavailable)?
-            .to_string();
-        let timezone = body["timezone"]["id"]
-            .as_str()
-            .filter(|tz| valid_timezone_id(tz))
-            .ok_or_else(unavailable)?
-            .to_string();
-        let country_code = body["country_code"]
-            .as_str()
-            .filter(|cc| cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_alphabetic()))
-            .map(|cc| cc.to_ascii_uppercase());
-        let latitude = body["latitude"]
-            .as_f64()
-            .filter(|lat| (-90.0..=90.0).contains(lat));
-        let longitude = body["longitude"]
-            .as_f64()
-            .filter(|lng| (-180.0..=180.0).contains(lng));
+    fn proxy_geoip(
+        &self,
+        raw: &str,
+        require_timezone: bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> BrowserResult<ResolvedGeoIp> {
+        let resolved = crate::core::browser::proxy_geo::resolve_proxy_geo(
+            raw,
+            self.database.as_deref(),
+            require_timezone,
+            Some(cancelled),
+        )?;
         Ok(ResolvedGeoIp {
-            ip,
-            timezone,
-            country_code,
-            latitude,
-            longitude,
-        })
-    }
-
-    fn query_ipsb(client: &reqwest::blocking::Client) -> BrowserResult<ResolvedGeoIp> {
-        let response = client.get("https://api.ip.sb/geoip").send().map_err(|_| {
-            BrowserError::new(
-                "unavailable",
-                "无法通过窗口代理查询出口 IP，已阻止浏览器启动",
-            )
-        })?;
-        if !response.status().is_success() {
-            return Err(BrowserError::new(
-                "unavailable",
-                "代理出口 IP 查询失败，已阻止浏览器启动",
-            ));
-        }
-        let mut bytes = Vec::new();
-        response
-            .take(16 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| unavailable())?;
-        if bytes.len() > 16 * 1024 {
-            return Err(unavailable());
-        }
-        let body: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-        let ip = body["ip"]
-            .as_str()
-            .filter(|ip| ip.parse::<std::net::IpAddr>().is_ok())
-            .ok_or_else(unavailable)?
-            .to_string();
-        let timezone = body["timezone"]
-            .as_str()
-            .filter(|tz| valid_timezone_id(tz))
-            .ok_or_else(unavailable)?
-            .to_string();
-        let country_code = body["country_code"]
-            .as_str()
-            .filter(|cc| cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_alphabetic()))
-            .map(|cc| cc.to_ascii_uppercase());
-        let latitude = body["latitude"]
-            .as_f64()
-            .filter(|lat| (-90.0..=90.0).contains(lat));
-        let longitude = body["longitude"]
-            .as_f64()
-            .filter(|lng| (-180.0..=180.0).contains(lng));
-        Ok(ResolvedGeoIp {
-            ip,
-            timezone,
-            country_code,
-            latitude,
-            longitude,
+            ip: resolved.ip,
+            timezone: resolved.timezone,
+            country_code: resolved.country_code,
+            latitude: resolved.latitude,
+            longitude: resolved.longitude,
         })
     }
 
@@ -616,14 +505,16 @@ impl CamoufoxProvider {
         let mut relay = None;
         let geo = if let Some(raw) = proxy_raw.as_deref() {
             let parsed_url = url::Url::parse(raw).map_err(|_| missing_proxy())?;
-            let started = ProxyRelay::start(&parsed_url)
-                .map_err(|msg| BrowserError::new("invalid_config", msg))?;
             let resolved_geo = if record.settings.geoip {
-                Some(Self::proxy_geoip(raw)?)
+                let require_timezone = record.settings.timezone.trim().is_empty();
+                Some(self.proxy_geoip(raw, require_timezone, cancelled)?)
             } else {
-                Self::verify_upstream_tcp(&parsed_url)?;
+                crate::core::browser::proxy_geo::verify_upstream_tcp(&parsed_url)?;
                 None
             };
+            check_cancel()?;
+            let started = ProxyRelay::start(&parsed_url)
+                .map_err(|msg| BrowserError::new("invalid_config", msg))?;
             relay = Some(started);
             resolved_geo
         } else {
@@ -1222,14 +1113,6 @@ fn uncertain() -> BrowserError {
 
 fn missing_proxy() -> BrowserError {
     BrowserError::new("invalid_config", "所选窗口代理不可用，已阻止浏览器启动")
-}
-
-fn valid_timezone_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() < 128
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'_' | b'-' | b'+'))
 }
 
 fn escape_ascii_json(value: &Value) -> BrowserResult<String> {

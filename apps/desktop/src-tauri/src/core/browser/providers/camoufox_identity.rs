@@ -786,12 +786,13 @@ pub fn build_camou_config(
     }
 
     // 6. Timezone & Locale
-    let effective_timezone = if settings.geoip
+    let effective_timezone = if !settings.timezone.trim().is_empty() {
+        Some(settings.timezone.trim())
+    } else if settings.geoip
         && let Some(resolved) = geo
+        && !resolved.timezone.is_empty()
     {
         Some(resolved.timezone.as_str())
-    } else if !settings.timezone.is_empty() {
-        Some(settings.timezone.as_str())
     } else {
         None
     };

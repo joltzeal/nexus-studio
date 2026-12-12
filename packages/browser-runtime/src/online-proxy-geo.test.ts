@@ -23,6 +23,7 @@ const json = (value: unknown) => new Response(JSON.stringify(value))
 
 beforeEach(() => {
   vi.mocked(proxyFetch).mockReset()
+  delete process.env.NEXUS_GEO_CUSTOM_URL
 })
 
 it('gets the exit IP, timezone and locale online with an explicit proxy dispatcher', async () => {
@@ -124,4 +125,79 @@ it('bounds each online request and falls back after a stalled provider', async (
   await expect(
     resolveOnlineProxyGeo(proxy, new AbortController().signal, { timeoutMs: 20 }),
   ).resolves.toMatchObject({ ip: primary.ip })
+})
+
+it('prefers NEXUS_GEO_CUSTOM_URL and supports nested data wrappers and ip-api fallbacks', async () => {
+  process.env.NEXUS_GEO_CUSTOM_URL = 'https://geo.example.invalid/lookup'
+  vi.mocked(proxyFetch).mockResolvedValueOnce(
+    json({
+      data: {
+        ip_address: '81.2.69.160',
+        countryCode: 'GB',
+        time_zone: 'Europe/London',
+      },
+    }),
+  )
+  await expect(
+    resolveOnlineProxyGeo(proxy, new AbortController().signal),
+  ).resolves.toEqual({
+    ip: '81.2.69.160',
+    timezone: 'Europe/London',
+    locale: 'en-GB',
+  })
+  expect(proxyFetch).toHaveBeenCalledTimes(1)
+  expect(proxyFetch).toHaveBeenCalledWith(
+    'https://geo.example.invalid/lookup',
+    expect.objectContaining({ dispatcher: expect.any(Object) }),
+  )
+
+  delete process.env.NEXUS_GEO_CUSTOM_URL
+  vi.mocked(proxyFetch)
+    .mockResolvedValueOnce(new Response('', { status: 429 }))
+    .mockResolvedValueOnce(new Response('', { status: 429 }))
+    .mockResolvedValueOnce(new Response('', { status: 429 }))
+    .mockResolvedValueOnce(new Response('', { status: 429 }))
+    .mockResolvedValueOnce(
+      json({
+        status: 'success',
+        query: '81.2.69.160',
+        countryCode: 'GB',
+        timezone: 'Europe/London',
+      }),
+    )
+  await expect(
+    resolveOnlineProxyGeo(proxy, new AbortController().signal),
+  ).resolves.toEqual({
+    ip: '81.2.69.160',
+    timezone: 'Europe/London',
+    locale: 'en-GB',
+  })
+  expect(proxyFetch).toHaveBeenLastCalledWith(
+    expect.stringContaining('http://ip-api.com/json/'),
+    expect.objectContaining({ dispatcher: expect.any(Object) }),
+  )
+})
+
+it('accepts bare plain-text IP responses when timezone and locale are manual and fails fast on definite proxy errors', async () => {
+  vi.mocked(proxyFetch).mockResolvedValueOnce(new Response('81.2.69.160\n'))
+  await expect(
+    resolveOnlineProxyGeo(proxy, new AbortController().signal, {
+      requireTimezone: false,
+      requireLocale: false,
+      customUrl: 'https://ip.example.invalid/plain',
+    }),
+  ).resolves.toEqual({
+    ip: '81.2.69.160',
+    timezone: undefined,
+    locale: undefined,
+  })
+
+  vi.mocked(proxyFetch).mockReset()
+  vi.mocked(proxyFetch).mockRejectedValue(
+    new Error('Proxy response (407) !== 200 when HTTP Tunneling'),
+  )
+  await expect(
+    resolveOnlineProxyGeo(proxy, new AbortController().signal),
+  ).rejects.toThrow('PROFILE_GEO_PROXY_CONNECT_FAILED')
+  expect(proxyFetch).toHaveBeenCalledTimes(1)
 })

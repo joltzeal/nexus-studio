@@ -391,20 +391,25 @@ impl Browser {
             .unwrap_or("");
         let mut geo: Option<GeoInfo> = None;
         if opts.require_proxy_geo && parsed.is_some() {
+            let need_timezone =
+                profile.config.get("timezone").and_then(|v| v.as_str()) == Some("auto");
             let max_attempts = crate::geo::GEO_MAX_ATTEMPTS;
             let mut last_err: Option<anyhow::Error> = None;
             let mut resolved: Option<GeoInfo> = None;
             for attempt in 1..=max_attempts {
                 ensure_not_cancelled(cancelled)?;
-                let check =
-                    crate::geo::geo_check_via_with_retry(parsed.as_ref(), geo_source, 1, || {
-                        cancelled.is_some_and(|check| check())
-                    })
-                    .await;
+                let check = crate::geo::geo_check_via_with_requirements(
+                    parsed.as_ref(),
+                    geo_source,
+                    1,
+                    need_timezone,
+                    || cancelled.is_some_and(|check| check()),
+                )
+                .await;
                 match check {
                     Ok(result)
                         if result.ip.parse::<std::net::IpAddr>().is_ok()
-                            && !result.timezone.is_empty() =>
+                            && (!need_timezone || !result.timezone.is_empty()) =>
                     {
                         resolved = Some(result);
                         break;
@@ -416,17 +421,18 @@ impl Browser {
                         last_err = Some(anyhow::anyhow!("proxy exit identity is unavailable"));
                     }
                     Err(error) => {
-                        if error
-                            .to_string()
-                            .to_ascii_lowercase()
-                            .contains("launch cancelled")
-                        {
+                        let lower = error.to_string().to_ascii_lowercase();
+                        if lower.contains("launch cancelled") {
                             return Err(error);
                         }
                         eprintln!(
                             "[shardx] proxy exit check failed on attempt {attempt}/{max_attempts}: {error}"
                         );
+                        let auth_failed = lower.contains("proxy authentication failed");
                         last_err = Some(error);
+                        if auth_failed {
+                            break;
+                        }
                     }
                 }
                 if attempt < max_attempts {

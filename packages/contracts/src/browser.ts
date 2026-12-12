@@ -697,6 +697,74 @@ export const BrowserErrorSchema = z.strictObject({
   retryable: z.boolean(),
 })
 
+export const PaymentGatewaySchema = z.enum(['stripe', 'paypal', 'all'])
+export const PaymentEndpointStatusSchema = z.enum([
+  'ok',
+  'proxy_blocked_403',
+  'proxy_blocked_ruleset',
+  'proxy_auth_failed',
+  'proxy_tunnel_aborted',
+  'timeout',
+  'unreachable',
+  'error',
+])
+export const PaymentEndpointCheckSchema = z.strictObject({
+  host: z.string().min(1),
+  port: z.number().int().min(1).max(65_535),
+  role: z.string().min(1),
+  required: z.boolean(),
+  status: PaymentEndpointStatusSchema,
+  httpStatus: z.number().int().nullable(),
+  socksReply: z.number().int().nullable(),
+  latencyMs: z.number().int().nonnegative().nullable(),
+  detail: z.string(),
+})
+export const PaymentVerdictSchema = z.enum([
+  'pass',
+  'blocked',
+  'auth_failed',
+  'failed',
+  'unsupported_provider_proxy',
+])
+export const PaymentProxyVerifyResultSchema = z.strictObject({
+  proxyId: id,
+  proxyName: z.string(),
+  proxyKind: z.enum(['http', 'https', 'socks5']),
+  proxyAddress: z.string().min(1),
+  gateway: PaymentGatewaySchema,
+  verdict: PaymentVerdictSchema,
+  summary: z.string(),
+  checkedAt: timestamp,
+  endpoints: z.array(PaymentEndpointCheckSchema),
+})
+export const PaymentLiveFailureSchema = z.strictObject({
+  url: z.string(),
+  errorText: z.string(),
+})
+export const PaymentLiveCheckSchema = z.strictObject({
+  ready: z.boolean(),
+  loadError: z.string().nullable(),
+  durationMs: z.number().int().nonnegative(),
+  failedRequests: z.array(PaymentLiveFailureSchema),
+  summary: z.string(),
+})
+export const PaymentProfileVerifyResultSchema = z.strictObject({
+  profileId: id,
+  profileName: z.string(),
+  connectionId: id,
+  providerId: BrowserProviderIdSchema,
+  proxyMode: ProxyModeSchema,
+  proxyLabel: z.string(),
+  gateway: PaymentGatewaySchema,
+  mode: z.enum(['fast', 'live']),
+  verdict: PaymentVerdictSchema,
+  summary: z.string(),
+  checkedAt: timestamp,
+  endpoints: z.array(PaymentEndpointCheckSchema),
+  live: PaymentLiveCheckSchema.nullable(),
+  supportsLiveCdp: z.boolean(),
+})
+
 export type BrowserProviderId = z.infer<typeof BrowserProviderIdSchema>
 export type WindowState = z.infer<typeof WindowStateSchema>
 export type ProxyMode = z.infer<typeof ProxyModeSchema>
@@ -741,3 +809,11 @@ export type ResolveBrowserOperationInput = z.infer<
   typeof ResolveBrowserOperationInputSchema
 >
 export type BrowserError = z.infer<typeof BrowserErrorSchema>
+export type PaymentGateway = z.infer<typeof PaymentGatewaySchema>
+export type PaymentEndpointStatus = z.infer<typeof PaymentEndpointStatusSchema>
+export type PaymentEndpointCheck = z.infer<typeof PaymentEndpointCheckSchema>
+export type PaymentVerdict = z.infer<typeof PaymentVerdictSchema>
+export type PaymentProxyVerifyResult = z.infer<typeof PaymentProxyVerifyResultSchema>
+export type PaymentLiveFailure = z.infer<typeof PaymentLiveFailureSchema>
+export type PaymentLiveCheck = z.infer<typeof PaymentLiveCheckSchema>
+export type PaymentProfileVerifyResult = z.infer<typeof PaymentProfileVerifyResultSchema>

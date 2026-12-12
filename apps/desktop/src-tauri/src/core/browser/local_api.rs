@@ -970,11 +970,13 @@ pub(crate) fn parse_proxy(value: &str) -> BrowserResult<ProxyConfig> {
         return Err(invalid());
     }
     let url = Url::parse(value).map_err(|_| invalid())?;
-    if !matches!(url.scheme(), "http" | "https" | "socks5")
-        || !matches!(url.path(), "" | "/")
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
+    let protocol = match url.scheme() {
+        "http" => "http",
+        "https" => "https",
+        "socks5" | "socks5h" => "socks5",
+        _ => return Err(invalid()),
+    };
+    if !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some() {
         return Err(invalid());
     }
     let host = match url.host().ok_or_else(invalid)? {
@@ -987,7 +989,7 @@ pub(crate) fn parse_proxy(value: &str) -> BrowserResult<ProxyConfig> {
         .filter(|port| *port != 0)
         .ok_or_else(invalid)?;
     Ok(ProxyConfig {
-        protocol: url.scheme().into(),
+        protocol: protocol.into(),
         host,
         port,
         username: decode_credential(url.username())?,
@@ -1480,9 +1482,16 @@ pub(crate) mod tests {
     #[test]
     fn decodes_proxy_credentials_and_strips_sensitive_remote_fields_recursively() {
         let proxy = parse_proxy("socks5://user%40test:p%3A%2F%25@proxy.test:1080").unwrap();
+        assert_eq!(proxy.protocol, "socks5");
         assert_eq!(proxy.username, "user@test");
         assert_eq!(proxy.password, "p:/%");
         assert_eq!(proxy.port, 1080);
+        let socks5h = parse_proxy("socks5h://user%40test:p%3A%2F%25@proxy.test:1080").unwrap();
+        assert_eq!(socks5h.protocol, "socks5");
+        assert_eq!(socks5h.username, "user@test");
+        assert_eq!(socks5h.password, "p:/%");
+        assert_eq!(socks5h.host, "proxy.test");
+        assert_eq!(socks5h.port, 1080);
         assert!(parse_proxy("socks5://proxy.test:1080/path").is_err());
         assert!(parse_proxy("http://proxy.test:80/?token=secret").is_err());
         let safe = sanitized_config(&json!({

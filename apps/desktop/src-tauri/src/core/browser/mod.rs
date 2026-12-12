@@ -3,6 +3,7 @@ pub mod connection_store;
 pub mod local_api;
 pub mod operation_store;
 pub mod provider;
+pub mod proxy_geo;
 pub mod proxy_library;
 pub mod registry;
 pub mod session_store;

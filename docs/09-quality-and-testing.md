@@ -1,5 +1,19 @@
 # 质量门禁与验证记录
 
+## 2026-12-13 全 Workspace 代理出口 IP（GeoIP）与 SOCKS5 远端 DNS 根治修复
+
+- **跨 Workspace 根因定位与统一加固**：
+  - **共享 `packages/shardx-sdk`（`geo.rs`、`browser.rs`、`runtime.rs`、`lib.rs`）**：为 `geo_check_one` 补齐 `User-Agent: Raccoon/0.2` 与 `Accept: application/json` 请求头、64 KiB 有界响应读取及环回/未指定出口 IP 拒绝；将内置并发备源从 3 个扩展为 5 个 HTTP+HTTPS 源（`ip-api.com` / `ipapi.co` / `ipwho.is` / `get.geojs.io` / `api.ip.sb`）；前序源提前失败时立即递补下一个备源并支持 150 ms 轮询取消；新增 `geo_check_via_with_requirements` 区分 `require_timezone`（手动固定时区或自定义纯 IP 接口不再被误拒，自动时区模式跳过缺时区响应继续等待完整备源），并在 `summarize_reqwest_error` 中剥离代理凭据、对明确鉴权失败（HTTP 407 / SOCKS5 auth）快速失败；`runtime.rs::set_download_proxy` 同步将 `socks5://` 归一化为 `socks5h://`。
+  - **AliasMode（Chromium / Firefox）与 Camoufox（新增 `core/browser/proxy_geo.rs`，更新 `providers/{aliasmode,aliasmode_identity,aliasmode_proxy,camoufox,camoufox_identity,shardbrowser}.rs` 与 `window_service.rs`）**：移除 `aliasmode.rs` / `camoufox.rs` 各自手写的单次串行 `reqwest::Proxy::all(raw)` GeoIP 实现（彻底根治 `socks5://` 触发本机 DNS 解析而非 `socks5h://` 远端解析、缺少 `User-Agent`、无重试、忽略全局 `geo_custom_url`、不支持取消及吞掉真实错误原因的问题）；统一接入 `proxy_geo::{resolve_proxy_geo, verify_upstream_tcp}`（支持 IPv6 方括号剥离与默认 HTTP/HTTPS 端口，不泄露凭据且按鉴权失败 / 代理不可达 / 超时 / 缺时区 / 在线服务不可用给出明确错误）；为 `AliasModeProvider`、`CamoufoxProvider` 与 `CloakBrowserProvider` 注入 `with_database`，统一所有受管 Workspace 手动时区覆盖优先级与 `AliasMode` Chromium `webrtcIp: "auto"` 出口探测；修复 `aliasmode_proxy.rs` 默认端口与 IPv6 目标地址解析。
+  - **CloakBrowser（`providers/cloakbrowser.rs`、`packages/browser-runtime/src/online-proxy-geo.{ts,test.ts}`）**：启动 Runner 时透传全局 `workbench_settings.geo_custom_url` 为 `NEXUS_GEO_CUSTOM_URL`（未配置时清理旧环境变量）；扩展 `online-proxy-geo.ts` 支持自定义 GeoIP 地址、`data` 嵌套结构、纯文本 IP、`ip-api.com` / `get.geojs.io` / `ipapi.co` 备源、8 s 默认超时及对 407 / `ECONNREFUSED` 等明确代理错误快速失败。
+  - **BitBrowser / AdsPower 与代理库（`core/browser/local_api.rs`、`core/browser/proxy_library.rs`）**：`local_api::parse_proxy` 与 `proxy_library::parse_line` 放行 `socks5h://` 并归一化协议为厂商 API 期望的 `socks5`，修复代理插件返回 `socks5h://` 时阻断 BitBrowser / AdsPower / 批量导入的问题。
+- **实际执行检查结果（按本地约束，仅执行格式、无产物 TS、ESLint 与 Vitest）**：
+  - Rust 格式检查：`rustfmt --edition 2024 --check`（全部 12 个改动 `apps/desktop/src-tauri` 文件）与 `rustfmt --edition 2021 --check`（全部 4 个改动 `packages/shardx-sdk` 文件）**全部通过**。
+  - 无产物 TypeScript 检查：`pnpm --dir packages/browser-runtime exec tsc --noEmit` **0 错误**。
+  - ESLint：`eslint --max-warnings 0 packages/browser-runtime/src/online-proxy-geo.{ts,test.ts}` **0 错误 0 警告**。
+  - Vitest：`packages/browser-runtime/src/{online-proxy-geo.test.ts,browser-proxy.test.ts,online-proxy-geo.integration.test.ts}` **3/3 文件（23/23 项）通过**；`git diff --check` 通过。
+  - 未执行项：按仓库本地约束（`AGENTS.md`），本次未执行 Rust 编译 / `cargo test` / Clippy、应用构建或 DMG 打包，亦未在真实代理节点上执行双平台实机启停联调。
+
 ## 2026-12-04 AliasMode（Chromium + Firefox）双引擎完整接入与按需跨系统字体包
 
 - **共享契约、Rust 双引擎核心、按需字体包与命令接通**：

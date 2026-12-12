@@ -21,6 +21,7 @@ import { confirmLeave } from '../shared/model/unsaved'
 import { toast } from '../shared/model/toast'
 import { confirmModal } from '../shared/lib/confirm'
 import { NativeFolderDialog } from './FolderDialog'
+import './payment-verify/command'
 import './profile-copy/command'
 import { BitBrowserGuide } from './BitBrowserGuide'
 import { nativeFingerprintApi } from './fingerprint-api'
@@ -98,6 +99,11 @@ const NativeSettingsPage = lazy(() =>
 )
 const NativeProfileDialog = lazy(() =>
   import('./ProfileDialog').then((m) => ({ default: m.NativeProfileDialog })),
+)
+const NativePaymentVerifyDialog = lazy(() =>
+  import('./payment-verify/PaymentVerifyDialog').then((m) => ({
+    default: m.NativePaymentVerifyDialog,
+  })),
 )
 const NativeProfileCopyDialog = lazy(() =>
   import('./profile-copy/ProfileCopyDialog').then((m) => ({
@@ -830,6 +836,9 @@ export function NativeApplication() {
         <NativeProfileDialog />
       </Suspense>
       <NativeFolderDialog />
+      <Suspense fallback={null}>
+        <NativePaymentVerifyDialog />
+      </Suspense>
       <Suspense fallback={null}>
         <NativeProfileCopyDialog />
       </Suspense>

@@ -196,10 +196,12 @@ Chromium 打补丁，不是原版 Chromium。
     `showWindow` 时开放 loopback CDP。
   - Firefox 启动写入受管 `user.js` 与纯 ASCII `\uXXXX` 转义并按 2047 字节切分的
     `CAMOU_CONFIG_n` / `CAMOU_PREFS_n`（含官方 `firefoxStartupPrefs`、`personaOsPrefs`
-    与跨系统字体包沙箱白名单），同时支持 `socks5h` 带认证代理经本地 loopback HTTP 中继
-    转发与多源 GeoIP 探测（`get.geojs.io` -> `ipwho.is` -> `api.ip.sb`）；代理缺失、HTTPS
-    上游认证代理或出口验证失败时均阻断启动。应用退出时中继停止，仍存活的浏览器重开
-    Raccoon 后可停止但需重启以恢复中继联网。
+    与跨系统字体包沙箱白名单）；Chromium 与 Firefox 均支持 `socks5` / `socks5h` 及带认证
+    HTTP 代理经本地 loopback HTTP 中继转发，并统一接入共享 `core/browser/proxy_geo.rs`
+    （经 `shardx::geo_check_via_with_requirements` 强制 `socks5h://` 远端 DNS、优先读取全局
+    `geo_custom_url`、并发竞速 `ip-api.com` / `ipapi.co` / `ipwho.is` / `get.geojs.io` /
+    `api.ip.sb` 且支持取消与按需校验时区）；代理缺失、HTTPS 上游认证代理或出口验证失败时均阻断启动。
+    应用退出时中继停止，仍存活的浏览器重开 Raccoon 后可停止但需重启以恢复中继联网。
   - **Firefox 自动化预留占位**：AliasMode Firefox 当前仅用于人工启停与浏览，不暴露 CDP；
     `automation_session`、`start_profile_headless`、`cdp_info`、`profile.copyCdp` 与
     `profile.showWindow` 均明确返回不支持，后续视需要再单独扩展非 CDP 自动化方案。
@@ -231,7 +233,9 @@ BrowserForge 或激活码。
   uBlock 可继续编辑。
 - **代理中继、防泄漏与运行观察**：HTTP 认证代理与 SOCKS5 代理统一经仅监听
   `127.0.0.1` 的本机 HTTP 中继转发（HTTPS 上游认证代理在启动前阻断；必需代理或
-  GeoIP 探测失败均阻断启动）。启动时维护受管 `user.js` 区段（封堵 WebRTC 本地网卡
+  GeoIP 探测失败均阻断启动）；出口 GeoIP 探测复用共享 `core/browser/proxy_geo.rs`
+  （强制 `socks5h://` 远端 DNS、读取全局 `geo_custom_url`、多源并发竞速、重试与可取消）。
+  启动时维护受管 `user.js` 区段（封堵 WebRTC 本地网卡
   泄漏与 DoH 绕过），并将配置与偏好转义为纯 ASCII JSON 后按 2047 字节切分为
   `CAMOU_CONFIG_1..N` 与 `CAMOU_PREFS_1..N` 环境变量。进程观察同时核对会话收据
   PID 与进程命令行用户目录，仅在确认进程已退出后清理残留 `.parentlock` /
@@ -1188,3 +1192,25 @@ packages/automation-mcp/test/server.test.js` 9 项通过，MCP 工具数为 63�
    不能作为普通 Profile 命令的薄包装。
 4. 摄像头逐 Profile 的 `host` / `virtual` 来源已接入；OBS Virtual Camera 的实机
    枚举、视频/图片/屏幕区域和 OBS 网络推流桥接仍待真实内核与双平台验收。
+
+## 内置支付连通性验证（多 Workspace 兼容，源码接入）
+
+> 本节记录主应用内置支付验证能力，与独立插件机制正交；不替代目标商户的真实结账风控测试。
+
+### 能力范围与双模式
+
+- **命令与入口**：Rust 命令 `browser_payment_verify_proxies` 与 `browser_payment_verify_profile`，对应前端命令 `proxy.verifyPayment`（代理库行右键、批量操作栏、命令面板，单次 1 至 50 条）和 `profile.verifyPayment`（全 Workspace Profile 行右键、Peek 菜单、命令面板）。
+- **快速隧道验证（`fast`）**：在 Rust 侧直接通过目标代理（`HTTP CONNECT`、`SOCKS5` 域名解析、`HTTPS`、`Direct`）并发探测 Stripe（`js.stripe.com`、`api.stripe.com`、`m.stripe.com`、`checkout.stripe.com` 可选）与 PayPal（`www.paypal.com`、`www.sandbox.paypal.com` 可选、`c.paypal.com` 可选）端点，区分 `pass`、`blocked`（代理 HTTP 403 或 SOCKS 规则拒绝）、`auth_failed`（407/SOCKS 鉴权失败）、`failed`（隧道中断/超时/不可达）与 `unsupported_provider_proxy`；诊断文本经过凭据脱敏，不泄露代理账号密码。
+- **浏览器表单实测（`live`，仅 Stripe）**：针对运行中的 Chromium 内核 Profile 通过 `WindowService::cdp_info` 连接 CDP，创建隔离标签页加载 `https://example.com/`，挂载 Stripe Payment Element 测试公钥（`pk_test_TYooMQauvdEDq54NiTphI7jx`）并监听 `ready` / `loaderror` 与 `Network.loadingFailed`，最后关闭临时标签页。
+
+### 跨 Workspace 兼容矩阵
+
+| Workspace Provider                            | 快速隧道验证（`fast`）                                                  | 浏览器表单实测（`live` CDP）                                  | 备注                                   |
+| --------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------- |
+| `ShardBrowser` / `CloakBrowser` / `AliasMode` | 支持（按 `direct` / `custom` / `proxy_plugin` 解析）                    | 支持 Chromium 内核（`AliasMode Firefox` 无 CDP 时会显式报错） | 自定义或代理库绑定均无需重启即可快检   |
+| `BitBrowser` / `AdsPower`                     | 自定义/代理库支持；`provider` 内置代理返回 `unsupported_provider_proxy` | 支持（Profile 运行且本机管理 API 可达时提供 CDP）             | 厂商内置代理提示改用运行态 `live` 实测 |
+| `Camoufox`                                    | 支持（按实际出站代理模式解析）                                          | 不支持（`supportsLiveCdp: false`）                            | 界面禁用 `live` 选项并保留快速隧道探测 |
+
+### 验证边界
+
+- 当前仅完成本地契约类型检查、`rustfmt`、Vitest 单测与前端静态规则校验，**未**在本环境中执行全量 Rust 编译测试或对真实第三方支付商户页面的完整下单验证。

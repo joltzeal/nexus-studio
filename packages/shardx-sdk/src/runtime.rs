@@ -30,6 +30,18 @@ pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/ProxyShard/ShardBrowser/main/runtime.json";
 
+/// Route SOCKS5 download proxies through `socks5h://` so target hostnames
+/// resolve through the proxy rather than local DNS.
+fn normalize_download_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("socks5") => {
+            format!("socks5h://{rest}")
+        }
+        _ => trimmed.to_owned(),
+    }
+}
+
 /// Whether the installed engine loads command-line extensions past Enhanced
 /// Safe Browsing without the legacy `--disable-extensions-except` switch.
 pub fn engine_loads_extensions_alone(binary: &Path) -> bool {
@@ -417,13 +429,14 @@ impl Runtime {
 
     /// Route manifest and archive downloads through the host application's proxy.
     pub fn set_download_proxy(&self, proxy: Option<&str>) -> Result<()> {
-        if let Some(proxy) = proxy {
+        let normalized = proxy.map(normalize_download_proxy_url);
+        if let Some(proxy) = normalized.as_deref() {
             reqwest::Proxy::all(proxy)?;
         }
         *self
             .download_proxy
             .lock()
-            .map_err(|_| anyhow!("download proxy lock poisoned"))? = proxy.map(str::to_owned);
+            .map_err(|_| anyhow!("download proxy lock poisoned"))? = normalized;
         Ok(())
     }
 
