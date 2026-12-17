@@ -5,6 +5,7 @@ import {
   batchInput,
   BatchSubmission,
   draftProblems,
+  effectiveTargetUnavailable,
   emptyAgentDraft,
   englishText,
   parseProductEdits,
@@ -181,6 +182,40 @@ describe('real product and window assignments', () => {
         messages: [],
       },
     ])
+  })
+
+  it('allows blocked accounts in warmup and inspect_accounts while keeping write presets blocked', () => {
+    const blocked = {
+      ...target,
+      account: { ...target.account!, status: 'blocked' as const },
+      unavailable: '账号已封禁（blocked）',
+    }
+    expect(effectiveTargetUnavailable(blocked, 'warmup')).toBeNull()
+    expect(effectiveTargetUnavailable(blocked, 'inspect_accounts')).toBeNull()
+    expect(effectiveTargetUnavailable(blocked, 'post_listing')).toContain('blocked')
+    expect(effectiveTargetUnavailable(blocked, 'message')).toContain('blocked')
+
+    const warmupDraft = {
+      ...draft(),
+      preset: 'warmup' as const,
+      instruction: '纯API 无图',
+    }
+    expect(draftProblems(warmupDraft, [blocked])).toEqual([])
+    expect(batchInput(warmupDraft, [blocked], ids.operation)).toEqual({
+      operationId: ids.operation,
+      preset: 'warmup',
+      confirmDirect: false,
+      instruction: '纯API 无图',
+      concurrency: 3,
+      assignments: [
+        {
+          windowId: ids.window,
+          productIds: [],
+          overrides: [],
+          messages: [],
+        },
+      ],
+    })
   })
 
   it('supports selecting 100 windows and rejects the 101st without losing earlier choices', () => {

@@ -9,10 +9,12 @@ import { create } from 'zustand'
 import { defaultForm } from '../entities/profile/model/form'
 import type { ProfileForm } from '../entities/profile/model/types'
 import { useProfileUi } from '../entities/profile'
+import { useExtensions } from '../entities/extension'
 import { clean, nextTagColor, settleNativeTagWrites, useTags } from '../entities/tag'
 import { proxyBulkParse, proxySave, useProxy } from '../entities/proxy'
 import {
   closeProfileForm,
+  folderExtensionIds,
   nextProfileName,
   openPreparedProfileForm,
   problemsOf,
@@ -47,6 +49,7 @@ import { profileProxyBinding, profileProxyChoice } from './profile-proxy'
 import {
   normalizeProfileColor,
   readProfileColor,
+  readProfileExtensionIds,
   readProfilePinned,
   readProfileTagIds,
 } from './profile-metadata'
@@ -252,12 +255,13 @@ export async function openAliasModeProfileForm(
   const request = ++opening
   const connectionId = workspace.state.connectionId
   const connection = workspace.state.connections.find((row) => row.id === connectionId)
-  const openShell = () => {
+  const openShell = (tabOverride?: ProfileFormTab) => {
+    const resolvedTab = tabOverride ?? opts.tab
     if (opts.mode === 'edit') {
       openPreparedProfileForm({
         mode: 'edit',
         id: opts.id,
-        tab: opts.tab,
+        tab: resolvedTab,
         provider: 'aliasmode',
       })
     } else {
@@ -265,7 +269,7 @@ export async function openAliasModeProfileForm(
         mode: 'create',
         batch: opts.batch,
         proxyId: opts.proxyId,
-        tab: opts.tab,
+        tab: resolvedTab,
         provider: 'aliasmode',
       })
     }
@@ -302,7 +306,11 @@ export async function openAliasModeProfileForm(
     useProfileForm.setState({ status: 'error', error: missing })
     return
   }
-  openShell()
+  openShell(
+    profile?.settings.aliasEngine === 'firefox' && opts.tab === 'extensions'
+      ? 'basics'
+      : opts.tab,
+  )
   const operationId = crypto.randomUUID()
   useAliasModeForm.setState({
     connectionId,
@@ -312,10 +320,14 @@ export async function openAliasModeProfileForm(
     error: null,
   })
   try {
-    const [, , , defaults, fontPackStatus] = await Promise.all([
+    const [, , , , defaults, fontPackStatus] = await Promise.all([
       opts.mode === 'create' ? ensureKernelsForForm('aliasmode') : undefined,
       ensureProxiesForForm(),
       useTags.getState().reload(),
+      useExtensions
+        .getState()
+        .init()
+        .catch(() => {}),
       opts.mode === 'create'
         ? loadNativeProfileDefaults().catch(() => null)
         : Promise.resolve(null),
@@ -345,6 +357,21 @@ export async function openAliasModeProfileForm(
       : []
     const newestChromium =
       workspace.state.aliasChromiumKernels?.installed[0]?.version
+    const initialFolder = currentProfile?.groupId
+      ? (workspace.state.folders.find((row) => row.id === currentProfile.groupId)
+          ?.name ?? '')
+      : opts.mode === 'create' && listFolder !== 'all'
+        ? listFolder
+        : ''
+    const aliasFields = currentProfile
+      ? aliasFieldsOf(currentProfile)
+      : blankAliasFields(defaults, newestChromium)
+    const initialExtensions =
+      aliasFields.aliasEngine === 'firefox'
+        ? []
+        : currentProfile
+          ? readProfileExtensionIds(currentProfile)
+          : folderExtensionIds(initialFolder, true)
     const draft = {
       form: {
         ...formOf(
@@ -352,22 +379,16 @@ export async function openAliasModeProfileForm(
           opts.mode === 'create' ? (opts.proxyId ?? null) : null,
         ),
         color: readProfileColor(currentProfile) ?? '',
+        extensions: initialExtensions,
       },
-      folder: currentProfile?.groupId
-        ? (workspace.state.folders.find((row) => row.id === currentProfile.groupId)
-            ?.name ?? '')
-        : opts.mode === 'create' && listFolder !== 'all'
-          ? listFolder
-          : '',
+      folder: initialFolder,
       tagIds: profileTags.filter((id) => knownTags.has(id)),
       newTags: [],
       newProxyLine: '',
       cookies: null,
       cloak: null,
       bit: null,
-      alias: currentProfile
-        ? aliasFieldsOf(currentProfile)
-        : blankAliasFields(defaults, newestChromium),
+      alias: aliasFields,
     }
     useProfileForm.setState({
       draft,
@@ -547,6 +568,8 @@ export async function saveAliasModeProfileForm(): Promise<boolean> {
     }
     const normalizedColor = normalizeProfileColor(draft.form.color)
     const pinned = profile ? readProfilePinned(profile) : false
+    const extensionIds =
+      engine === 'chromium' ? [...new Set(draft.form.extensions)] : undefined
     if (state.mode === 'create' && state.batch) {
       const count = parseBatchCount(state.batchCount)
       if (count === null) {
@@ -596,6 +619,7 @@ export async function saveAliasModeProfileForm(): Promise<boolean> {
             color: normalizedColor,
             pinned: false,
             tagIds: uniqueTagIds,
+            ...(extensionIds !== undefined ? { extensionIds } : {}),
             settings: itemSettings,
             groupId: folder?.id ?? null,
             ...proxyBinding,
@@ -660,6 +684,7 @@ export async function saveAliasModeProfileForm(): Promise<boolean> {
       color: normalizedColor,
       pinned,
       tagIds: uniqueTagIds,
+      ...(extensionIds !== undefined ? { extensionIds } : {}),
       settings,
       groupId: folder?.id ?? null,
       ...profileProxyBinding(proxyId, profile),

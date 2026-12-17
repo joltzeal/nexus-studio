@@ -3,10 +3,12 @@ import { create } from 'zustand'
 import { defaultForm } from '../entities/profile/model/form'
 import type { ProfileForm } from '../entities/profile/model/types'
 import { useProfileUi } from '../entities/profile'
+import { useExtensions } from '../entities/extension'
 import { clean, nextTagColor, settleNativeTagWrites, useTags } from '../entities/tag'
 import { proxyBulkParse, proxySave, useProxy } from '../entities/proxy'
 import {
   closeProfileForm,
+  folderExtensionIds,
   nextProfileName,
   openPreparedProfileForm,
   problemsOf,
@@ -41,6 +43,7 @@ import { profileProxyBinding, profileProxyChoice } from './profile-proxy'
 import {
   normalizeProfileColor,
   readProfileColor,
+  readProfileExtensionIds,
   readProfilePinned,
   readProfileTagIds,
 } from './profile-metadata'
@@ -274,10 +277,14 @@ export async function openCloakProfileForm(
   useCloakForm.setState({ connectionId, operationId, loading: true, error: null })
   useProfileForm.setState({ cloakLoading: true })
   try {
-    const [, , , defaults] = await Promise.all([
+    const [, , , , defaults] = await Promise.all([
       opts.mode === 'create' ? ensureKernelsForForm('cloakbrowser') : undefined,
       ensureProxiesForForm(),
       useTags.getState().reload(),
+      useExtensions
+        .getState()
+        .init()
+        .catch(() => {}),
       opts.mode === 'create'
         ? loadNativeProfileDefaults().catch(() => null)
         : Promise.resolve(null),
@@ -299,17 +306,22 @@ export async function openCloakProfileForm(
     const profileTags = currentProfile
       ? (readProfileTagIds(currentProfile, useTags.getState().byProfile) ?? [])
       : []
+    const initialFolder = currentProfile?.groupId
+      ? (workspace.state.folders.find((row) => row.id === currentProfile.groupId)
+          ?.name ?? '')
+      : opts.mode === 'create' && listFolder !== 'all'
+        ? listFolder
+        : ''
+    const initialExtensions = currentProfile
+      ? readProfileExtensionIds(currentProfile)
+      : folderExtensionIds(initialFolder, true)
     const draft = {
       form: {
         ...formOf(currentProfile, opts.mode === 'create' ? (opts.proxyId ?? null) : null),
         color: readProfileColor(currentProfile) ?? '',
+        extensions: initialExtensions,
       },
-      folder: currentProfile?.groupId
-        ? (workspace.state.folders.find((row) => row.id === currentProfile.groupId)
-            ?.name ?? '')
-        : opts.mode === 'create' && listFolder !== 'all'
-          ? listFolder
-          : '',
+      folder: initialFolder,
       tagIds: profileTags.filter((id) => knownTags.has(id)),
       newTags: [],
       newProxyLine: '',
@@ -444,6 +456,7 @@ export async function saveCloakProfileForm(): Promise<boolean> {
     }
     const normalizedColor = normalizeProfileColor(draft.form.color)
     const pinned = profile ? readProfilePinned(profile) : false
+    const extensionIds = [...new Set(draft.form.extensions)]
     if (state.mode === 'create' && state.batch) {
       const count = parseBatchCount(state.batchCount)
       if (count === null) {
@@ -492,6 +505,7 @@ export async function saveCloakProfileForm(): Promise<boolean> {
             color: normalizedColor,
             pinned: false,
             tagIds: uniqueTagIds,
+            extensionIds,
             settings: itemSettings,
             groupId: folder?.id ?? null,
             ...proxyBinding,
@@ -527,6 +541,7 @@ export async function saveCloakProfileForm(): Promise<boolean> {
       color: normalizedColor,
       pinned,
       tagIds: uniqueTagIds,
+      extensionIds,
       settings,
       groupId: folder?.id ?? null,
       ...profileProxyBinding(proxyId, profile),

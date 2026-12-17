@@ -206,7 +206,7 @@ export function VirtualCardImportExportModal({
             rows={9}
             label="粘贴单张或多张虚拟卡文本（多张之间用空行或分隔线隔开）"
             placeholder={
-              '姓名：Ashley Pointer\nfirstname：Ashley\nlastname：Pointer\n手机：07808560282\n邮箱：ashpointer@live.co.uk\n国家：GB\n州/省：WEST MIDLANDS\n城市：Coventry\n地址1：10 Bakewell Close\n邮编：CV3 2FN\n持卡人：Ashley pointer\n卡号：4242424242424242\n有效期：01/31'
+              '姓名：Ashley Pointer\nfirstname：Ashley\nlastname：Pointer\n手机：07808560282\n邮箱：demo.holder@example.com\n国家：GB\n州/省：WEST MIDLANDS\n城市：Coventry\n地址1：10 Bakewell Close\n邮编：CV3 2FN\n持卡人：Ashley pointer\n卡号：4242424242424242\n有效期：01/31'
             }
             value={pasteText}
             onChange={(e) => {

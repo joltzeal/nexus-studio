@@ -1,0 +1,38 @@
+{
+  "name": "@nexus/assistant-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "development": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./worker": {
+      "development": "./src/worker.ts",
+      "types": "./dist/worker.d.ts",
+      "import": "./dist/worker.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "4.0.120",
+    "@ai-sdk/google": "4.0.139",
+    "@ai-sdk/openai": "4.0.134",
+    "@ai-sdk/openai-compatible": "3.0.105",
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "@nexus/contracts": "workspace:*",
+    "ai": "7.1.5",
+    "zod": "4.4.3"
+  }
+}

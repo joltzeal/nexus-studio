@@ -44,6 +44,18 @@ impl BrowserProviderId {
             Self::CloakBrowser | Self::AliasMode | Self::ShardBrowser | Self::Camoufox
         )
     }
+    pub const fn supports_chromium_bookmarks(self) -> bool {
+        matches!(
+            self,
+            Self::ShardBrowser | Self::CloakBrowser | Self::AliasMode
+        )
+    }
+    pub const fn supports_chromium_extensions(self) -> bool {
+        matches!(
+            self,
+            Self::ShardBrowser | Self::CloakBrowser | Self::AliasMode
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -94,6 +106,10 @@ pub struct BrowserCapabilities {
     pub fingerprint_seed: bool,
     pub kernel_selection: bool,
     pub transfer: bool,
+    #[serde(default)]
+    pub bookmarks: bool,
+    #[serde(default)]
+    pub extensions: bool,
 }
 
 impl BrowserCapabilities {
@@ -110,6 +126,8 @@ impl BrowserCapabilities {
             fingerprint_seed: provider.is_managed(),
             kernel_selection: provider.is_managed() || provider == BrowserProviderId::BitBrowser,
             transfer: builtin,
+            bookmarks: provider.supports_chromium_bookmarks(),
+            extensions: provider.supports_chromium_extensions(),
         }
     }
 }

@@ -210,7 +210,9 @@ export function ProfileFormDialog() {
     fingerprint: t('profileForm.tabFingerprint'),
     extensions: t('profileForm.tabExtensions'),
   }
-  const items = formTabs(s.provider).map((value) => {
+  const visibleTabs = formTabs(s.provider, draft?.alias?.aliasEngine)
+  const activeTab: ProfileFormTab = visibleTabs.includes(tab) ? tab : 'basics'
+  const items = visibleTabs.map((value) => {
     const cloakError =
       !!problems.cloak &&
       (value === 'basics' || value === 'proxy' || value === 'fingerprint') &&
@@ -389,7 +391,7 @@ export function ProfileFormDialog() {
                 idBase="profile-form"
                 variant="line"
                 items={items}
-                value={tab}
+                value={activeTab}
                 onChange={(v) => setProfileFormTab(v as ProfileFormTab)}
               />
             </div>
@@ -570,13 +572,13 @@ export function ProfileFormDialog() {
             data-read-only={readOnly ? '' : undefined}
             className="m-0 min-w-0 border-0 p-0"
           >
-            <TabPanel tabsId="profile-form" value={tab} className="py-4">
+            <TabPanel tabsId="profile-form" value={activeTab} className="py-4">
               {/* A team row's settings the server did not send: only its row's own fields are known. */}
-              {tab !== 'basics' && hidden ? (
+              {activeTab !== 'basics' && hidden ? (
                 <p data-settings-hidden className="m-0 text-secondary text-text-sub-600">
                   {hidden}
                 </p>
-              ) : tab === 'basics' ? (
+              ) : activeTab === 'basics' ? (
                 isCloak ? (
                   <CloakBasicsTab draft={draft} nameRef={nameRef} />
                 ) : isBit ? (
@@ -590,13 +592,13 @@ export function ProfileFormDialog() {
                 ) : (
                   <BasicsTab draft={draft} nameRef={nameRef} />
                 )
-              ) : tab === 'proxy' ? (
+              ) : activeTab === 'proxy' ? (
                 isCloak ? (
                   <CloakProxyTab draft={draft} />
                 ) : (
                   <ProxyTab draft={draft} />
                 )
-              ) : tab === 'fingerprint' ? (
+              ) : activeTab === 'fingerprint' ? (
                 isCloak ? (
                   <CloakFingerprintTab draft={draft} />
                 ) : isBit ? (

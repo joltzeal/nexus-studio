@@ -73,8 +73,8 @@ ShardBrowser 与 CloakBrowser 的实验室页面共用静默版本判定：本�
 状态；检查失败、未激活和下载失败分别保留真实状态。完整规则见
 [浏览器内核](27-browser-kernels.md)。
 
-ShardBrowser 扩展库内置 `raccoon-companion`（`extensions/raccoon-companion`）MV3 扩展：
-启动或读取扩展库时自动写入受管目录并标记 `source: builtin`（扩展库页面带「内置」标识且禁止移除，新建与存量 Profile 均不默认勾选，须按 Profile 显式开启）。勾选该扩展的 ShardBrowser Profile 启动时，Rust `companion_bridge` 生成单次会话 256 位鉴权令牌并写入 `<profile>/NativeMessagingHosts/com.raccoon.companion.json`，通过 `chrome.runtime.connectNative` 管道读写当前窗口资料、代理配置（全局代理库 / `studio.proxy-pool` / 手动代理 / 直连及换 IP）与所有声明 `ui.profileTable` 的插件面板（账号池、虚拟卡、Vinted 账号池等）。扩展不含 `content_scripts`、`host_permissions`、`web_accessible_resources`、固定公钥或 `chrome_url_overrides`，CSP 固定 `connect-src 'none'`，人工启动仍保持 `enable_cdp = false` 与 `--proxy-bypass-list=<-loopback>`；输入 `chrome://raccoon` 由扩展捕获跳转至全屏页，工具栏按钮打开 `chrome.sidePanel` 侧边栏。Rust 编译与双平台实机浏览器联调仍待独立验收。
+受管 Chromium 扩展库（ShardBrowser、CloakBrowser 与 AliasMode Chromium 共用，扩展包文件统一落盘在 `v2/extensions/` 与全局表 `browser_extensions` / `browser_extension_updates`，各 Workspace 的 `auto_add` 与 `folder_ids` 规则保存在 `browser_extension_workspace_rules` 并从旧 `v2/shardbrowser-extensions/builtin-shardbrowser/` 与旧表幂等迁移；书签继续按 `connection_id` 存储在 `shardbrowser_bookmarks`，在启动前写入对应 Chromium Profile 的 `Default/Bookmarks`；AliasMode Firefox、Camoufox、比特浏览器与 AdsPower 均不启用）内置 `raccoon-companion`（`extensions/raccoon-companion`）MV3 扩展：
+启动或读取扩展库时自动写入受管目录并标记 `source: builtin`（扩展库页面带「内置」标识且禁止移除，新建与存量 Profile 均不默认勾选，须按 Profile 显式开启）。勾选该扩展的受管 Chromium Profile 启动时，Rust `companion_bridge` 生成单次会话 256 位鉴权令牌并写入 `<user-data-dir>/NativeMessagingHosts/com.raccoon.companion.json`，通过 `chrome.runtime.connectNative` 管道读写当前窗口资料、代理配置（全局代理库 / `studio.proxy-pool` / 手动代理 / 直连及换 IP）与所有声明 `ui.profileTable` 的插件面板（账号池、虚拟卡、Vinted 账号池等）。扩展不含 `content_scripts`、`host_permissions`、`web_accessible_resources`、固定公钥或 `chrome_url_overrides`，CSP 固定 `connect-src 'none'`，人工启动仍保持 `enable_cdp = false` 与 `--proxy-bypass-list=<-loopback>`；输入 `chrome://raccoon` 由扩展捕获跳转至全屏页，工具栏按钮打开 `chrome.sidePanel` 侧边栏。Rust 编译与双平台实机浏览器联调仍待独立验收。
 
 > 0.2 重写分支现状：新工作区会自动建立常开的 `builtin-bitbrowser` 接入；
 > 比特浏览器是默认 Provider，实验室只管理其他实验接入。实验室中的
@@ -101,7 +101,7 @@ ShardBrowser 扩展库内置 `raccoon-companion`（`extensions/raccoon-companion
 > 容纳指纹种子、尺寸、时区、语言和代理出口匹配（含 WebRTC IP）；
 > CloakBrowser 新建和编辑独立准备表单，不调用 ShardBrowser 配置或指纹库，
 > 新建弹窗不显示指纹库空状态；编辑直接读取该 Profile 的固定内核版本；
-> 侧边栏隐藏仅属于 ShardBrowser 的指纹、书签和扩展入口，Profile Peek 也不显示指纹区。
+> 侧边栏仅隐藏属于 ShardBrowser 的指纹入口，开放书签与全局扩展库（表单含 Extensions 标签页，Profile 扩展选择写入顶层 `extension_ids` 并在启动时与手动 `extensionPaths` 合并，同时应用本 Workspace 书签），Profile Peek 仍不显示 ShardBrowser 指纹区。
 > Profile 绑定内核与种子后不变，
 > 克隆会生成新的 Raccoon UUID 和种子。CloakBrowser 普通人工点击启动通过
 > `openManualProfile` 直接拉起固定内核二进制（不挂载 Playwright，不传
@@ -205,10 +205,12 @@ Chromium 打补丁，不是原版 Chromium。
   - **Firefox 自动化预留占位**：AliasMode Firefox 当前仅用于人工启停与浏览，不暴露 CDP；
     `automation_session`、`start_profile_headless`、`cdp_info`、`profile.copyCdp` 与
     `profile.showWindow` 均明确返回不支持，后续视需要再单独扩展非 CDP 自动化方案。
-- **当前验证边界**：源码接入、契约 Schema、前后端表单/命令策略单测、三语与样式静态检查及
-  Rust `rustfmt` 已在本地通过；Rust 编译 / `cargo test` / Clippy、官方 GitHub 发行包与
-  跨系统字体包真实下载、macOS / Windows 双平台实机启停、真实代理流量隔离与重启恢复仍待
-  独立验收，不能将源码接入等同于双平台实机验收通过。
+  - **书签与全局扩展库（仅 Chromium）**：AliasMode Workspace 开放书签（按 `connection_id` 独立管理）与全局 Chrome 扩展库（共享 `v2/extensions/` 包文件，独立维护本 Workspace 的自动添加与 Folder 规则）；Chromium Profile 表单提供 Extensions 标签页，启动前自动写入 `Default/Bookmarks` 并把已选扩展目录与手动 `extensionPaths` 合并传入 `--load-extension`（选中 `raccoon-companion` 时同步准备 Native Messaging 桥接）。AliasMode Firefox Profile 明确排除在外：表单隐藏 Extensions 标签页、后端及 SQLite 触发器拒绝为 Firefox 写入 `extension_ids`，启动 Firefox 也不应用 Chromium 书签。
+  - **当前验证边界**：源码接入、契约 Schema、前后端表单/命令策略/批量模板单测、三语与样式静态检查及
+    Rust `rustfmt` 已在本地通过；Rust 编译 / `cargo test` / Clippy、官方 GitHub 发行包与
+    跨系统字体包真实下载、macOS / Windows 双平台实机启停、书签/扩展在实机 CloakBrowser 与
+    AliasMode Chromium 中的加载验收、真实代理流量隔离与重启恢复仍待
+    独立验收，不能将源码接入等同于双平台实机验收通过。
 
 ## Camoufox 受管 Firefox 内核接入（0.2 源码已接入）
 
@@ -1214,3 +1216,14 @@ packages/automation-mcp/test/server.test.js` 9 项通过，MCP 工具数为 63�
 ### 验证边界
 
 - 当前仅完成本地契约类型检查、`rustfmt`、Vitest 单测与前端静态规则校验，**未**在本环境中执行全量 Rust 编译测试或对真实第三方支付商户页面的完整下单验证。
+
+## Raccoon 窗口助手内置诊断与支付检测（v0.3.0，源码接入）
+
+> `extensions/raccoon-companion/` 在保留零指纹 MV3 约束（无 `key`、无 `content_scripts`、无 `host_permissions`、无 `web_accessible_resources`、CSP `connect-src 'none'` 与 `script-src 'self'`，仅补充 `frame-src 'self'` 供同源空白 iframe 一致性检查）的前提下，在 `chrome://raccoon` 全页与侧边栏中新增**环境检测（`who-are-you`）**与**支付检测**两个内置视图。
+
+- **环境与指纹检测（`extensions/raccoon-companion/who/*` + `apps/desktop/src-tauri/src/core/companion_who.rs`）**：
+  - 完整迁移 `yt1988/who-are-you`（MIT License）的 7 大分组共 136 项探测指标、15 项伪装一致性检查与 `A+`–`F` 评分、4 项协议检查、自然语言访客画像、目标地区 5 项清单、7 环指纹卡片与稳定性对比、最近 10 次历史趋势、OpenRTB 竞价请求预览、脱敏文字/JSON 导出与打印，以及全部交互式测试（打字节奏、本地 JPEG EXIF、本地字体访问、游戏手柄、精确定位距离、运动传感器、7 家追踪器拦截实测、FP-Agent 鼠标轨迹监测）。
+  - 所有需要出网的探测（Cloudflare Trace、IP 地理/ASN、DoH PTR、Tor 出口列表、双次 `edns.ip-api.com` DNS 泄露与轮换、多出口分流、IPv4/IPv6 双栈、广告脚本可达性、7 家追踪器 HEAD 探测）统一通过 Native Messaging RPC（`companion.who.networkProbe` / `companion.who.trackerProbe`）由 Rust 宿主沿当前 Profile 的精确代理执行（`socks5://` 规范化为 `socks5h://` 远端解析，不泄露代理凭据，不回退直连）；依赖外部专用原始套接字/第三方域探针的项（TCP SYN、JA4、HTTP/2、QUIC、ETag、跨站 Cookie、扩展资源扫描与服务端原始请求头回显）在离线扩展模式下显式标示“没有配置测量点”或离线说明，不伪造读数。
+- **窗口内支付连通性验证（`extensions/raccoon-companion/payment/payment-panel.mjs` + `companion.payment.verify`）**：
+  - 直接复用 Rust `core/payment_verify.rs` 的 `verify_profile`，在窗口助手内按当前 Profile 路由执行 Stripe / PayPal / 全部网关快速隧道检测或运行中浏览器 CDP 表单实测，并支持一键复制诊断报告。
+- **验证边界**：已完成扩展清单/打包表静态检查、Vitest（核心推理/EXIF/引擎/UI/支付面板与原工作台 UI）测试、TypeScript 无产物检查、`node --check` 与 `rustfmt --check`；未在本地执行 Rust 编译/测试、Tauri 打包或真实 Chromium 浏览器内 Native Messaging 联调。

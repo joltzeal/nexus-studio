@@ -32,6 +32,14 @@ function makeConnection(
       fingerprintSeed: providerId !== 'bitbrowser',
       kernelSelection: true,
       transfer: false,
+      bookmarks:
+        providerId === 'shardbrowser' ||
+        providerId === 'cloakbrowser' ||
+        providerId === 'aliasmode',
+      extensions:
+        providerId === 'shardbrowser' ||
+        providerId === 'cloakbrowser' ||
+        providerId === 'aliasmode',
     },
   }
 }
@@ -266,5 +274,84 @@ describe('batch item templates with random fingerprints and multi-select proxies
     )
     expect(preserved[0]!.settings.bitbrowser?.userAgent).toBe('PinnedUA/1.0')
     expect(preserved[0]!.settings.bitbrowser?.computerName).toBe('FIXED-PC')
+  })
+
+  it('applies workspace auto-add and folder extensions to CloakBrowser and AliasMode Chromium but not AliasMode Firefox', async () => {
+    const extList = [
+      {
+        id: 'ext-auto',
+        name: 'Auto',
+        version: '1.0.0',
+        description: '',
+        icon: '',
+        path: '/ext/auto',
+        size_bytes: 100,
+        added_at: '@1',
+        auto_add: true,
+        folder_ids: [],
+      },
+      {
+        id: 'ext-folder',
+        name: 'Folder',
+        version: '1.0.0',
+        description: '',
+        icon: '',
+        path: '/ext/folder',
+        size_bytes: 100,
+        added_at: '@1',
+        auto_add: false,
+        folder_ids: ['folder-1'],
+      },
+    ]
+
+    const cloakCtx = makeContext('cloakbrowser', {
+      kernels: ['156.0.8078.47.1'],
+      folders: [
+        {
+          id: 'folder-1',
+          connectionId: 'conn-cloakbrowser',
+          name: 'Shop',
+          note: '',
+          windowCount: 0,
+        },
+      ],
+      extensions: extList,
+    })
+    const { itemTemplates: cloakItems } = await buildBatchItemTemplates(
+      cloakCtx,
+      { ...initialBatchFields(cloakCtx), groupId: 'folder-1' },
+      1,
+    )
+    expect(cloakItems[0]!.extensionIds).toEqual(['ext-auto', 'ext-folder'])
+
+    const aliasCtx = makeContext('aliasmode', {
+      aliasKernels: {
+        chromium: ['159.0.7812.0-aliasmode.1'],
+        firefox: ['aliasmode-runtime-156.0.1-beta.36-r4'],
+      },
+      folders: [
+        {
+          id: 'folder-1',
+          connectionId: 'conn-aliasmode',
+          name: 'Shop',
+          note: '',
+          windowCount: 0,
+        },
+      ],
+      extensions: extList,
+    })
+    const { itemTemplates: aliasChromeItems } = await buildBatchItemTemplates(
+      aliasCtx,
+      { ...initialBatchFields(aliasCtx), aliasEngine: 'chromium', groupId: 'folder-1' },
+      1,
+    )
+    expect(aliasChromeItems[0]!.extensionIds).toEqual(['ext-auto', 'ext-folder'])
+
+    const { itemTemplates: aliasFirefoxItems } = await buildBatchItemTemplates(
+      aliasCtx,
+      { ...initialBatchFields(aliasCtx), aliasEngine: 'firefox', groupId: 'folder-1' },
+      1,
+    )
+    expect(aliasFirefoxItems[0]!.extensionIds).toBeUndefined()
   })
 })

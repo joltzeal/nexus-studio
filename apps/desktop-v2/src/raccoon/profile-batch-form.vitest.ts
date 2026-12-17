@@ -69,6 +69,14 @@ function makeConnection(
       fingerprintSeed: providerId !== 'bitbrowser' && providerId !== 'adspower',
       kernelSelection: providerId !== 'adspower',
       transfer: false,
+      bookmarks:
+        providerId === 'shardbrowser' ||
+        providerId === 'cloakbrowser' ||
+        providerId === 'aliasmode',
+      extensions:
+        providerId === 'shardbrowser' ||
+        providerId === 'cloakbrowser' ||
+        providerId === 'aliasmode',
     },
   }
 }

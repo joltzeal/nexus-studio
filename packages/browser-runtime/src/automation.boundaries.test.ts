@@ -69,6 +69,47 @@ describe('financial read validation', () => {
     expect(() => parseAutomationRequest(request(input))).toThrow('AUTOMATION_INVALID')
   })
 
+  it('accepts exact same-market messaging endpoints under vinted_account_messages and rejects others', () => {
+    for (const path of [
+      'https://api.www.vinted.com/messaging/main/users/unread_count',
+      'https://api.www.vinted.com/inbox-notifications/v1/notifications/unread_count',
+      'https://api.www.vinted.com/messaging/main/inbox',
+    ]) {
+      expect(
+        parseAutomationRequest(
+          request(
+            { method: 'GET', path, readPolicy: 'vinted_account_messages' },
+            'https://www.vinted.com',
+          ),
+        ).input,
+      ).toEqual({ method: 'GET', path, readPolicy: 'vinted_account_messages' })
+    }
+    expect(() =>
+      parseAutomationRequest(
+        request(
+          {
+            method: 'GET',
+            path: 'https://api.www.vinted.com/ledger/wallet/balance',
+            readPolicy: 'vinted_account_messages',
+          },
+          'https://www.vinted.com',
+        ),
+      ),
+    ).toThrow('AUTOMATION_INVALID')
+    expect(() =>
+      parseAutomationRequest(
+        request(
+          {
+            method: 'GET',
+            path: 'https://api.www.vinted.fr/messaging/main/inbox',
+            readPolicy: 'vinted_account_messages',
+          },
+          'https://www.vinted.com',
+        ),
+      ),
+    ).toThrow('AUTOMATION_INVALID')
+  })
+
   it('rejects unrecognized structured-read flags', () => {
     expect(() =>
       parseAutomationRequest({

@@ -341,6 +341,7 @@ pub fn stub_of(record: &WindowRecord) -> WindowRecord {
     stub.color = record.effective_color();
     stub.pinned = record.effective_pinned();
     stub.tag_ids = record.tag_ids.clone().or_else(|| record.legacy_tag_ids());
+    stub.extension_ids = None;
     stub.proxy = None;
     stub.proxy_id = None;
     stub.proxy_plugin = None;

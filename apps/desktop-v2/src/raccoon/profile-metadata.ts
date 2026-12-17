@@ -11,6 +11,7 @@ export type FirstClassProfileMetadata = {
   color?: string | null
   pinned?: boolean
   tagIds?: string[]
+  extensionIds?: string[]
 }
 
 const HEX_COLOR_RE = /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i
@@ -109,14 +110,47 @@ export function readProfileTagIds(
   return legacyMetaTagIds(profile)
 }
 
+export function legacyMetaExtensionIds(
+  profile: BrowserWindow | null | undefined,
+): string[] {
+  const meta = shardMeta(profile)
+  if (!meta || !Array.isArray(meta.extensions)) return []
+  return [
+    ...new Set(
+      meta.extensions.filter(
+        (id): id is string => typeof id === 'string' && id.length > 0,
+      ),
+    ),
+  ]
+}
+
+export function readProfileExtensionIds(
+  profile: BrowserWindow | null | undefined,
+): string[] {
+  if (!profile) return []
+  const extensionIds = (profile as FirstClassProfileMetadata).extensionIds
+  if (Array.isArray(extensionIds)) {
+    return [
+      ...new Set(
+        extensionIds.filter(
+          (id): id is string => typeof id === 'string' && id.length > 0,
+        ),
+      ),
+    ]
+  }
+  return legacyMetaExtensionIds(profile)
+}
+
 export function preservedProfileMetadata(
   profile: BrowserWindow,
   byProfile?: Record<string, string[]>,
 ): FirstClassProfileMetadata {
   const tagIds = readProfileTagIds(profile, byProfile)
+  const extensionIds = readProfileExtensionIds(profile)
   return {
     color: readProfileColor(profile),
     pinned: readProfilePinned(profile),
     ...(tagIds !== undefined ? { tagIds } : {}),
+    ...(extensionIds.length > 0 ? { extensionIds } : {}),
   }
 }

@@ -18,6 +18,23 @@ impl RuntimePaths {
         }
     }
 
+    pub fn assistant_script(&self) -> PathBuf {
+        self.browser_script
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .map(|root| root.join("assistant-runtime/dist/worker.js"))
+            .unwrap_or_else(|| PathBuf::from("packages/assistant-runtime/dist/worker.js"))
+    }
+
+    pub fn browser_runtime_package_json(&self) -> PathBuf {
+        self.browser_script
+            .parent()
+            .and_then(Path::parent)
+            .map(|dir| dir.join("package.json"))
+            .unwrap_or_else(|| PathBuf::from("packages/browser-runtime/package.json"))
+    }
+
     pub fn for_app(app: &impl Manager<tauri::Wry>) -> Result<Self, String> {
         if cfg!(debug_assertions) {
             return Ok(Self::development());
@@ -41,8 +58,9 @@ impl RuntimePaths {
         };
         let browser_script = resources.join("runtime/browser-runtime/dist/profile-runner.js");
         let network_preload = resources.join("runtime/browser-runtime/dist/network-preload.js");
-        // The experimental browser runner is checked by its provider when used;
-        // missing it must not prevent external providers and plugins from starting.
+        // The experimental browser runner and assistant worker are checked by
+        // their own services when used; missing them must not prevent external
+        // providers and plugins from starting.
         if !node.is_file() || !network_preload.is_file() {
             return Err("安装包缺少通用运行时，请重新安装 Raccoon".into());
         }

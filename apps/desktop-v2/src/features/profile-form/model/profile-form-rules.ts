@@ -40,7 +40,7 @@ export type CloakProfileFields = {
 
 export type CloakProblems = Partial<Record<keyof CloakProfileFields, string>>
 
-export const CLOAK_FORM_TABS = ['basics', 'proxy', 'fingerprint'] as const
+export const CLOAK_FORM_TABS = ['basics', 'proxy', 'fingerprint', 'extensions'] as const
 
 export type CloakFormTab = (typeof CLOAK_FORM_TABS)[number]
 
@@ -575,7 +575,8 @@ export type AliasProfileFields = {
 
 export type AliasProblems = Partial<Record<keyof AliasProfileFields, string>>
 
-export const ALIAS_FORM_TABS = ['basics', 'proxy', 'fingerprint'] as const
+export const ALIAS_FORM_TABS = ['basics', 'proxy', 'fingerprint', 'extensions'] as const
+export const ALIAS_FIREFOX_FORM_TABS = ['basics', 'proxy', 'fingerprint'] as const
 export type AliasFormTab = (typeof ALIAS_FORM_TABS)[number]
 
 const ALIAS_BASICS_FIELDS = [

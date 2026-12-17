@@ -240,8 +240,11 @@ pub fn validate_read_policy(origin: &str, input: &Value) -> BrowserResult<()> {
     }
     let base = Url::parse(origin).map_err(|_| invalid())?;
     if let Some(policy) = object.get("readPolicy") {
-        if policy != "vinted_account_financials"
-            || origin != base.origin().ascii_serialization()
+        let policy_str = policy.as_str().ok_or_else(invalid)?;
+        if !matches!(
+            policy_str,
+            "vinted_account_financials" | "vinted_account_messages"
+        ) || origin != base.origin().ascii_serialization()
             || base.scheme() != "https"
             || base.port().is_some()
             || !base.username().is_empty()
@@ -260,13 +263,24 @@ pub fn validate_read_policy(origin: &str, input: &Value) -> BrowserResult<()> {
             "lu", "se", "dk", "fi", "ro", "hu", "hr", "gr", "ie", "ee", "lv", "si",
         ]
         .contains(&market)
-            || ![
+        {
+            return Err(invalid());
+        }
+        let allowed = match policy_str {
+            "vinted_account_financials" => vec![
                 format!("https://api.www.vinted.{market}/ledger/wallet/balance"),
                 format!("https://api.www.vinted.{market}/payments/public/api/bank_accounts"),
-            ]
-            .iter()
-            .any(|target| target == path)
-        {
+            ],
+            "vinted_account_messages" => vec![
+                format!("https://api.www.vinted.{market}/messaging/main/users/unread_count"),
+                format!(
+                    "https://api.www.vinted.{market}/inbox-notifications/v1/notifications/unread_count"
+                ),
+                format!("https://api.www.vinted.{market}/messaging/main/inbox"),
+            ],
+            _ => return Err(invalid()),
+        };
+        if !allowed.iter().any(|target| target == path) {
             return Err(invalid());
         }
     } else {

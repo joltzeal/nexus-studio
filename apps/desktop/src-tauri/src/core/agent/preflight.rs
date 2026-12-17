@@ -58,9 +58,10 @@ impl AgentService {
                         "unknown" | "missing" | "starting" | "stopping"
                     )
             });
+            let allow_blocked = matches!(input.preset, Preset::InspectAccounts | Preset::Warmup);
             let mut account_ready = account
                 .as_ref()
-                .is_ok_and(|(a, _)| a["status"] != "blocked");
+                .is_ok_and(|(a, _)| allow_blocked || a["status"] != "blocked");
             let identity = account
                 .as_ref()
                 .ok()

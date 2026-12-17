@@ -23,6 +23,8 @@ const capabilities = {
   fingerprintSeed: true,
   kernelSelection: true,
   transfer: false,
+  bookmarks: true,
+  extensions: true,
 }
 const connection = (
   id = 'builtin-shardbrowser',

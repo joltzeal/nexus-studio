@@ -30,6 +30,8 @@ const BIT_CAPABILITIES = {
   fingerprintSeed: false,
   kernelSelection: false,
   transfer: false,
+  bookmarks: false,
+  extensions: false,
 }
 
 const BIT_CONNECTION: BrowserConnection = {

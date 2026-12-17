@@ -251,14 +251,25 @@ export function parseAutomationRequest(value: unknown): AutomationRequest {
       const path = string(input.path, 2048)
       if (input.method !== 'GET') fail()
       if (input.readPolicy !== undefined) {
-        if (input.readPolicy !== 'vinted_account_financials') fail()
         const apiOrigin = `https://api.www.${url.hostname.replace(/^www\./u, '')}`
-        if (
-          path !== `${apiOrigin}/ledger/wallet/balance` &&
-          path !== `${apiOrigin}/payments/public/api/bank_accounts`
-        )
-          fail()
-        break
+        if (input.readPolicy === 'vinted_account_financials') {
+          if (
+            path !== `${apiOrigin}/ledger/wallet/balance` &&
+            path !== `${apiOrigin}/payments/public/api/bank_accounts`
+          )
+            fail()
+          break
+        }
+        if (input.readPolicy === 'vinted_account_messages') {
+          if (
+            path !== `${apiOrigin}/messaging/main/users/unread_count` &&
+            path !== `${apiOrigin}/inbox-notifications/v1/notifications/unread_count` &&
+            path !== `${apiOrigin}/messaging/main/inbox`
+          )
+            fail()
+          break
+        }
+        fail()
       }
       if (
         !path.startsWith('/') ||
@@ -942,7 +953,9 @@ async function requestScript({
   if (location.origin !== origin) throw new Error('scope')
   const url = new URL(path, origin)
   const financial = readPolicy === 'vinted_account_financials'
-  if (readPolicy !== undefined && !financial) throw new Error('scope')
+  const messages = readPolicy === 'vinted_account_messages'
+  const crossOrigin = financial || messages
+  if (readPolicy !== undefined && !crossOrigin) throw new Error('scope')
   if (financial) {
     const apiOrigin = `https://api.www.${new URL(origin).hostname.replace(/^www\./u, '')}`
     if (
@@ -950,10 +963,18 @@ async function requestScript({
       path !== `${apiOrigin}/payments/public/api/bank_accounts`
     )
       throw new Error('scope')
+  } else if (messages) {
+    const apiOrigin = `https://api.www.${new URL(origin).hostname.replace(/^www\./u, '')}`
+    if (
+      path !== `${apiOrigin}/messaging/main/users/unread_count` &&
+      path !== `${apiOrigin}/inbox-notifications/v1/notifications/unread_count` &&
+      path !== `${apiOrigin}/messaging/main/inbox`
+    )
+      throw new Error('scope')
   } else if (url.origin !== origin) throw new Error('scope')
   const response = await fetch(url.href, {
     method: 'GET',
-    credentials: financial ? 'include' : 'same-origin',
+    credentials: crossOrigin ? 'include' : 'same-origin',
     mode: 'cors',
     redirect: 'error',
     cache: 'no-store',

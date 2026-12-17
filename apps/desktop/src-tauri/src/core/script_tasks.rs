@@ -1,3 +1,6 @@
+use crate::core::browser::lease::{
+    LeaseOwnerKind, ProfileAutomationLeaseRegistry, ProfileLeaseGuard,
+};
 use crate::core::browser::provider::BrowserProviderId;
 use crate::core::network_proxy::NetworkProxyStore;
 use crate::core::plugin_host::manifest::Capability;
@@ -22,9 +25,10 @@ use tokio::sync::watch;
 pub const SCRIPT_PACK_MANIFEST_FILE: &str = "raccoon.script.json";
 const PACK_META_FILE: &str = ".raccoon-script-meta.json";
 const RUN_HISTORY_FILE: &str = "script-runs.json";
-const WORKER_SCRIPT_SOURCE: &str =
+pub(crate) const WORKER_SCRIPT_SOURCE: &str =
     include_str!("../../../../../scripts/cdp-tasks/stdio-worker.mjs");
-const SHARD_MOTION_SOURCE: &str = include_str!("../../../../../scripts/cdp-tasks/shard-motion.mjs");
+pub(crate) const SHARD_MOTION_SOURCE: &str =
+    include_str!("../../../../../scripts/cdp-tasks/shard-motion.mjs");
 const MAX_PACK_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_RUN_HISTORY: usize = 100;
 const MAX_RUN_LOGS: usize = 300;
@@ -669,21 +673,19 @@ struct ActiveRunState {
 }
 
 struct RuntimeState {
-    active_profiles: HashSet<String>,
     active_runs: HashMap<String, ActiveRunState>,
     runs: VecDeque<ScriptRunRecord>,
 }
 
-struct ProfileLeaseGuard {
+struct ActiveRunGuard {
     state: Arc<Mutex<RuntimeState>>,
-    profile_id: String,
     run_id: String,
+    _profile_lease: ProfileLeaseGuard,
 }
 
-impl Drop for ProfileLeaseGuard {
+impl Drop for ActiveRunGuard {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.state.lock() {
-            guard.active_profiles.remove(&self.profile_id);
             guard.active_runs.remove(&self.run_id);
         }
     }
@@ -697,6 +699,7 @@ pub struct ScriptTaskService {
     network: Option<NetworkProxyStore>,
     windows: Arc<WindowService>,
     plugins: Arc<PluginHost>,
+    leases: Arc<ProfileAutomationLeaseRegistry>,
     app_handle: AppHandle,
     state: Arc<Mutex<RuntimeState>>,
 }
@@ -708,6 +711,7 @@ impl ScriptTaskService {
         network: Option<NetworkProxyStore>,
         windows: Arc<WindowService>,
         plugins: Arc<PluginHost>,
+        leases: Arc<ProfileAutomationLeaseRegistry>,
         app_handle: AppHandle,
     ) -> Result<Self, String> {
         let packs_root = space_root.join("script-packs");
@@ -755,9 +759,9 @@ impl ScriptTaskService {
             network,
             windows,
             plugins,
+            leases,
             app_handle,
             state: Arc::new(Mutex::new(RuntimeState {
-                active_profiles: HashSet::new(),
                 active_runs: HashMap::new(),
                 runs: initial_runs,
             })),
@@ -1092,19 +1096,24 @@ impl ScriptTaskService {
             return Ok(record);
         }
 
-        // Acquire per-Profile exclusive script lease.
+        // Acquire cross-module exclusive per-Profile automation lease.
+        let profile_lease = self
+            .leases
+            .acquire_guard(
+                &req.profile_id,
+                &req.connection_id,
+                LeaseOwnerKind::ScriptTask,
+                &run_id,
+                format!("{}/{}", pack.name, task.name),
+                None,
+            )
+            .map_err(|conflict| ScriptTaskError::new(conflict.code, conflict.message))?;
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
         {
             let mut state = self
                 .state
                 .lock()
                 .map_err(|_| ScriptTaskError::new("unavailable", "脚本状态锁不可用"))?;
-            if !state.active_profiles.insert(req.profile_id.clone()) {
-                return Err(ScriptTaskError::new(
-                    "profile_busy",
-                    "该 Profile 正在执行另一项脚本任务，请等待完成或先取消",
-                ));
-            }
             state.active_runs.insert(
                 run_id.clone(),
                 ActiveRunState {
@@ -1113,10 +1122,10 @@ impl ScriptTaskService {
                 },
             );
         }
-        let _lease = ProfileLeaseGuard {
+        let _lease = ActiveRunGuard {
             state: Arc::clone(&self.state),
-            profile_id: req.profile_id.clone(),
             run_id: run_id.clone(),
+            _profile_lease: profile_lease,
         };
 
         let mut record = ScriptRunRecord {
@@ -1763,6 +1772,10 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), String> {
         .try_state::<Arc<PluginHost>>()
         .map(|s| Arc::clone(&s))
         .ok_or_else(|| "插件宿主尚未初始化".to_string())?;
+    let leases = app
+        .try_state::<Arc<ProfileAutomationLeaseRegistry>>()
+        .map(|s| Arc::clone(&s))
+        .unwrap_or_else(|| Arc::new(ProfileAutomationLeaseRegistry::new()));
 
     let service = Arc::new(ScriptTaskService::open(
         space_root,
@@ -1770,6 +1783,7 @@ pub fn initialize(app: &mut tauri::App) -> Result<(), String> {
         network,
         windows,
         plugins,
+        leases,
         app.handle().clone(),
     )?);
     app.manage(service);

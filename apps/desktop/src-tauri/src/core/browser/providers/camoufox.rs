@@ -720,6 +720,8 @@ impl BrowserProvider for CamoufoxProvider {
             fingerprint_seed: true,
             kernel_selection: true,
             transfer: false,
+            bookmarks: false,
+            extensions: false,
         }
     }
 

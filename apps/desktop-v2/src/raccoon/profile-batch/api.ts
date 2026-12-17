@@ -117,7 +117,7 @@ export const profileBatchApi = {
       const [status, library, extRows] = await Promise.all([
         nativeApi.call('shardbrowser_kernel_status'),
         nativeApi.call('shardbrowser_fingerprint_list', { connectionId }),
-        nativeExtensionApi.list().catch(() => []),
+        nativeExtensionApi.list(connectionId).catch(() => []),
       ])
       kernels = (status as { installed: { version: string }[] }).installed.map(
         (kernel) => kernel.version,
@@ -132,11 +132,13 @@ export const profileBatchApi = {
       )
     }
     if (connection.providerId === 'cloakbrowser') {
-      const [license, status] = await Promise.all([
+      const [license, status, extRows] = await Promise.all([
         nativeApi.call('license_status'),
         nativeApi.call('kernel_status', { refresh: false }).catch(() => null),
+        nativeExtensionApi.list(connectionId).catch(() => []),
       ])
       licenseConfigured = (license as { configured: boolean }).configured
+      extensions = extRows
       if (status)
         kernels = (status as { installed: { version: string }[] }).installed.map(
           (kernel) => kernel.version,
@@ -144,34 +146,38 @@ export const profileBatchApi = {
       else warning = '已安装内核清单读取失败。可刷新，或在已配置激活码时选择最新稳定版。'
     }
     if (connection.providerId === 'aliasmode') {
-      await Promise.all(
-        (['chromium', 'firefox'] as const).map(async (engine) => {
-          try {
-            const value = await nativeApi.call('aliasmode_kernel_status', { engine })
-            if (
-              !value ||
-              typeof value !== 'object' ||
-              !('installed' in value) ||
-              !Array.isArray(value.installed)
-            )
-              throw new Error('AliasMode 内核状态返回格式无效')
-            aliasKernels[engine] = value.installed.map((entry: unknown) => {
+      const [, extRows] = await Promise.all([
+        Promise.all(
+          (['chromium', 'firefox'] as const).map(async (engine) => {
+            try {
+              const value = await nativeApi.call('aliasmode_kernel_status', { engine })
               if (
-                !entry ||
-                typeof entry !== 'object' ||
-                !('version' in entry) ||
-                typeof entry.version !== 'string' ||
-                !validBatchKernel('aliasmode', engine, entry.version)
+                !value ||
+                typeof value !== 'object' ||
+                !('installed' in value) ||
+                !Array.isArray(value.installed)
               )
-                throw new Error('AliasMode 内核版本返回格式无效')
-              return entry.version
-            })
-          } catch {
-            warning =
-              '部分 AliasMode 已安装内核清单读取失败，可重试读取或选择最新稳定版。'
-          }
-        }),
-      )
+                throw new Error('AliasMode 内核状态返回格式无效')
+              aliasKernels[engine] = value.installed.map((entry: unknown) => {
+                if (
+                  !entry ||
+                  typeof entry !== 'object' ||
+                  !('version' in entry) ||
+                  typeof entry.version !== 'string' ||
+                  !validBatchKernel('aliasmode', engine, entry.version)
+                )
+                  throw new Error('AliasMode 内核版本返回格式无效')
+                return entry.version
+              })
+            } catch {
+              warning =
+                '部分 AliasMode 已安装内核清单读取失败，可重试读取或选择最新稳定版。'
+            }
+          }),
+        ),
+        nativeExtensionApi.list(connectionId).catch(() => []),
+      ])
+      extensions = extRows
     }
     return {
       connection: structuredClone(connection),

@@ -1356,11 +1356,8 @@ impl ShardBrowserProvider {
                 &mut options,
             )?;
         }
-        let (extensions, extension_library) = crate::core::shardbrowser_extensions::launch_paths(
-            &self.root,
-            &connection.id,
-            record.settings.shardbrowser.as_ref(),
-        )?;
+        let (extensions, extension_library) =
+            crate::core::shardbrowser_extensions::launch_paths(&self.root, record)?;
         options.extensions = extensions;
         options.extension_library = Some(extension_library);
         if crate::core::shardbrowser_extensions::profile_has_companion_extension(record) {
@@ -1494,6 +1491,8 @@ impl BrowserProvider for ShardBrowserProvider {
             fingerprint_seed: true,
             kernel_selection: true,
             transfer: false,
+            bookmarks: true,
+            extensions: true,
         }
     }
     fn probe(&self, connection: &BrowserConnection) -> BrowserResult<ProviderProbe> {
@@ -1546,11 +1545,7 @@ impl BrowserProvider for ShardBrowserProvider {
         }
         uuid::Uuid::parse_str(operation_id)
             .map_err(|_| BrowserError::new("invalid_config", "操作 ID 无效"))?;
-        crate::core::shardbrowser_extensions::validate_profile_selection(
-            &self.root,
-            &connection.id,
-            record.settings.shardbrowser.as_ref(),
-        )?;
+        crate::core::shardbrowser_extensions::validate_profile_selection(&self.root, record)?;
         let _guard = self.operations.lock().map_err(|_| unavailable())?;
         let folder = self.folder(&record.id)?;
         if marker_exists(&self.intent_path(operation_id)?)? {
@@ -1667,11 +1662,7 @@ impl BrowserProvider for ShardBrowserProvider {
         before: &WindowRecord,
         after: &WindowRecord,
     ) -> BrowserResult<()> {
-        crate::core::shardbrowser_extensions::validate_profile_selection(
-            &self.root,
-            &connection.id,
-            after.settings.shardbrowser.as_ref(),
-        )?;
+        crate::core::shardbrowser_extensions::validate_profile_selection(&self.root, after)?;
         let _guard = self.operations.lock().map_err(|_| unavailable())?;
         self.record(connection, before)?;
         self.record(connection, after)?;

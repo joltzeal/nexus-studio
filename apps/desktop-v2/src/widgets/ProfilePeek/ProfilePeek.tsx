@@ -44,6 +44,7 @@ import { toast } from '../../shared/model/toast'
 import { ProfilePluginButtons } from '../PluginPanel/ProfilePluginButtons'
 import { AgentHistoryAction } from '../../raccoon/plugins/AgentHistoryAction'
 import { usePluginCatalog } from '../../raccoon/plugins/catalog'
+import { profileSupportsChromiumExtensions } from '../../raccoon/shardbrowser-library-api'
 
 /// The side panel that shows one profile while the list stays in view
 /// (CONTEXT: Peek). It only shows: the header's Edit, and each section's,
@@ -56,11 +57,14 @@ export function ProfilePeek() {
   const profile = useProfile((s) =>
     peekId ? s.profiles.find((p) => p.id === peekId) : undefined,
   )
-  const providerId = useWorkspace().profiles.find((row) => row.id === peekId)?.providerId
+  const workspaceProfile = useWorkspace().profiles.find((row) => row.id === peekId)
+  const providerId = workspaceProfile?.providerId
   const settingsOnly = isNativeRaccoon()
     ? providerId !== 'shardbrowser'
     : providerId === 'cloakbrowser' || providerId === 'bitbrowser'
-  const showExtensions = !isNativeRaccoon() || providerId === 'shardbrowser'
+  const showExtensions =
+    !isNativeRaccoon() ||
+    profileSupportsChromiumExtensions(providerId, workspaceProfile?.settings.aliasEngine)
   const { form, loadError, retry } = usePeekForm(peekId)
 
   // The profile left the list (moved to the Trash): Peek goes with it.

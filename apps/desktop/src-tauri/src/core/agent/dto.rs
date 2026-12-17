@@ -39,6 +39,7 @@ fn default_concurrency() -> u32 {
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
     InspectAccounts,
+    Warmup,
     PostListing,
     Message,
 }
@@ -220,6 +221,8 @@ pub struct StepOutput {
     pub progress: Option<Progress>,
     #[serde(default)]
     pub item_updates: Vec<ItemUpdate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

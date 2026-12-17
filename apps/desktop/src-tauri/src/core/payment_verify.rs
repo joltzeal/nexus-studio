@@ -19,26 +19,32 @@ use super::{
     window_store::{WindowRecord, now_seconds},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::{SinkExt, StreamExt, future::join_all, stream};
+use futures_util::{SinkExt, StreamExt, stream};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
+    net::SocketAddr,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tauri::State;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::{TcpStream, lookup_host},
     runtime::Builder,
 };
 use tokio_tungstenite::tungstenite::Message;
 
 const MAX_BATCH_PROXIES: usize = 50;
 const BATCH_CONCURRENCY: usize = 4;
-const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
-const HTTPS_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-const LIVE_CDP_WAIT: Duration = Duration::from_secs(18);
+const ENDPOINT_CONCURRENCY: usize = 2;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+const HTTPS_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
+const RETRY_BACKOFF: Duration = Duration::from_millis(350);
+const RETRY_BACKOFF_RATE_LIMIT: Duration = Duration::from_millis(600);
+const LIVE_NAV_TIMEOUT: Duration = Duration::from_secs(12);
+const LIVE_CDP_WAIT: Duration = Duration::from_secs(25);
 /// Public Stripe documentation test publishable key (safe, client-side only).
 const STRIPE_PUBLIC_TEST_KEY: &str = "pk_test_TYooMQauvdEDq54NiTphI7jx";
 
@@ -51,7 +57,7 @@ pub enum PaymentGateway {
 }
 
 impl PaymentGateway {
-    fn parse(raw: Option<&str>) -> BrowserResult<Self> {
+    pub(crate) fn parse(raw: Option<&str>) -> BrowserResult<Self> {
         match raw.unwrap_or("stripe").trim().to_ascii_lowercase().as_str() {
             "" | "stripe" => Ok(Self::Stripe),
             "paypal" => Ok(Self::Paypal),
@@ -278,11 +284,81 @@ fn classify_socks5_reply(reply: u8) -> (PaymentEndpointStatus, &'static str) {
     }
 }
 
-async fn probe_http_proxy(config: &ProxyConfig, target: GatewayEndpoint) -> PaymentEndpointCheck {
+fn sort_ipv4_first(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let mut ipv4 = Vec::new();
+    let mut ipv6 = Vec::new();
+    for addr in addrs {
+        if addr.is_ipv4() {
+            if !ipv4.contains(&addr) {
+                ipv4.push(addr);
+            }
+        } else if !ipv6.contains(&addr) {
+            ipv6.push(addr);
+        }
+    }
+    ipv4.extend(ipv6);
+    ipv4.truncate(3);
+    ipv4
+}
+
+async fn resolve_proxy_addrs(config: Option<&ProxyConfig>) -> Vec<SocketAddr> {
+    let Some(cfg) = config else {
+        return Vec::new();
+    };
+    if !matches!(cfg.protocol.as_str(), "http" | "socks5" | "socks5h") {
+        return Vec::new();
+    }
+    let authority = format_authority(&cfg.host, cfg.port);
+    match tokio::time::timeout(DNS_LOOKUP_TIMEOUT, lookup_host(&authority)).await {
+        Ok(Ok(iter)) => sort_ipv4_first(iter.collect()),
+        _ => Vec::new(),
+    }
+}
+
+async fn connect_proxy_tcp(
+    resolved: Option<SocketAddr>,
+    authority: &str,
+) -> std::io::Result<TcpStream> {
+    match resolved {
+        Some(addr) => TcpStream::connect(addr).await,
+        None => TcpStream::connect(authority).await,
+    }
+}
+
+fn is_transient_status(status: PaymentEndpointStatus) -> bool {
+    matches!(
+        status,
+        PaymentEndpointStatus::Timeout
+            | PaymentEndpointStatus::ProxyTunnelAborted
+            | PaymentEndpointStatus::Unreachable
+    )
+}
+
+fn should_retry_check(check: &PaymentEndpointCheck) -> bool {
+    is_transient_status(check.status) || matches!(check.http_status, Some(429 | 502 | 503 | 504))
+}
+
+fn select_retry_addr(
+    resolved_addrs: &[SocketAddr],
+    first_addr: Option<SocketAddr>,
+) -> Option<SocketAddr> {
+    resolved_addrs
+        .iter()
+        .skip(1)
+        .find(|addr| first_addr.is_none_or(|first| addr.is_ipv4() == first.is_ipv4()))
+        .copied()
+        .or(first_addr)
+}
+
+async fn probe_http_proxy(
+    config: &ProxyConfig,
+    resolved_addr: Option<SocketAddr>,
+    target: GatewayEndpoint,
+) -> PaymentEndpointCheck {
     let started = Instant::now();
     let authority = format_authority(&config.host, config.port);
     let result = tokio::time::timeout(PROBE_TIMEOUT, async {
-        let mut stream = TcpStream::connect(&authority)
+        let mut stream = connect_proxy_tcp(resolved_addr, &authority)
             .await
             .map_err(|err| format!("连接代理失败：{err}"))?;
         let target_authority = format_authority(target.host, target.port);
@@ -310,7 +386,10 @@ async fn probe_http_proxy(config: &ProxyConfig, target: GatewayEndpoint) -> Paym
                 break;
             }
             buf.extend_from_slice(&chunk[..n]);
-            if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= 4096 {
+            if buf.windows(4).any(|w| w == b"\r\n\r\n")
+                || buf.windows(2).any(|w| w == b"\n\n")
+                || buf.len() >= 4096
+            {
                 break;
             }
         }
@@ -417,7 +496,11 @@ async fn probe_http_proxy(config: &ProxyConfig, target: GatewayEndpoint) -> Paym
     }
 }
 
-async fn probe_socks5_proxy(config: &ProxyConfig, target: GatewayEndpoint) -> PaymentEndpointCheck {
+async fn probe_socks5_proxy(
+    config: &ProxyConfig,
+    resolved_addr: Option<SocketAddr>,
+    target: GatewayEndpoint,
+) -> PaymentEndpointCheck {
     let started = Instant::now();
     let authority = format_authority(&config.host, config.port);
     let has_auth = !config.username.is_empty() || !config.password.is_empty();
@@ -437,13 +520,15 @@ async fn probe_socks5_proxy(config: &ProxyConfig, target: GatewayEndpoint) -> Pa
                     "SOCKS5 用户名或密码过长".to_owned(),
                 ));
             }
-            let mut stream = TcpStream::connect(&authority).await.map_err(|err| {
-                (
-                    PaymentEndpointStatus::Unreachable,
-                    None,
-                    format!("连接 SOCKS5 代理失败：{err}"),
-                )
-            })?;
+            let mut stream = connect_proxy_tcp(resolved_addr, &authority)
+                .await
+                .map_err(|err| {
+                    (
+                        PaymentEndpointStatus::Unreachable,
+                        None,
+                        format!("连接 SOCKS5 代理失败：{err}"),
+                    )
+                })?;
 
             let greeting = if has_auth {
                 vec![0x05, 0x02, 0x00, 0x02]
@@ -593,12 +678,14 @@ async fn probe_via_reqwest(
         Some(url) => reqwest::Proxy::all(url).and_then(|proxy| {
             reqwest::Client::builder()
                 .proxy(proxy)
+                .connect_timeout(Duration::from_secs(5))
                 .timeout(HTTPS_PROBE_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
         }),
         None => reqwest::Client::builder()
             .no_proxy()
+            .connect_timeout(Duration::from_secs(5))
             .timeout(HTTPS_PROBE_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build(),
@@ -643,6 +730,12 @@ async fn probe_via_reqwest(
                 PaymentEndpointStatus::ProxyBlocked403
             } else if err.is_connect() {
                 PaymentEndpointStatus::Unreachable
+            } else if lower.contains("unexpected eof")
+                || lower.contains("connection reset")
+                || lower.contains("broken pipe")
+                || lower.contains("closed before message completed")
+            {
+                PaymentEndpointStatus::ProxyTunnelAborted
             } else {
                 PaymentEndpointStatus::Error
             };
@@ -664,13 +757,14 @@ async fn probe_via_reqwest(
 async fn probe_endpoint_via_proxy(
     raw_url: Option<&str>,
     config: Option<&ProxyConfig>,
+    resolved_addr: Option<SocketAddr>,
     target: GatewayEndpoint,
 ) -> PaymentEndpointCheck {
     match config {
         None => probe_via_reqwest(None, None, target).await,
         Some(cfg) => match cfg.protocol.as_str() {
-            "http" => probe_http_proxy(cfg, target).await,
-            "socks5" => probe_socks5_proxy(cfg, target).await,
+            "http" => probe_http_proxy(cfg, resolved_addr, target).await,
+            "socks5" | "socks5h" => probe_socks5_proxy(cfg, resolved_addr, target).await,
             "https" => probe_via_reqwest(raw_url, Some(cfg), target).await,
             _ => PaymentEndpointCheck {
                 host: target.host.into(),
@@ -685,6 +779,48 @@ async fn probe_endpoint_via_proxy(
             },
         },
     }
+}
+
+async fn probe_endpoint_resilient(
+    raw_url: Option<&str>,
+    config: Option<&ProxyConfig>,
+    resolved_addrs: &[SocketAddr],
+    target: GatewayEndpoint,
+) -> PaymentEndpointCheck {
+    let first_addr = resolved_addrs.first().copied();
+    let first = probe_endpoint_via_proxy(raw_url, config, first_addr, target).await;
+    if !should_retry_check(&first) {
+        return first;
+    }
+    let backoff = if first.http_status == Some(429) {
+        RETRY_BACKOFF_RATE_LIMIT
+    } else {
+        RETRY_BACKOFF
+    };
+    tokio::time::sleep(backoff).await;
+    let second_addr = select_retry_addr(resolved_addrs, first_addr);
+    let mut second = probe_endpoint_via_proxy(raw_url, config, second_addr, target).await;
+    if second.status == PaymentEndpointStatus::Ok {
+        second.detail = format!("{}（重试后通过）", second.detail);
+    }
+    second
+}
+
+async fn probe_gateway_endpoints(
+    raw_url: Option<&str>,
+    config: Option<&ProxyConfig>,
+    gateway: PaymentGateway,
+) -> Vec<PaymentEndpointCheck> {
+    let resolved_addrs = resolve_proxy_addrs(config).await;
+    let targets = endpoints_for(gateway);
+    stream::iter(targets)
+        .map(|target| {
+            let addrs = &resolved_addrs;
+            async move { probe_endpoint_resilient(raw_url, config, addrs, target).await }
+        })
+        .buffered(ENDPOINT_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await
 }
 
 fn summarize_endpoints(
@@ -764,13 +900,7 @@ async fn verify_proxy_entry(
 ) -> BrowserResult<PaymentProxyVerifyResult> {
     let raw_url = entry.connection_url()?;
     let config = parse_proxy(&raw_url)?;
-    let targets = endpoints_for(gateway);
-    let endpoints = join_all(
-        targets
-            .into_iter()
-            .map(|target| probe_endpoint_via_proxy(Some(&raw_url), Some(&config), target)),
-    )
-    .await;
+    let endpoints = probe_gateway_endpoints(Some(&raw_url), Some(&config), gateway).await;
     let (verdict, summary) = summarize_endpoints(gateway, &endpoints);
     Ok(PaymentProxyVerifyResult {
         proxy_id: entry.id.clone(),
@@ -843,25 +973,22 @@ async fn cdp_send_wait(
 }
 
 fn record_loading_failure(params: &Value, out: &mut Vec<PaymentLiveFailure>) {
-    let url = params
-        .get("blockedReason")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let Some(doc_url) = params.get("documentURL").and_then(Value::as_str) else {
+        return;
+    };
+    if !doc_url.contains("stripe")
+        && !doc_url.contains("pay.google.com")
+        && !doc_url.contains("paypal")
+    {
+        return;
+    }
     let error_text = params
         .get("errorText")
         .and_then(Value::as_str)
         .unwrap_or("net::ERR_FAILED");
-    let _ = url;
-    if let Some(request_id) = params.get("requestId").and_then(Value::as_str) {
-        let _ = request_id;
-    }
     if out.len() < 32 {
         out.push(PaymentLiveFailure {
-            url: params
-                .get("documentURL")
-                .and_then(Value::as_str)
-                .unwrap_or("https://js.stripe.com/")
-                .to_owned(),
+            url: doc_url.to_owned(),
             error_text: error_text.to_owned(),
         });
     }
@@ -907,7 +1034,7 @@ async fn verify_profile_live_cdp(ws_url: &str, http_url: &str) -> BrowserResult<
         &mut next_id,
         None,
         "Target.createTarget",
-        json!({ "url": "https://example.com/" }),
+        json!({ "url": "about:blank" }),
         &mut failed_requests,
     )
     .await?;
@@ -959,8 +1086,94 @@ async fn verify_profile_live_cdp(ws_url: &str, http_url: &str) -> BrowserResult<
         )
         .await?;
 
-        // Wait briefly for example.com document readiness before mounting Payment Element.
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        // Navigate inside the attached session and wait for both the Page.navigate response
+        // and DOM readiness in a single event loop so fast cached loads never miss the event
+        // and slow proxies cannot commit later and wipe our harness.
+        next_id += 1;
+        let nav_id = next_id;
+        let nav_req = json!({
+            "id": nav_id,
+            "sessionId": &session_id,
+            "method": "Page.navigate",
+            "params": { "url": "https://example.com/" },
+        });
+        socket
+            .send(Message::Text(nav_req.to_string()))
+            .await
+            .map_err(|_| BrowserError::new("unavailable", "发送浏览器 CDP 导航命令失败"))?;
+
+        let nav_deadline = tokio::time::Instant::now() + LIVE_NAV_TIMEOUT;
+        let mut nav_ack = false;
+        let mut nav_committed = false;
+        let mut nav_loaded = false;
+        while !(nav_ack && nav_loaded) {
+            let rem = nav_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            let frame = match tokio::time::timeout(rem, socket.next()).await {
+                Ok(Some(Ok(frame))) => frame,
+                Ok(Some(Err(_))) | Ok(None) => {
+                    return Err(BrowserError::new("unavailable", "浏览器调试连接中断"));
+                }
+                Err(_) => break,
+            };
+            let text = match frame {
+                Message::Text(text) => text,
+                Message::Close(_) => {
+                    return Err(BrowserError::new("unavailable", "浏览器调试连接中断"));
+                }
+                _ => continue,
+            };
+            let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if value.get("id").and_then(Value::as_u64) == Some(nav_id) {
+                if let Some(err) = value
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                {
+                    return Err(BrowserError::new("unavailable", err));
+                }
+                if let Some(nav_err) = value
+                    .pointer("/result/errorText")
+                    .and_then(Value::as_str)
+                    && !nav_err.is_empty()
+                {
+                    return Err(BrowserError::new(
+                        "unavailable",
+                        format!("隔离测试页加载失败：{nav_err}"),
+                    ));
+                }
+                nav_ack = true;
+                continue;
+            }
+            if value.get("sessionId").and_then(Value::as_str) != Some(session_id.as_str()) {
+                continue;
+            }
+            if let Some(method) = value.get("method").and_then(Value::as_str) {
+                if method == "Page.frameNavigated"
+                    && value.pointer("/params/frame/parentId").is_none()
+                    && value
+                        .pointer("/params/frame/url")
+                        .and_then(Value::as_str)
+                        .is_some_and(|url| url.starts_with("https://example.com"))
+                {
+                    nav_committed = true;
+                } else if matches!(method, "Page.domContentEventFired" | "Page.loadEventFired")
+                    && (nav_committed || nav_ack)
+                {
+                    nav_loaded = true;
+                }
+            }
+        }
+        if !nav_committed && !nav_loaded {
+            return Err(BrowserError::new(
+                "timeout",
+                "隔离测试页加载超时（12s），当前代理可能不可用或过慢",
+            ));
+        }
 
         let harness = format!(
             r#"(() => {{
@@ -1033,7 +1246,7 @@ async fn verify_profile_live_cdp(ws_url: &str, http_url: &str) -> BrowserResult<
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                load_error = Some("等待 Stripe Payment Element 就绪超时（18s）".into());
+                load_error = Some("等待 Stripe Payment Element 就绪超时（25s）".into());
                 break;
             }
             tokio::select! {
@@ -1055,9 +1268,13 @@ async fn verify_profile_live_cdp(ws_url: &str, http_url: &str) -> BrowserResult<
                     }
                 }
                 maybe_frame = socket.next() => {
-                    let Some(Ok(Message::Text(text))) = maybe_frame else {
-                        load_error = Some("浏览器调试连接中断".into());
-                        break;
+                    let text = match maybe_frame {
+                        Some(Ok(Message::Text(text))) => text,
+                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                            load_error = Some("浏览器调试连接中断".into());
+                            break;
+                        }
+                        Some(Ok(_)) => continue,
                     };
                     let Ok(value) = serde_json::from_str::<Value>(&text) else {
                         continue;
@@ -1302,11 +1519,7 @@ pub(crate) fn verify_profile(
         let endpoints = if record.proxy_mode == ProxyMode::Provider {
             Vec::new()
         } else {
-            let targets = endpoints_for(gateway);
-            join_all(targets.into_iter().map(|target| {
-                probe_endpoint_via_proxy(fast_url.as_deref(), fast_config.as_ref(), target)
-            }))
-            .await
+            probe_gateway_endpoints(fast_url.as_deref(), fast_config.as_ref(), gateway).await
         };
         let live = match cdp {
             Some(info) => {
@@ -1499,5 +1712,37 @@ mod tests {
             )],
         );
         assert_eq!(auth_verdict, PaymentVerdict::AuthFailed);
+    }
+
+    #[test]
+    fn retries_only_transient_statuses_and_prefers_ipv4_proxy_addresses() {
+        assert!(is_transient_status(PaymentEndpointStatus::Timeout));
+        assert!(is_transient_status(
+            PaymentEndpointStatus::ProxyTunnelAborted
+        ));
+        assert!(is_transient_status(PaymentEndpointStatus::Unreachable));
+        assert!(!is_transient_status(PaymentEndpointStatus::Ok));
+        assert!(!is_transient_status(PaymentEndpointStatus::ProxyBlocked403));
+        assert!(!is_transient_status(
+            PaymentEndpointStatus::ProxyBlockedRuleset
+        ));
+        assert!(!is_transient_status(PaymentEndpointStatus::ProxyAuthFailed));
+
+        let mut rate_limited = ep("api.stripe.com", true, PaymentEndpointStatus::Error);
+        rate_limited.http_status = Some(429);
+        assert!(should_retry_check(&rate_limited));
+        rate_limited.http_status = Some(502);
+        assert!(should_retry_check(&rate_limited));
+        rate_limited.http_status = Some(403);
+        rate_limited.status = PaymentEndpointStatus::ProxyBlocked403;
+        assert!(!should_retry_check(&rate_limited));
+
+        let v6: SocketAddr = "[2001:db8::1]:10001".parse().unwrap();
+        let v4_a: SocketAddr = "203.0.113.10:10001".parse().unwrap();
+        let v4_b: SocketAddr = "203.0.113.11:10001".parse().unwrap();
+        let sorted = sort_ipv4_first(vec![v6, v4_a, v4_a, v4_b]);
+        assert_eq!(sorted, vec![v4_a, v4_b, v6]);
+        assert_eq!(select_retry_addr(&sorted, Some(v4_a)), Some(v4_b));
+        assert_eq!(select_retry_addr(&[v4_a, v6], Some(v4_a)), Some(v4_a));
     }
 }

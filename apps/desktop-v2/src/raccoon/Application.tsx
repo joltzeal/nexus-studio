@@ -25,6 +25,10 @@ import './payment-verify/command'
 import './profile-copy/command'
 import { BitBrowserGuide } from './BitBrowserGuide'
 import { nativeFingerprintApi } from './fingerprint-api'
+import {
+  connectionSupportsChromiumBookmarks,
+  connectionSupportsChromiumExtensions,
+} from './shardbrowser-library-api'
 import { useFingerprint } from '../entities/fingerprint/lib/useFingerprint'
 import { useGpuCompat } from '../shared/model/gpuCompat'
 import { useWorkspace, workspace } from './store'
@@ -123,6 +127,11 @@ const NativeSaveTemplateDialog = lazy(() =>
 const CommandPalette = lazy(() =>
   import('../features/command-palette').then((m) => ({ default: m.CommandPalette })),
 )
+const AssistantHost = lazy(() =>
+  import('../features/assistant/AssistantHost').then((m) => ({
+    default: m.AssistantHost,
+  })),
+)
 const ShortcutSheet = lazy(() =>
   import('../features/shortcuts').then((m) => ({ default: m.ShortcutSheet })),
 )
@@ -193,6 +202,9 @@ export function NativeApplication() {
   const views = useViews((s) => s.views)
   const connection = state.connections.find((row) => row.id === state.connectionId)
   const shardbrowser = connection?.providerId === 'shardbrowser'
+  const supportsBookmarks = connectionSupportsChromiumBookmarks(connection)
+  const supportsExtensions = connectionSupportsChromiumExtensions(connection)
+  const chromiumLibraries = supportsBookmarks || supportsExtensions
   const bitbrowser = connection?.providerId === 'bitbrowser'
   useEffect(() => {
     if (state.loading) return
@@ -308,23 +320,22 @@ export function NativeApplication() {
     [plugins, section, activePluginId, t],
   )
   useEffect(() => {
-    if (!shardbrowser || !connection?.enabled) return
+    if (!supportsExtensions || !connection?.enabled) return
     return watchExtensionUpdates()
-  }, [connection?.id, connection?.enabled, shardbrowser])
+  }, [connection?.id, connection?.enabled, supportsExtensions])
   useEffect(() => {
-    if (
-      state.loading ||
-      shardbrowser ||
-      (section !== 'bookmarks' && section !== 'extensions' && section !== 'fingerprints')
-    )
-      return
+    const blocked =
+      (section === 'fingerprints' && !shardbrowser) ||
+      (section === 'extensions' && !supportsExtensions) ||
+      (section === 'bookmarks' && !supportsBookmarks)
+    if (state.loading || !blocked) return
     void useNav
       .getState()
       .setSection('profiles')
       .then((moved) => {
         if (moved) setSection('profiles')
       })
-  }, [section, shardbrowser, state.loading])
+  }, [section, shardbrowser, supportsBookmarks, supportsExtensions, state.loading])
   useEffect(() => {
     if (connection?.providerId !== 'shardbrowser' || !connection.enabled) return
     let active = true
@@ -520,7 +531,7 @@ export function NativeApplication() {
     >
       <PreviewSidebar
         native
-        shardLibraries={shardbrowser}
+        shardLibraries={chromiumLibraries}
         providerId={connection?.providerId ?? 'shardbrowser'}
         connectionId={state.connectionId}
         workspaces={state.connections
@@ -700,11 +711,11 @@ export function NativeApplication() {
           <Suspense fallback={null}>
             <FingerprintsPage key={connection?.id} />
           </Suspense>
-        ) : section === 'extensions' && shardbrowser ? (
+        ) : section === 'extensions' && supportsExtensions ? (
           <Suspense fallback={null}>
             <ExtensionsPage key={connection?.id} />
           </Suspense>
-        ) : section === 'bookmarks' && shardbrowser ? (
+        ) : section === 'bookmarks' && supportsBookmarks ? (
           <Suspense fallback={null}>
             <BookmarksPage key={connection?.id} />
           </Suspense>
@@ -856,6 +867,9 @@ export function NativeApplication() {
       </Suspense>
       <Suspense fallback={null}>
         <CommandPalette key={captureAutomationScope().key} />
+      </Suspense>
+      <Suspense fallback={null}>
+        <AssistantHost />
       </Suspense>
       <Suspense fallback={null}>
         <ShortcutSheet />

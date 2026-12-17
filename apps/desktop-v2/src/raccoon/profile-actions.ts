@@ -16,8 +16,10 @@ import { loadNativeProfileForm, saveNativeFormFields } from './profile-form-adap
 import {
   normalizeProfileColor,
   readProfileColor,
+  readProfileExtensionIds,
   readProfileTagIds,
 } from './profile-metadata'
+import { profileSupportsChromiumExtensions } from './shardbrowser-library-api'
 import { workspace } from './store'
 
 function profile(id: string) {
@@ -82,6 +84,12 @@ export async function cloneNativeProfile(id: string) {
   const sourceTagIds = readProfileTagIds(source, useTags.getState().byProfile) ?? []
   if (source.providerId !== 'shardbrowser') {
     const name = nextCloneName(source.name)
+    const sourceExtensions = profileSupportsChromiumExtensions(
+      source.providerId,
+      source.settings.aliasEngine,
+    )
+      ? readProfileExtensionIds(source)
+      : undefined
     const created = await workspace.create({
       operationId: crypto.randomUUID(),
       connectionId: source.connectionId,
@@ -89,6 +97,7 @@ export async function cloneNativeProfile(id: string) {
       color: sourceColor,
       pinned: false,
       tagIds: sourceTagIds,
+      ...(sourceExtensions !== undefined ? { extensionIds: sourceExtensions } : {}),
       settings: { ...source.settings, fingerprintSeed: null, shardbrowser: null },
       kernelVersion: source.kernelVersion,
       groupId: source.groupId,

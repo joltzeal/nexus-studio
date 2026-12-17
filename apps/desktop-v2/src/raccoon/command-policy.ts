@@ -8,6 +8,10 @@ import { clip } from '../shared/lib/clipboard'
 import { useAutomation } from '../entities/automation/lib/useAutomation'
 import { captureAutomationScope } from '../entities/automation/lib/scope'
 import { useLabUnlock } from './app-meta'
+import {
+  connectionSupportsChromiumBookmarks,
+  connectionSupportsChromiumExtensions,
+} from './shardbrowser-library-api'
 
 const SUPPORTED = new Set([
   'profile.start',
@@ -94,6 +98,8 @@ const SUPPORTED = new Set([
   'automation.save',
   'app.tidyCanvas',
   'app.palette',
+  'assistant.toggle',
+  'assistant.newSession',
   'app.shortcuts',
   'app.stopAll',
   'app.theme',
@@ -114,6 +120,7 @@ const SUPPORTED = new Set([
   'nav.settings',
   'settings.general',
   'settings.appearance',
+  'settings.assistant',
   'settings.profiles',
   'settings.tags',
   'settings.views',
@@ -139,6 +146,7 @@ const HIDDEN = new Set([
 const SETTINGS_TABS = new Set([
   'settings.general',
   'settings.appearance',
+  'settings.assistant',
   'settings.profiles',
   'settings.tags',
   'settings.views',
@@ -198,13 +206,11 @@ export function nativeCommandVisible(command: Command): boolean {
   if (BITBROWSER_ONLY_COMMANDS.has(command.id)) return provider === 'bitbrowser'
   if (COOKIE_COMMANDS.has(command.id))
     return provider === 'shardbrowser' || provider === 'bitbrowser'
-  if (
-    command.id === 'nav.bookmarks' ||
-    command.id === 'nav.extensions' ||
-    command.id === 'nav.fingerprints' ||
-    command.area === 'bookmarks'
-  )
-    return provider === 'shardbrowser'
+  if (command.id === 'nav.fingerprints') return provider === 'shardbrowser'
+  if (command.id === 'nav.bookmarks' || command.area === 'bookmarks')
+    return connectionSupportsChromiumBookmarks(connection)
+  if (command.id === 'nav.extensions')
+    return connectionSupportsChromiumExtensions(connection)
   if (command.id === 'profile.import')
     return provider === 'shardbrowser' && workspace.createBlockReason() === null
   return true
@@ -242,14 +248,20 @@ export function nativeCommandReason(command: Command, subject: Subject): string 
     (row) => row.id === workspace.state.connectionId,
   )
   const provider = connection?.providerId
-  if (
-    (command.id === 'nav.bookmarks' ||
-      command.id === 'nav.extensions' ||
-      command.id === 'nav.fingerprints' ||
-      command.area === 'bookmarks') &&
-    provider !== 'shardbrowser'
-  ) {
+  if (command.id === 'nav.fingerprints' && provider !== 'shardbrowser') {
     return t('raccoon.commandPolicy.managedWorkspaceOnly')
+  }
+  if (
+    (command.id === 'nav.bookmarks' || command.area === 'bookmarks') &&
+    !connectionSupportsChromiumBookmarks(connection)
+  ) {
+    return t('raccoon.commandPolicy.chromiumWorkspaceOnly')
+  }
+  if (
+    command.id === 'nav.extensions' &&
+    !connectionSupportsChromiumExtensions(connection)
+  ) {
+    return t('raccoon.commandPolicy.chromiumWorkspaceOnly')
   }
   if (PASSWORD_COMMANDS.has(command.id) && provider !== 'shardbrowser') {
     return t('raccoon.commandPolicy.passwordManagedOnly')

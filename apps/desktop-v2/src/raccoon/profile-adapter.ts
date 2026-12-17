@@ -24,6 +24,7 @@ import { useTags } from '../entities/tag'
 import {
   preservedProfileMetadata,
   readProfileColor,
+  readProfileExtensionIds,
   readProfilePinned,
 } from './profile-metadata'
 import { useProfile } from '../entities/profile/lib/useProfile'
@@ -58,15 +59,8 @@ import { decideProfileRights } from './team-sync/rbac'
 import { useRaccoonSpace } from './team-sync/store'
 
 function metaOf(profile: BrowserWindow, folders: Map<string, string>): ProfileMeta {
-  const metadata = profile.settings.shardbrowser?._meta
   const color = readProfileColor(profile)
-  const extensions =
-    metadata &&
-    typeof metadata === 'object' &&
-    !Array.isArray(metadata) &&
-    Array.isArray(metadata.extensions)
-      ? metadata.extensions.filter((id): id is string => typeof id === 'string')
-      : []
+  const extensions = readProfileExtensionIds(profile)
   const navigator = profile.settings.shardbrowser?.navigator
   const userAgent =
     navigator &&

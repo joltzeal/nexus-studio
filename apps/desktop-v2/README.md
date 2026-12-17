@@ -107,7 +107,9 @@ shared name, Folder, tags, colour and notes, then the fixed kernel
 and start URL. Its Fingerprint tab uses ShardBrowser's own group headings, field
 grid and help rhythm for fingerprint seed, viewport, timezone,
 language and proxy-exit matching (including WebRTC IP). Proxy is the common proxy
-picker; ShardBrowser's fingerprint library and extension tab stay out of this form.
+picker, and Extensions selects from the shared global Chrome extension library
+(persisted via top-level `extensionIds` and merged with manual `extensionPaths` at
+launch); ShardBrowser's fingerprint library stays out of this form.
 Creation with the latest kernel may download it through Rust; an exact installed
 version can be pinned instead. The Provider binding, kernel and seed stay fixed
 after creation, while the other fields remain editable. Clones get a new UUID
@@ -115,11 +117,16 @@ and seed and keep the source kernel. Start, stop, delete, Folder and tag actions
 reuse the common Raccoon commands. Pin, CDP address, show window, Cookie JSON
 and configuration JSON import/export remain unavailable for CloakBrowser.
 
-Fingerprints belong to ShardBrowser only. For CloakBrowser Workspaces the
-sidebar hides Fingerprints, Bookmarks and Extensions and only the Provider form
-is mounted in the shared dialog; Profile Peek also omits its Fingerprint section and skips the
-ShardBrowser fingerprint-config read. The underlying DRM assets and other
-Provider adapters are untouched.
+Fingerprints belong to ShardBrowser only. Bookmarks (per-Workspace) and the
+global Chrome extension library (single disk store under `v2/extensions/`, with
+per-Workspace `auto_add` and `folder_ids` rules) are enabled for ShardBrowser,
+CloakBrowser, and AliasMode Workspaces (in AliasMode, applied strictly to
+Chromium profiles; Firefox profiles hide the Extensions tab and reject
+`extensionIds`). For CloakBrowser and AliasMode Workspaces the sidebar hides
+Fingerprints while showing Bookmarks and Extensions; Profile Peek omits its
+ShardBrowser Fingerprint section and skips the ShardBrowser fingerprint-config
+read while showing Extensions for Chromium profiles. The underlying DRM assets
+and other Provider adapters are untouched.
 
 The CloakBrowser Provider saves a per-Profile launch receipt and checks for
 the matching processes after an app restart. Ordinary manual starts from the
@@ -268,8 +275,9 @@ changes.
 The upstream command palette is mounted in both the browser preview and the
 native shell. The sidebar Search row is the upstream opener and `Mod+K` opens
 the same dialog. Native results omit What's new, the tour, the website, team and
-ProxyShard rows; Fingerprints, Bookmarks and Extensions appear only in a
-ShardBrowser Workspace. Settings lists General, Appearance and Other, and each
+ProxyShard rows; Fingerprints appears only in a ShardBrowser Workspace, while
+Bookmarks and Extensions appear in Workspaces whose capabilities declare
+`bookmarks` / `extensions` (ShardBrowser, CloakBrowser, and AliasMode). Settings lists General, Appearance and Other, and each
 opens its tab. Profile import is available in ShardBrowser Workspaces when
 creation is unblocked, while Workspaces with `capabilities.attach` (BitBrowser
 and AdsPower) expose attaching existing vendor profiles (with remote group

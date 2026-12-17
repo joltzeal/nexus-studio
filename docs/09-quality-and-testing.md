@@ -1,5 +1,33 @@
 # 质量门禁与验证记录
 
+## 2026-12-17 Raccoon `0.2.32` 公开边界审计、全量门禁与 macOS arm64 本地打包验收
+
+- **边界审计与工程收口**：
+  - 彻底解耦 `apps/desktop/src-tauri/src/core/agent/warmup.rs`：移除所有硬编码私有脚本包名、开发目录路径与业务字段，改为基于 `<space_root>/script-packs/*/raccoon.script.json` 通用清单发现 `category: "warmup"` + `driver: "cdp"` 任务并执行路径规范化遍历防护与不可变作用域保护（新增 2 项原生单元测试）。
+  - 清理文档、运维 TUI（`tools/gate-issuer-tui/`）与样例/测试中的个人邮箱、本机路径与真实形态样例邮箱，统一替换为占位符；修复 `companion_bridge.rs` 未用导入、7 处 Rust Clippy `-D warnings` 告警、`extensions/raccoon-companion/` ESLint 配置与 15 处告警及 4 处测试导入扩展名。
+  - 更新 `0.2.32` 全套版本清单、`.github/workflows/release.yml`（补充 `assistant-runtime/dist/worker.js` 校验与 `0.2.32` 发行说明）与 `docs/20-desktop-release-and-updates.md`。
+- **实际执行检查结果（经用户明确授权执行本地编译、全量测试与 macOS arm64 DMG 打包）**：
+  - 边界与隐私复查：`node scripts/check-public-boundary.mjs` 通过，私有脚本包名 / 个人邮箱 / 本机路径 / 密钥正则复扫 **0 命中**。
+  - 前端静态门禁与格式：`pnpm run lint`（根 ESLint `--max-warnings 0`、`check-classes` 326 类 0 豁免、`check-errors`、`check-allowlist` 0 豁免、`check-i18n` 5,217 词条全调用全翻译、`check-contrast` 12,080 组）与 `pnpm run format:check` **全部通过**。
+  - 构建、类型检查与前端单测：`pnpm run build:v2`、`pnpm -r typecheck`、`tsc -p tsconfig.tests.json`、`node packages/browser-runtime/dist/healthcheck.js` 与 `pnpm exec vitest run`（**159 文件通过、3 跳过，1,385 项测试通过**）**全部通过**。
+  - Rust 门禁与原生测试：`pnpm run rust:lint`（`cargo fmt --check` + `cargo clippy --locked --all-targets -- -D warnings`）**0 警告通过**；`pnpm run rust:test` **745 通过 / 0 失败 / 5 忽略**。
+  - macOS arm64 本地打包与运行时校验：`pnpm run runtime:stage` 装配 Node `24.18.0` + `@nexus/browser-runtime` + `@nexus/assistant-runtime`；Tauri Release 构建产出 `Raccoon.app`（`229.02 MiB`）与 `Raccoon_0.2.32_aarch64.dmg`（`76.93 MiB`，SHA-256 `4d01d417724abea6f9aee959650fe36d2ba5bdacdefa28b655068fb7e15d5b65`）；`pnpm run runtime:verify-packaged`、`codesign --verify --deep --strict` 与 `hdiutil verify` **全部通过**。
+  - 未执行项：本地打包为 macOS arm64（ad-hoc 签名、未公证），未在本地执行 macOS x64 / Windows x64 构建或真实公证签名；三平台正式安装包与 `raccoon-v2` 自动更新清单由 `v0.2.32` 标签触发的 GitHub Actions 统一构建并发布。
+
+## 2026-12-16 通用工作台 AI 助手（M1–M5 源码接入、浏览器网页直控与外部 MCP 挂载）
+
+- **全链路落地范围（详见 `docs/60-workbench-ai-assistant.md`）**：
+  - **公开契约与受管 Node 24 AI Worker（`packages/contracts/src/assistant.ts`、`packages/assistant-runtime/`、`scripts/stage-desktop-runtime.mjs`）**：定义供应商、设置、会话/分支消息树、审批、人工接管、附件、外部 MCP 与流式事件 Zod v4 契约；基于 Vercel AI SDK 接入 OpenAI / Anthropic / Google / OpenAI-Compatible 四类驱动与按供应商独立代理（代理失败不静默回退直连）、流式 Thinking/Text、长对话滚动摘要压缩、`16 KB` 工具输出截断；实现随包 `playwright-core` 网页直控（ARIA `[eN]` 快照、密码页内脱敏、`http://`/`https://` 导航与 loopback CDP 校验、`<untrusted_web_content>` 防注入隔离及 ShardBrowser `ShardMotion` 可选探测）与 `@modelcontextprotocol/sdk` 外部 MCP（`stdio` + Streamable HTTP / SSE 自动回退、`mcp__<slug>__<tool>` 命名空间隔离与退避重连）。
+  - **Rust 控制面与跨模块共享租约（`apps/desktop/src-tauri/src/core/assistant/`、`core/browser/lease.rs`、`core/script_tasks.rs`、`lib.rs`）**：建立独立 `<space_root>/assistant.sqlite`（WAL、`0600`、8 表）与 `<space_root>/assistant-attachments/`；抽象共享 `ProfileAutomationLeaseRegistry` 并与 `ScriptTaskService` 统一 Profile 独占锁与 5 分钟空闲回收；落地 36 项工作台/插件/Sales Agent 工具与 18 项 `browser_*` 工具、L0/L1/L2 + 外部 MCP 保守审批状态机（批量子集勾选、L1 单会话放行、拒绝备注回流模型）、人工接管挂起/恢复、`assistant_mcp_*` 6 项命令及启动崩溃收敛（含僵尸工具/接管状态收敛、审计日志 90 天/2,000 条裁剪与磁盘孤儿附件清理）。
+  - **前端 `desktop-v2` 浮窗、双入口与设置页（`apps/desktop-v2/src/raccoon/assistant/`、`src/features/assistant/`、三语词典）**：基于 `@assistant-ui/react` 无头原语 + ShardX UI Kit + `Streamdown` 实现右下角浮动按钮（避让 `[data-bulk-bar]`、可隐藏）、宽/窄可缩放浮窗、侧栏 Footer 低调入口、`Mod+J` / `Mod+K` 快捷键、时间线 `ToolCallCard` / `ApprovalCard` / `TakeoverCard`、`RichComposer`（上下文芯片、`@` 实体提及、`/` 内置与自定义快捷指令、多模态图片粘贴/拖拽）与「设置 → AI 助手」供应商/角色/策略/自定义指令/外部 MCP 管理页，并显式隔离网页预览态。
+- **实际执行检查结果（按本地约束，仅执行单测、无产物 TS、静态门禁、ESLint 与格式检查）**：
+  - Vitest `workspace-node`：`packages/contracts/src/assistant.test.ts`、`packages/assistant-runtime/src/`（含 `providers`、`compactor`、`agent-loop`、`browser/tools`、`mcp/manager`、`worker`）与 `scripts/lib/packaged-runtime.test.mjs` **8/8 文件（26/26 项）通过**。
+  - Vitest `desktop-v2-jsdom`：`apps/desktop-v2/src/raccoon/assistant/store.test.ts` 与 `apps/desktop-v2/src/features/assistant/{AssistantHost,AssistantPanel,AssistantSettingsTab,ApprovalCard,RichComposer,TakeoverCard,McpSettingsSection}.test.tsx` **8/8 文件（21/21 项）通过**。
+  - 无产物 TypeScript 检查：`packages/contracts`、`packages/assistant-runtime` 与 `apps/desktop-v2`（`--customConditions development`）**全部 0 错误**。
+  - 静态边界与设计门禁：`check-public-boundary.mjs`、`check-classes.mjs`（`326` 类，0 豁免）、`check-contrast.mjs`（`12,080` 组）、`check-i18n.mjs`（`5,212` 词条全调用全翻译）、`check-errors.mjs`、`check-allowlist.mjs`（0 原始控件 / 0 `title=`）**全部通过**。
+  - ESLint、Prettier 与 Rust 格式：根 `eslint --max-warnings 0`、`apps/desktop-v2` `eslint --max-warnings 0`、`prettier --check` 与 `cargo fmt --check` **全部通过**。
+  - 未执行项：按仓库本地约束（`AGENTS.md`），本次未执行 Rust 编译 / `cargo test` / Clippy、`pnpm build` 或桌面端打包，亦未执行真实 LLM API、真实 Chromium Profile CDP 网页操控、真实外部 MCP Server 及 macOS / Windows 双平台实机联调，以上留交 CI 与桌面实机验收。
+
 ## 2026-12-13 全 Workspace 代理出口 IP（GeoIP）与 SOCKS5 远端 DNS 根治修复
 
 - **跨 Workspace 根因定位与统一加固**：
@@ -2533,7 +2561,7 @@ Desktop release 运行 `40680748383` 的 `plugins` 任务成功，
 - 修改文件 Prettier 与 `git diff --check` 通过。
 - 回归实际写入临时 Downloads，覆盖系统路径解析、查询失败、目录不可写时不回退私有目录、
   历史记录补导出、文件复用和不重复调用模型。
-- 本机 macOS 的系统查询返回 `/Users/ameno/Downloads/`。
+- 本机 macOS 的系统查询返回 `/Users/<user>/Downloads/`。
 - 未在真实 Windows 环境执行系统目录查询；Windows 路径分支用受控查询结果验证。
 
 日志在 `/var/folders/xq/78x2bsq94x5__k5mc4vz02600000gn/T/nexus-ai-1.4.3-5gMyFV/`。
@@ -2552,7 +2580,7 @@ Desktop release 运行 `40680748383` 的 `plugins` 任务成功，
 清单、四个内部文件摘要、21 方法启动握手全部通过。
 直接执行该构件，以四次本地 HTTP 请求验证 SSE/JSON 与导出：
 
-- 三张合成响应图片实际写入 `/Users/ameno/Downloads/Nexus AI/`，文件字节与响应一致。
+- 三张合成响应图片实际写入 `/Users/<user>/Downloads/Nexus AI/`，文件字节与响应一致。
 - 未创建插件私有 `exports/`。
 - 手动导出复用已有下载副本；移除本次验证创建的一个文件后，补导出恢复相同路径，
   没有新增模型请求。
@@ -2892,7 +2920,7 @@ AI `1.3.0` 包大小为 170819 字节，最低主程序 `0.1.17`，
 最终测试命令：
 
 ```bash
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run plugins/ai-image/src apps/desktop/src/features/ai-image apps/desktop/src/features/vinted-monitor apps/desktop/src/lib/page-handoff.test.ts scripts/lib/release-workflow.test.mjs scripts/lib/release-config.test.mjs --maxWorkers=2 --reporter=dot
+rtk proxy env PATH="/Users/<user>/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run plugins/ai-image/src apps/desktop/src/features/ai-image apps/desktop/src/features/vinted-monitor apps/desktop/src/lib/page-handoff.test.ts scripts/lib/release-workflow.test.mjs scripts/lib/release-config.test.mjs --maxWorkers=2 --reporter=dot
 ```
 
 新增用例先观察失败再实现，覆盖准确模型匹配、测试参数限制、异步接受、
@@ -2962,7 +2990,7 @@ rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_con
 定向测试命令：
 
 ```bash
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run plugins/ai-image apps/desktop/src/features/ai-image apps/desktop/src/features/vinted-monitor apps/desktop/src/lib/page-handoff.test.ts --maxWorkers=4
+rtk proxy env PATH="/Users/<user>/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run plugins/ai-image apps/desktop/src/features/ai-image apps/desktop/src/features/vinted-monitor apps/desktop/src/lib/page-handoff.test.ts --maxWorkers=4
 ```
 
 测试包含模型身份匹配、旧文案专用配置不推断为识图、保存失败、

@@ -6,6 +6,11 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./assistant": {
+      "development": "./src/assistant.ts",
+      "types": "./dist/assistant.d.ts",
+      "import": "./dist/assistant.js"
+    },
     "./browser": "./src/browser.ts",
     "./configuration": "./src/configuration.ts",
     "./script-tasks": "./src/script-tasks.ts",
@@ -17,6 +22,7 @@
   },
   "files": [
     "dist",
+    "src/assistant.ts",
     "src/browser.ts",
     "src/configuration.ts",
     "src/preferences.ts",

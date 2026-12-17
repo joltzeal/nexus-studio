@@ -10,6 +10,7 @@ import type { AgentControl } from './api'
 export const PRESET_LABELS = {
   post_listing: 'Post Listing / 商品上架',
   inspect_accounts: 'Account Check / 账号检查',
+  warmup: 'Warmup / 零暴露预热与巡检',
   message: 'Message / 指定会话消息',
 }
 

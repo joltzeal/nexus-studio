@@ -12,7 +12,7 @@ const SAMPLE_BLOCK = `姓名：Ashley Pointer
 firstname：Ashley
 lastname：Pointer
 手机：07808560282
-邮箱：ashpointer@live.co.uk
+邮箱：demo.holder@example.com
 国家：GB
 州/省：WEST MIDLANDS
 城市：Coventry
@@ -34,7 +34,7 @@ describe('virtual-cards contracts & parser', () => {
       firstName: 'Ashley',
       lastName: 'Pointer',
       phone: '07808560282',
-      email: 'ashpointer@live.co.uk',
+      email: 'demo.holder@example.com',
       country: 'GB',
       state: 'WEST MIDLANDS',
       city: 'Coventry',
@@ -78,5 +78,82 @@ describe('virtual-cards contracts & parser', () => {
       emoji: '🏷️',
       label: '专属测试',
     })
+  })
+
+  it('parses extended Amex key-value block with 名字/姓氏/国家代码/地址2/到期 and BIN metadata', () => {
+    const amexBlock = `名字:Alex
+姓氏:Morgan
+全名:Alex Morgan
+邮箱:alex@example.test
+电话:+447700900123
+国家:United Kingdom
+国家代码:GB
+地址1:243, Sample Place
+地址2:Sample Road
+城市:Islington
+邮编:SW1A 1AA
+持卡人:A Morgan
+卡号:378282246310005
+到期:10/31
+CVV:6846
+品牌:AMERICAN EXPRESS
+类型:CREDIT
+等级:PERSONAL
+发卡行:AMEX UK TEST BANK
+国家:UNITED KINGDOM`
+
+    const parsed = parseVirtualCardTextBlocks(amexBlock)
+    expect(parsed.errors).toEqual([])
+    expect(parsed.cards).toHaveLength(1)
+
+    const card = parsed.cards[0]!
+    expect(card).toMatchObject({
+      firstName: 'Alex',
+      lastName: 'Morgan',
+      fullName: 'Alex Morgan',
+      email: 'alex@example.test',
+      phone: '+447700900123',
+      country: 'GB',
+      city: 'Islington',
+      address1: '243, Sample Place, Sample Road',
+      postalCode: 'SW1A 1AA',
+      cardholder: 'A Morgan',
+      cardNumber: '378282246310005',
+      expiry: '10/31',
+      cvv: '6846',
+      note: 'AMERICAN EXPRESS / CREDIT / PERSONAL / AMEX UK TEST BANK',
+    })
+    expect(extractCardBin(card.cardNumber)).toBe('378282')
+  })
+
+  it('splits consecutive extended blocks without blank lines and keeps country code priority', () => {
+    const blockOne = `名字:Alex
+姓氏:Morgan
+全名:Alex Morgan
+国家代码:GB
+国家:United Kingdom
+地址1:10 First Street
+地址2:Suite 2
+卡号:378282246310005
+到期:10/31
+CVV:6846
+品牌:AMERICAN EXPRESS
+发卡行:AMEX UK TEST BANK
+国家:UNITED KINGDOM`
+    const blockTwo = blockOne
+      .replace('Alex', 'Jamie')
+      .replace('Morgan', 'Taylor')
+      .replace('Alex Morgan', 'Jamie Taylor')
+      .replace('378282246310005', '378282246310013')
+      .replace('Suite 2', 'Floor 3')
+
+    const parsed = parseVirtualCardTextBlocks(`${blockOne}\n${blockTwo}`)
+    expect(parsed.errors).toEqual([])
+    expect(parsed.cards).toHaveLength(2)
+    expect(parsed.cards[0]?.country).toBe('GB')
+    expect(parsed.cards[0]?.address1).toBe('10 First Street, Suite 2')
+    expect(parsed.cards[1]?.firstName).toBe('Jamie')
+    expect(parsed.cards[1]?.cardNumber).toBe('378282246310013')
+    expect(parsed.cards[1]?.address1).toBe('10 First Street, Floor 3')
   })
 })

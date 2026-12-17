@@ -279,7 +279,7 @@ function renderHeader(state: DashboardState, subtitle: string): string {
 
   const lines = [
     `${c.bold}${c.cyan}╭──────────────────────────────────────────────────────────────────────────╮${c.reset}`,
-    `${c.bold}${c.cyan}│${c.reset}  ${c.bold}Raccoon 门禁验证码签发台 (Local Operator TUI)${c.reset}   Account: bravesfly@hotmail.com`,
+    `${c.bold}${c.cyan}│${c.reset}  ${c.bold}Raccoon 门禁验证码签发台 (Local Operator TUI)${c.reset}`,
     `${c.bold}${c.cyan}╰──────────────────────────────────────────────────────────────────────────╯${c.reset}`,
     `  ${c.magenta}◆ 实验室门禁${c.reset} ${c.dim}${state.labConfig.origin}${c.reset}`,
     `    状态: ${formatHealth(state.labConfig, state.labHealth)}`,

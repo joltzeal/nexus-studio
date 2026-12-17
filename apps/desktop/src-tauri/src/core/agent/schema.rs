@@ -87,6 +87,7 @@ pub(super) fn initialize(db: &Connection) -> AgentResult<()> {
     }
     super::execution::initialize(db)?;
     super::observations::initialize(db)?;
+    super::report::initialize(db)?;
     db.execute_batch("COMMIT;").map_err(storage_error)
 }
 

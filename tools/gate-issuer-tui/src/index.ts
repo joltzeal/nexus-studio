@@ -24,7 +24,7 @@ async function runSelfCheck(): Promise<void> {
   console.log(
     JSON.stringify(
       {
-        account: 'bravesfly@hotmail.com (aad2ea366b599f9857806bc75d220e5f)',
+        account: process.env.CLOUDFLARE_ACCOUNT_ID || '<configured-cloudflare-account>',
         laboratoryGate: {
           origin: lab.origin,
           healthy: labHealth.ok,

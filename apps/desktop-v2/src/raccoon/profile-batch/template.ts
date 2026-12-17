@@ -11,7 +11,13 @@ import { HOST_OS } from '../../shared/lib/utils'
 import type { ProfileBatchContext } from './api'
 import { batchProxySnapshot, planBatchProxySnapshots } from './proxy'
 import { validBatchKernel, type ProfileBatchTemplate } from './controller'
-import { readProfileColor, readProfileTagIds, type RaccoonWindow } from '../profile-metadata'
+import {
+  readProfileColor,
+  readProfileExtensionIds,
+  readProfileTagIds,
+  type RaccoonWindow,
+} from '../profile-metadata'
+import { profileSupportsChromiumExtensions } from '../chromium-libraries'
 
 export type BatchFingerprintChoice =
   | '__random'
@@ -120,6 +126,26 @@ function sanitizeProviderSettingsForRandom(
     delete next.hostIP
     settings.bitbrowser = next
   }
+}
+
+function batchExtensionIds(
+  context: ProfileBatchContext,
+  fields: ProfileBatchFields,
+  source: RaccoonWindow | null | undefined,
+  aliasEngine: string | null | undefined,
+): string[] | undefined {
+  if (!profileSupportsChromiumExtensions(context.connection.providerId, aliasEngine)) {
+    return undefined
+  }
+  const fromSource = source ? readProfileExtensionIds(source) : []
+  const autoExtIds = (context.extensions ?? [])
+    .filter(
+      (ext) =>
+        ext.auto_add === true ||
+        (!!fields.groupId && !!ext.folder_ids?.includes(fields.groupId)),
+    )
+    .map((ext) => ext.id)
+  return [...new Set([...fromSource, ...autoExtIds])]
 }
 
 function buildShardConfigForPreset(opts: {
@@ -431,10 +457,12 @@ export function buildBatchTemplate(
   }
 
   const firstChoice = effectiveProxyChoices(fields)[0] ?? ''
+  const extensionIds = batchExtensionIds(context, fields, source, settings.aliasEngine)
   return {
     color,
     pinned: false,
     tagIds,
+    ...(extensionIds !== undefined ? { extensionIds } : {}),
     settings: WindowSettingsSchema.parse(settings),
     groupId: fields.groupId || null,
     ...batchProxySnapshot(firstChoice, source, context.proxies, proxyCapabilities),
@@ -530,10 +558,17 @@ export async function buildBatchItemTemplates(
       })
     }
 
+    const extensionIds = batchExtensionIds(
+      context,
+      fields,
+      source,
+      itemSettings.aliasEngine,
+    )
     itemTemplates.push({
       color,
       pinned: false,
       tagIds: [...tagIds],
+      ...(extensionIds !== undefined ? { extensionIds: [...extensionIds] } : {}),
       settings: WindowSettingsSchema.parse(itemSettings),
       groupId: fields.groupId || null,
       ...proxySnapshots[index]!,

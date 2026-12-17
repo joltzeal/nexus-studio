@@ -108,7 +108,7 @@ Message 与 Account Check 只保留固定高度的执行窗口列表，不显示
 在 `0.2` 中，正式 Ecom Agent 前端页面与状态/分配测试统一位于 `apps/desktop-v2/src/pages/plugins/sales-agent/`，可通过固定 Node 24 工具链直接执行：
 
 ```sh
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run --config apps/desktop-v2/src/pages/plugins/sales-agent/vitest.config.ts --maxWorkers=4
+rtk proxy env PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run --config apps/desktop-v2/src/pages/plugins/sales-agent/vitest.config.ts --maxWorkers=4
 ```
 
 实际执行结果和本地依赖限制见[质量与验证](09-quality-and-testing.md)。

@@ -1,9 +1,11 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserConnection } from '@nexus/contracts/browser'
+import { useExtensions } from '../entities/extension'
 import { useProxy } from '../entities/proxy'
 import { useTags } from '../entities/tag'
 import {
   closeProfileForm,
+  formTabs,
   patchAlias,
   patchForm,
   useProfileForm,
@@ -58,6 +60,8 @@ const connection: BrowserConnection = {
     fingerprintSeed: true,
     kernelSelection: true,
     transfer: false,
+    bookmarks: true,
+    extensions: true,
   },
 }
 
@@ -315,6 +319,62 @@ describe('AliasMode form adapter and command policy', () => {
         nativeCommandReason(command(id), { ids: [firefoxProfile.id] }),
         `firefox ${id}`,
       ).toBeTruthy()
+    }
+  })
+
+  it('supports Chrome extensions on AliasMode Chromium and excludes them on AliasMode Firefox', async () => {
+    const prevExtensions = useExtensions.getState()
+    useExtensions.setState({
+      status: 'ready',
+      error: null,
+      items: [
+        {
+          id: 'ext-shared',
+          name: 'Shared Ext',
+          version: '1.0.0',
+          description: '',
+          icon: '',
+          path: '/ext/shared',
+          size_bytes: 256,
+          added_at: '@1',
+          auto_add: true,
+          folder_ids: [],
+        },
+      ],
+    })
+    try {
+      vi.spyOn(workspace, 'loadKernels').mockResolvedValue(undefined)
+      vi.spyOn(useExtensions.getState(), 'init').mockResolvedValue(undefined)
+      vi.spyOn(nativeApi, 'call').mockImplementation(async (cmd) => {
+        if (cmd === 'aliasmode_font_pack_status') return { hostOs: 'macos', packs: [] }
+        if (cmd === 'aliasmode_kernel_ensure') return '159.0.7812.0-aliasmode.1'
+        return undefined
+      })
+      const create = vi.spyOn(workspace, 'create').mockResolvedValue(chromiumProfile)
+
+      expect(formTabs('aliasmode', 'chromium')).toContain('extensions')
+      expect(formTabs('aliasmode', 'firefox')).not.toContain('extensions')
+
+      await openNativeProfileForm({ mode: 'create' })
+      expect(useProfileForm.getState().draft?.form.extensions).toEqual(['ext-shared'])
+      patchForm({ name: 'Alias Chrome Exts' })
+      expect(await saveAliasModeProfileForm()).toBe(true)
+      expect(create).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          extensionIds: ['ext-shared'],
+        }),
+      )
+
+      // Opening a Firefox profile directly on the extensions tab falls back to basics and loads no extensions.
+      await openNativeProfileForm({
+        mode: 'edit',
+        id: firefoxProfile.id,
+        tab: 'extensions',
+      })
+      expect(useProfileForm.getState().tab).toBe('basics')
+      expect(useProfileForm.getState().draft?.form.extensions).toEqual([])
+    } finally {
+      useExtensions.setState(prevExtensions)
     }
   })
 })

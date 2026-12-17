@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   adspowerChangedTabs,
   adspowerProblems,
+  ALIAS_FIREFOX_FORM_TABS,
   ALIAS_FORM_TABS,
   aliasChangedTabs,
   aliasProblems,
@@ -61,8 +62,8 @@ const cloak = (changes: Partial<CloakProfileFields> = {}): CloakProfileFields =>
   ...changes,
 })
 
-test('CloakBrowser has Basics, Proxy and Fingerprint tabs', () => {
-  assert.deepEqual(CLOAK_FORM_TABS, ['basics', 'proxy', 'fingerprint'])
+test('CloakBrowser has Basics, Proxy, Fingerprint and Extensions tabs', () => {
+  assert.deepEqual(CLOAK_FORM_TABS, ['basics', 'proxy', 'fingerprint', 'extensions'])
 })
 
 test('CloakBrowser validation covers the provider fields', () => {
@@ -296,7 +297,8 @@ test('AdsPower and AliasMode validation and changed-tab tracking cover provider 
     new Set(['basics']),
   )
 
-  assert.deepEqual(ALIAS_FORM_TABS, ['basics', 'proxy', 'fingerprint'])
+  assert.deepEqual(ALIAS_FORM_TABS, ['basics', 'proxy', 'fingerprint', 'extensions'])
+  assert.deepEqual(ALIAS_FIREFOX_FORM_TABS, ['basics', 'proxy', 'fingerprint'])
   assert.ok(aliasProblems(alias({ kernel: '' })).kernel)
   assert.ok(aliasProblems(alias({ cpuCores: '65' })).cpuCores)
   assert.ok(aliasProblems(alias({ seed: '0' })).seed)

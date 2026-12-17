@@ -231,11 +231,17 @@ const KEY_ALIASES: Record<string, VirtualCardFieldKey> = {
   firstname: 'firstName',
   first: 'firstName',
   givenname: 'firstName',
+  fname: 'firstName',
+  名字: 'firstName',
+  名子: 'firstName',
+  首名: 'firstName',
   名: 'firstName',
   lastname: 'lastName',
   last: 'lastName',
   surname: 'lastName',
   familyname: 'lastName',
+  lname: 'lastName',
+  姓氏: 'lastName',
   姓: 'lastName',
   手机: 'phone',
   手机号: 'phone',
@@ -255,6 +261,8 @@ const KEY_ALIASES: Record<string, VirtualCardFieldKey> = {
   国家代码: 'country',
   country: 'country',
   countrycode: 'country',
+  iso: 'country',
+  isocode: 'country',
   州省: 'state',
   省州: 'state',
   州: 'state',
@@ -299,18 +307,27 @@ const KEY_ALIASES: Record<string, VirtualCardFieldKey> = {
   card: 'cardNumber',
   pan: 'cardNumber',
   有效期: 'expiry',
+  到期: 'expiry',
   到期日: 'expiry',
+  到期年月: 'expiry',
   到期时间: 'expiry',
   有效期限: 'expiry',
+  截止日期: 'expiry',
   expiry: 'expiry',
   exp: 'expiry',
+  expdate: 'expiry',
   expiration: 'expiry',
   expirydate: 'expiry',
+  validthru: 'expiry',
+  validuntil: 'expiry',
   安全码: 'cvv',
+  安全代码: 'cvv',
   cvv: 'cvv',
   cvc: 'cvv',
   cvv2: 'cvv',
   csc: 'cvv',
+  cid: 'cvv',
+  cvn: 'cvv',
   备注: 'note',
   说明: 'note',
   note: 'note',
@@ -318,41 +335,147 @@ const KEY_ALIASES: Record<string, VirtualCardFieldKey> = {
   memo: 'note',
 }
 
-export function matchVirtualCardFieldKey(rawLabel: string): VirtualCardFieldKey | null {
-  const cleaned = rawLabel
+type CardMetaFieldKey = 'brand' | 'cardType' | 'level' | 'issuer'
+
+const ADDRESS2_ALIASES = new Set([
+  '地址2',
+  '补充地址',
+  'address2',
+  'addressline2',
+  'apt',
+  'suite',
+])
+
+const CARD_META_ALIASES: Record<string, CardMetaFieldKey> = {
+  品牌: 'brand',
+  卡品牌: 'brand',
+  卡组织: 'brand',
+  发卡组织: 'brand',
+  brand: 'brand',
+  cardbrand: 'brand',
+  network: 'brand',
+  scheme: 'brand',
+  类型: 'cardType',
+  卡类型: 'cardType',
+  卡片类型: 'cardType',
+  type: 'cardType',
+  cardtype: 'cardType',
+  等级: 'level',
+  卡等级: 'level',
+  级别: 'level',
+  level: 'level',
+  tier: 'level',
+  cardlevel: 'level',
+  发卡行: 'issuer',
+  发卡银行: 'issuer',
+  发卡机构: 'issuer',
+  银行: 'issuer',
+  issuer: 'issuer',
+  bank: 'issuer',
+  issuingbank: 'issuer',
+  bankname: 'issuer',
+}
+
+const COUNTRY_CODE_LABELS = new Set(['国家代码', 'countrycode', 'iso', 'isocode'])
+
+function normalizeFieldLabel(rawLabel: string): string {
+  return rawLabel
     .trim()
     .toLowerCase()
     .replace(/[\s_/\-()（）·.]+/g, '')
-  return KEY_ALIASES[cleaned] ?? null
+}
+
+function isCountryCodeLabel(cleaned: string): boolean {
+  return COUNTRY_CODE_LABELS.has(cleaned)
+}
+
+export function matchVirtualCardFieldKey(rawLabel: string): VirtualCardFieldKey | null {
+  return KEY_ALIASES[normalizeFieldLabel(rawLabel)] ?? null
+}
+
+interface RawDraftBlock {
+  fields: Partial<Record<VirtualCardFieldKey, string>>
+  hasExplicitCountryCode: boolean
+  billingCountryRaw: string
+  address2: string
+  meta: Partial<Record<CardMetaFieldKey | 'issuerCountry', string>>
+  seenCardMeta: boolean
+}
+
+function createEmptyDraftBlock(): RawDraftBlock {
+  return {
+    fields: {},
+    hasExplicitCountryCode: false,
+    billingCountryRaw: '',
+    address2: '',
+    meta: {},
+    seenCardMeta: false,
+  }
+}
+
+function hasDraftContent(draft: RawDraftBlock): boolean {
+  return (
+    Object.keys(draft.fields).length > 0 ||
+    draft.address2 !== '' ||
+    Object.keys(draft.meta).length > 0
+  )
 }
 
 function finalizeDraftBlock(
-  draft: Partial<Record<VirtualCardFieldKey, string>>,
+  draft: RawDraftBlock,
 ): NormalizedVirtualCardInput | { error: string } {
-  const firstName = (draft.firstName ?? '').trim()
-  const lastName = (draft.lastName ?? '').trim()
-  let fullName = (draft.fullName ?? '').trim()
+  const { fields } = draft
+  const firstName = (fields.firstName ?? '').trim()
+  const lastName = (fields.lastName ?? '').trim()
+  let fullName = (fields.fullName ?? '').trim()
   if (!fullName && (firstName || lastName)) {
     fullName = [firstName, lastName].filter(Boolean).join(' ')
   }
-  const cardholder = (draft.cardholder ?? '').trim() || fullName
+  const cardholder = (fields.cardholder ?? '').trim() || fullName
+
+  const rawAddress1 = (fields.address1 ?? '').trim()
+  const rawAddress2 = draft.address2.trim()
+  let address1 = rawAddress1
+  if (rawAddress2) {
+    if (!rawAddress1) {
+      address1 = rawAddress2
+    } else if (!rawAddress1.toLowerCase().includes(rawAddress2.toLowerCase())) {
+      address1 = `${rawAddress1}, ${rawAddress2}`
+    }
+  }
+  address1 = address1.slice(0, 240)
+
+  const explicitNote = (fields.note ?? '').trim()
+  const metaSummary = [
+    draft.meta.brand,
+    draft.meta.cardType,
+    draft.meta.level,
+    draft.meta.issuer,
+  ]
+    .map((v) => v?.trim() ?? '')
+    .filter(Boolean)
+    .join(' / ')
+  const note =
+    explicitNote && metaSummary
+      ? `${explicitNote} / ${metaSummary}`.slice(0, 500)
+      : (explicitNote || metaSummary).slice(0, 500)
 
   const parsed = VirtualCardInputSchema.safeParse({
     fullName,
     firstName,
     lastName,
-    phone: draft.phone ?? '',
-    email: draft.email ?? '',
-    country: draft.country ?? '',
-    state: draft.state ?? '',
-    city: draft.city ?? '',
-    address1: draft.address1 ?? '',
-    postalCode: draft.postalCode ?? '',
+    phone: fields.phone ?? '',
+    email: fields.email ?? '',
+    country: fields.country ?? '',
+    state: fields.state ?? '',
+    city: fields.city ?? '',
+    address1,
+    postalCode: fields.postalCode ?? '',
     cardholder,
-    cardNumber: draft.cardNumber ?? '',
-    expiry: draft.expiry ?? '',
-    cvv: draft.cvv ?? '',
-    note: draft.note ?? '',
+    cardNumber: fields.cardNumber ?? '',
+    expiry: fields.expiry ?? '',
+    cvv: fields.cvv ?? '',
+    note,
   })
   if (!parsed.success) {
     const msg = parsed.error.issues.map((i) => i.message).join('；')
@@ -370,13 +493,13 @@ export function parseVirtualCardTextBlocks(rawText: string): {
   errors: Array<{ block: number; message: string }>
 } {
   const lines = rawText.replace(/\r\n/g, '\n').split('\n')
-  const rawBlocks: Array<Partial<Record<VirtualCardFieldKey, string>>> = []
-  let current: Partial<Record<VirtualCardFieldKey, string>> = {}
+  const rawBlocks: RawDraftBlock[] = []
+  let current = createEmptyDraftBlock()
 
   const flushCurrent = () => {
-    if (Object.keys(current).length > 0) {
+    if (hasDraftContent(current)) {
       rawBlocks.push(current)
-      current = {}
+      current = createEmptyDraftBlock()
     }
   }
 
@@ -388,14 +511,83 @@ export function parseVirtualCardTextBlocks(rawText: string): {
     }
     const sepMatch = /^([^:：]{1,40})\s*[:：]\s*(.*)$/.exec(line)
     if (!sepMatch) continue
-    const fieldKey = matchVirtualCardFieldKey(sepMatch[1]!)
-    if (!fieldKey) continue
+    const cleaned = normalizeFieldLabel(sepMatch[1]!)
     const value = sepMatch[2]!.trim()
 
-    if (current[fieldKey] !== undefined && current.cardNumber !== undefined) {
+    if (ADDRESS2_ALIASES.has(cleaned)) {
+      if (current.address2 !== '' && current.fields.cardNumber !== undefined) {
+        flushCurrent()
+      }
+      current.address2 = value
+      continue
+    }
+
+    const metaKey = CARD_META_ALIASES[cleaned]
+    if (metaKey) {
+      if (
+        current.meta[metaKey] !== undefined &&
+        current.fields.cardNumber !== undefined
+      ) {
+        flushCurrent()
+      }
+      current.meta[metaKey] = value
+      current.seenCardMeta = true
+      continue
+    }
+
+    const fieldKey = KEY_ALIASES[cleaned]
+    if (!fieldKey) continue
+
+    if (fieldKey === 'country') {
+      if (isCountryCodeLabel(cleaned)) {
+        if (current.hasExplicitCountryCode && current.fields.cardNumber !== undefined) {
+          flushCurrent()
+        }
+        if (value) {
+          current.fields.country = value
+          current.hasExplicitCountryCode = true
+        }
+      } else if (current.seenCardMeta) {
+        if (current.meta.issuerCountry !== undefined) {
+          flushCurrent()
+          current.fields.country = value
+          current.billingCountryRaw = value
+        } else {
+          current.meta.issuerCountry = value
+          if (!current.fields.country && value) {
+            current.fields.country = value
+          }
+        }
+      } else {
+        if (
+          current.fields.country !== undefined &&
+          current.fields.cardNumber !== undefined
+        ) {
+          if (
+            current.billingCountryRaw &&
+            value.toLowerCase() === current.billingCountryRaw.toLowerCase()
+          ) {
+            continue
+          }
+          flushCurrent()
+        }
+        if (!current.hasExplicitCountryCode || !current.fields.country) {
+          current.fields.country = value
+        }
+        if (!current.billingCountryRaw && value) {
+          current.billingCountryRaw = value
+        }
+      }
+      continue
+    }
+
+    if (
+      current.fields[fieldKey] !== undefined &&
+      current.fields.cardNumber !== undefined
+    ) {
       flushCurrent()
     }
-    current[fieldKey] = value
+    current.fields[fieldKey] = value
   }
   flushCurrent()
 

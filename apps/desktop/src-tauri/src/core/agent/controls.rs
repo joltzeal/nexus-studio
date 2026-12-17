@@ -286,5 +286,8 @@ pub(super) fn job_view(db: &Connection, id: &str) -> AgentResult<Value> {
         "state":job.state,"mode":job.mode,"phase":phase,"message":message,"productCount":job.snapshot.products.len(),
         "createdAt":created,"updatedAt":updated});
     super::scheduling::job_view(db, id, &mut view)?;
+    if let Some(receipt) = super::report::read_job_receipt(db, id)? {
+        view["receipt"] = receipt;
+    }
     Ok(view)
 }

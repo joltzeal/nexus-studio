@@ -53,7 +53,7 @@ desktop-v2 从 0.2.10 起只读取签名 v2 仓库。在插件中心填入 HTTPS
 
 ## 官方 R2 市场迁移与 `ca-cqt.cfd` 域名绑定（2026-12-02）
 
-官方插件仓库全量迁移至 Cloudflare 账户 `bravesfly@hotmail.com`（`aad2ea366b599f9857806bc75d220e5f`）下的 R2 桶 `nexus-studio-market`，并绑定自定义域名 `https://market.ca-cqt.cfd/catalog-v2.json`（插件授权服务同步绑定 `https://gate.ca-cqt.cfd`）。全部 13 个第一方插件包（含 `studio.proxy-pool@1.3.2` 与已纳入付费门禁的 `studio.account-pool@1.0.0`）及签名目录 `catalog-v2.json`（21,164 字节，公开 HTTPS 回读 SHA-256 `6c6715eb63d5b5181e40068f8cd59cce4f350eb257e10312cda6886736f06c32`）已完成远端上传与回读校验。主程序 `0.2.21` 自动将历史配置的旧 `r2.dev` 官方地址切换至 `https://market.ca-cqt.cfd/catalog-v2.json`，并同时信任新旧官方目录签名身份以保留既有设备密钥、租约与私有数据。
+官方插件仓库全量迁移至目标 Cloudflare 账户（`<cloudflare-account-id>`）下的 R2 桶 `nexus-studio-market`，并绑定自定义域名 `https://market.ca-cqt.cfd/catalog-v2.json`（插件授权服务同步绑定 `https://gate.ca-cqt.cfd`）。全部 13 个第一方插件包（含 `studio.proxy-pool@1.3.2` 与已纳入付费门禁的 `studio.account-pool@1.0.0`）及签名目录 `catalog-v2.json`（21,164 字节，公开 HTTPS 回读 SHA-256 `6c6715eb63d5b5181e40068f8cd59cce4f350eb257e10312cda6886736f06c32`）已完成远端上传与回读校验。主程序 `0.2.21` 自动将历史配置的旧 `r2.dev` 官方地址切换至 `https://market.ca-cqt.cfd/catalog-v2.json`，并同时信任新旧官方目录签名身份以保留既有设备密钥、租约与私有数据。
 
 ## 账号池插件纳入付费卡密门禁（2026-12-01）
 

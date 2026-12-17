@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   AgentBatchCreateSchema,
+  AgentBatchDetailSchema,
   AgentAccountSnapshotSchema,
+  AgentJobReceiptSchema,
   AgentJobStateSchema,
   AgentScopeSchema,
   AgentSettingsSchema,
@@ -179,5 +181,137 @@ describe('sales Agent boundaries', () => {
     expect(
       AgentStepResultSchema.parse({ state: 'login_required', phase: 'inspect' }).state,
     ).toBe('login_required')
+  })
+
+  it('supports warmup preset and PII-free job receipts + batch reports', () => {
+    const batchCreate = AgentBatchCreateSchema.parse({
+      operationId: uuid(1),
+      preset: 'warmup',
+      assignments: [{ windowId: uuid(2) }],
+    })
+    expect(batchCreate.preset).toBe('warmup')
+    expect(
+      AgentBatchCreateSchema.safeParse({
+        operationId: uuid(1),
+        preset: 'warmup',
+        assignments: [{ windowId: uuid(2), productIds: [uuid(3)] }],
+      }).success,
+    ).toBe(false)
+
+    const receipt = AgentJobReceiptSchema.parse({
+      accountStatus: 'blocked',
+      isAccountBanned: true,
+      platformUserId: '3215485911',
+      username: 'ps_victoire',
+      executionMode: 'api_only_blocked',
+      wallet: {
+        status: 'observed',
+        available: { amount: '12.50', currency: 'USD' },
+        pending: { amount: '3.00', currency: 'USD' },
+      },
+      bankAccounts: { status: 'observed', count: 1, hasDefault: true },
+      messages: {
+        status: 'observed',
+        unreadMessages: 2,
+        unreadNotifications: 1,
+        conversationCount: 1,
+      },
+      syncedToVintedAccounts: { identity: true, wallet: true, bankAccounts: true },
+      observedAt: '2026-12-16T00:00:00Z',
+    })
+    expect(receipt.wallet?.available?.amount).toBe('12.50')
+    expect(
+      AgentJobReceiptSchema.safeParse({
+        ...receipt,
+        bankAccounts: { status: 'observed', count: 1, account_number: '****1234' },
+      }).success,
+    ).toBe(false)
+
+    const detail = AgentBatchDetailSchema.parse({
+      batch: {
+        id: uuid(1),
+        preset: 'warmup',
+        instruction: '',
+        state: 'needs_attention',
+        concurrency: 3,
+        total: 1,
+        completed: 0,
+        attention: 1,
+        createdAt: '2026-12-16T00:00:00Z',
+        updatedAt: '2026-12-16T00:01:00Z',
+      },
+      jobs: [
+        {
+          id: uuid(2),
+          windowId: uuid(3),
+          windowName: 'US-01',
+          accountId: uuid(4),
+          account: 'ps_victoire',
+          state: 'blocked',
+          phase: 'finished',
+          message: '账号已封禁，已通过 API 读取余额',
+          productCount: 0,
+          receipt,
+          createdAt: '2026-12-16T00:00:00Z',
+          updatedAt: '2026-12-16T00:01:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      report: {
+        totalWindows: 1,
+        completedWindows: 0,
+        blockedWindows: 1,
+        loginRequiredWindows: 0,
+        attentionWindows: 1,
+        runningWindows: 0,
+        queuedWindows: 0,
+        blockedAccounts: [
+          {
+            jobId: uuid(2),
+            windowId: uuid(3),
+            windowName: 'US-01',
+            accountId: uuid(4),
+            account: 'ps_victoire',
+            accountStatus: 'blocked',
+            walletStatus: 'observed',
+            available: { amount: '12.50', currency: 'USD' },
+            pending: { amount: '3.00', currency: 'USD' },
+            bankAccountCount: 1,
+            unreadMessages: 2,
+            synced: true,
+          },
+        ],
+        balances: [
+          {
+            jobId: uuid(2),
+            windowId: uuid(3),
+            windowName: 'US-01',
+            accountId: uuid(4),
+            account: 'ps_victoire',
+            accountStatus: 'blocked',
+            walletStatus: 'observed',
+            available: { amount: '12.50', currency: 'USD' },
+            pending: { amount: '3.00', currency: 'USD' },
+            bankAccountCount: 1,
+            unreadMessages: 2,
+            synced: true,
+          },
+        ],
+        currencyTotals: [
+          {
+            currency: 'USD',
+            availableTotal: '12.50',
+            pendingTotal: '3.00',
+            availableAccounts: 1,
+            pendingAccounts: 1,
+          },
+        ],
+        unreadMessagesTotal: 2,
+        syncedCount: 1,
+      },
+    })
+    expect(detail.report?.blockedWindows).toBe(1)
   })
 })

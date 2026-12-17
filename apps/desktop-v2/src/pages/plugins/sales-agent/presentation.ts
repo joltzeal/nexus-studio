@@ -1,10 +1,12 @@
 const STAGES: Record<string, string> = {
   queued: '等待执行',
   starting: '准备执行Profile',
+  warmup_execute: '执行零暴露预热与 API 采集',
   inspect: '检查账号状态',
   record_inspection: '保存账号检查结果',
   read_balance: '读取账号余额',
   read_bank_accounts: '读取收款信息',
+  read_messages: '读取消息与通知',
   record_balance: '保存余额记录',
   read_evidence: '读取账号资料',
   classify: '判断账号状态',

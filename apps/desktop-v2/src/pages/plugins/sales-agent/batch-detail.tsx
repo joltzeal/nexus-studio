@@ -1,5 +1,11 @@
 import { useState } from 'react'
-import type { AgentBatchView, AgentJobView } from '@nexus/plugin-sdk/agent'
+import type {
+  AgentBatchReport,
+  AgentBatchView,
+  AgentJobReceipt,
+  AgentJobView,
+  AgentMoney,
+} from '@nexus/plugin-sdk/agent'
 import { Badge as KitBadge, Button as KitButton, useLatched, usePresence } from '@proxyshard/shardx-ui-kit'
 import {
   Alert,
@@ -37,6 +43,146 @@ import {
 } from './state'
 import { useAgentQuery } from './use-query'
 import { UsagePanel } from './usage-panel'
+
+function formatMoney(money: AgentMoney | null | undefined): string {
+  return money ? `${money.amount} ${money.currency}` : '—'
+}
+
+export function receiptLine(receipt: AgentJobReceipt): string {
+  const parts: string[] = []
+  if (receipt.wallet?.status === 'observed') {
+    parts.push(
+      `可用 ${formatMoney(receipt.wallet.available)} / 待结算 ${formatMoney(receipt.wallet.pending)}`,
+    )
+  } else if (receipt.wallet?.status === 'not_activated') {
+    parts.push('钱包未开通')
+  }
+  if (receipt.bankAccounts?.status === 'observed' && receipt.bankAccounts.count !== null) {
+    parts.push(`收款账户 ${receipt.bankAccounts.count}`)
+  }
+  if (receipt.messages?.status === 'observed' && receipt.messages.unreadMessages !== null) {
+    parts.push(`未读消息 ${receipt.messages.unreadMessages}`)
+  }
+  if (receipt.warmup && receipt.executionMode === 'warmup_and_api') {
+    parts.push(`浏览 ${receipt.warmup.visitedItems} 件`)
+  }
+  if (
+    receipt.syncedToVintedAccounts &&
+    (receipt.syncedToVintedAccounts.identity ||
+      receipt.syncedToVintedAccounts.wallet ||
+      receipt.syncedToVintedAccounts.bankAccounts)
+  ) {
+    parts.push('已同步账号池')
+  }
+  return parts.join('；')
+}
+
+export function BatchReportSection({ report }: { report: AgentBatchReport }) {
+  const currencySummary = report.currencyTotals.length
+    ? report.currencyTotals
+        .map(
+          (item) =>
+            `${item.currency}：可用 ${item.availableTotal}（${item.availableAccounts} 账号）/ 待结算 ${item.pendingTotal}（${item.pendingAccounts} 账号）`,
+        )
+        .join('；')
+    : '暂无已读取余额'
+  const balanceRows = report.balances.filter(
+    (row) =>
+      row.walletStatus !== 'skipped' ||
+      row.bankAccountCount !== null ||
+      row.unreadMessages !== null,
+  )
+  return (
+    <PeekSection id="batch-report" title="批次执行汇报">
+      <PropertySheet>
+        <div className="flex flex-col gap-[2px]">
+          <PluginPropertyRow
+            id="report-windows"
+            label="窗口统计"
+            value={`共 ${report.totalWindows} 个窗口：完成 ${report.completedWindows}，封禁 ${report.blockedWindows}，掉登 ${report.loginRequiredWindows}，待处理 ${report.attentionWindows}`}
+          />
+          <PluginPropertyRow
+            id="report-balances"
+            label="余额汇总"
+            value={currencySummary}
+            wrap
+          />
+          <PluginPropertyRow
+            id="report-sync"
+            label="账号池与消息"
+            value={`已同步 Vinted 账号池 ${report.syncedCount} / ${report.totalWindows} 个窗口；未读消息合计 ${report.unreadMessagesTotal} 条`}
+          />
+        </div>
+      </PropertySheet>
+      {report.blockedAccounts.length > 0 ? (
+        <div className="flex flex-col gap-1.5" aria-label="封禁账号汇总">
+          <strong className="text-help text-error-text">
+            封禁账号（{report.blockedAccounts.length}）
+          </strong>
+          {report.blockedAccounts.map((row) => (
+            <div
+              key={row.jobId}
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-control bg-bg-weak-50 px-3 py-2 text-help"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <Button
+                  variant="link"
+                  size="sm"
+                  onClick={() => navigateDetail({ kind: 'account', id: row.accountId })}
+                >
+                  {row.account || row.windowName}
+                </Button>
+                <span className="text-text-sub-600">{row.windowName}</span>
+              </div>
+              <span className="tabular-nums text-text-strong-950">
+                {row.walletStatus === 'observed'
+                  ? `可用 ${formatMoney(row.available)} / 待结算 ${formatMoney(row.pending)}`
+                  : row.walletStatus === 'not_activated'
+                    ? '钱包未开通'
+                    : '余额未读取'}
+                {row.bankAccountCount !== null ? `；收款卡 ${row.bankAccountCount}` : ''}
+                {row.unreadMessages !== null ? `；未读 ${row.unreadMessages}` : ''}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {balanceRows.length > 0 ? (
+        <div className="flex flex-col gap-1.5" aria-label="逐窗口余额明细">
+          <strong className="text-help text-text-strong-950">
+            余额与接口回执明细（{balanceRows.length}）
+          </strong>
+          {balanceRows.map((row) => (
+            <div
+              key={row.jobId}
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-control bg-bg-weak-50 px-3 py-2 text-help"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-medium text-text-strong-950">
+                  {row.windowName}
+                </span>
+                <span className="truncate text-text-sub-600">{row.account}</span>
+                {row.accountStatus === 'blocked' ? (
+                  <Badge variant="destructive">已封禁</Badge>
+                ) : null}
+              </div>
+              <span className="tabular-nums text-text-sub-600">
+                {row.walletStatus === 'observed'
+                  ? `可用 ${formatMoney(row.available)} / 待结算 ${formatMoney(row.pending)}`
+                  : row.walletStatus === 'not_activated'
+                    ? '钱包未开通'
+                    : '余额未知'}
+                {row.bankAccountCount !== null ? `；收款卡 ${row.bankAccountCount}` : ''}
+                {row.unreadMessages !== null ? `；未读 ${row.unreadMessages}` : ''}
+                {row.synced ? '；已写回账号池' : ''}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </PeekSection>
+  )
+}
 
 export function BatchPeek({
   id,
@@ -215,6 +361,8 @@ export function BatchDetail({
             />
           </PeekSection>
 
+          {data.report ? <BatchReportSection report={data.report} /> : null}
+
           <PeekSection
             id="batch-jobs"
             title={`执行 Profile 作业 (${data.jobs.length})`}
@@ -283,6 +431,11 @@ export function BatchDetail({
                         ) : null}
                       </div>
                     </div>
+                    {job.receipt && receiptLine(job.receipt) ? (
+                      <p className="m-0 text-help tabular-nums text-text-sub-600">
+                        回执：{receiptLine(job.receipt)}
+                      </p>
+                    ) : null}
                     {job.message ? (
                       <p className="m-0 whitespace-pre-wrap text-text-strong-950 wrap-anywhere">
                         {job.message}

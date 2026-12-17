@@ -11,8 +11,33 @@ import type {
   UpdateResult,
 } from "../entities/extension/model/types";
 import { nativeApi } from "./api";
-import { shardConnectionId } from "./fingerprint-api";
+import {
+  connectionSupportsChromiumBookmarks,
+  connectionSupportsChromiumExtensions,
+  profileSupportsChromiumExtensions,
+  providerSupportsChromiumLibraries,
+} from "./chromium-libraries";
 import { workspace } from "./store";
+
+export {
+  connectionSupportsChromiumBookmarks,
+  connectionSupportsChromiumExtensions,
+  profileSupportsChromiumExtensions,
+  providerSupportsChromiumLibraries,
+};
+
+export function chromiumLibraryConnectionId(kind: "bookmarks" | "extensions" = "extensions"): string {
+  const { connectionId, connections } = workspace.state;
+  const active = connections.find((row) => row.id === connectionId);
+  const supported =
+    kind === "bookmarks"
+      ? connectionSupportsChromiumBookmarks(active)
+      : connectionSupportsChromiumExtensions(active);
+  if (!connectionId || !active?.enabled || !supported) {
+    throw new Error("请先选择已启用的 ShardBrowser、CloakBrowser 或 AliasMode Workspace");
+  }
+  return connectionId;
+}
 
 type Row = Record<string, unknown>;
 
@@ -228,11 +253,17 @@ function linkResult(value: unknown): LinkResult {
   throw new Error("扩展来源关联结果格式无效");
 }
 
-async function scoped<T>(command: string, args: Row, parse: (value: unknown) => T): Promise<T> {
-  const connectionId = shardConnectionId();
+async function scoped<T>(
+  kind: "bookmarks" | "extensions",
+  command: string,
+  args: Row,
+  parse: (value: unknown) => T,
+  explicitConnectionId?: string,
+): Promise<T> {
+  const connectionId = explicitConnectionId ?? chromiumLibraryConnectionId(kind);
   const value = await nativeApi.call(command, { connectionId, ...args });
-  if (workspace.state.connectionId !== connectionId) {
-    throw new Error("Workspace 已切换，请回到原 ShardBrowser Workspace 核对操作结果");
+  if (!explicitConnectionId && workspace.state.connectionId !== connectionId) {
+    throw new Error("Workspace 已切换，请回到原 Workspace 核对操作结果");
   }
   return parse(value);
 }
@@ -240,21 +271,21 @@ async function scoped<T>(command: string, args: Row, parse: (value: unknown) => 
 const nothing = () => undefined;
 
 export const nativeBookmarkApi = {
-  list: () => scoped("shardbrowser_bookmark_list", {}, (value) => {
+  list: () => scoped("bookmarks", "shardbrowser_bookmark_list", {}, (value) => {
     if (!Array.isArray(value)) throw new Error("书签列表格式无效");
     return value.map(bookmark);
   }),
-  save: (entry: Bookmark) => scoped("shardbrowser_bookmark_save", { entry }, bookmark),
-  remove: (id: string) => scoped("shardbrowser_bookmark_delete", { id }, nothing),
-  removeMany: (ids: string[]) => scoped("shardbrowser_bookmark_delete_many", { ids }, nothing),
+  save: (entry: Bookmark) => scoped("bookmarks", "shardbrowser_bookmark_save", { entry }, bookmark),
+  remove: (id: string) => scoped("bookmarks", "shardbrowser_bookmark_delete", { id }, nothing),
+  removeMany: (ids: string[]) => scoped("bookmarks", "shardbrowser_bookmark_delete_many", { ids }, nothing),
 };
 
 export const nativeExtensionApi = {
-  list: () => scoped("shardbrowser_extension_list", {}, (value) => {
+  list: (connectionId?: string) => scoped("extensions", "shardbrowser_extension_list", {}, (value) => {
     if (!Array.isArray(value)) throw new Error("扩展列表格式无效");
     return value.map(extension);
-  }),
-  import: (paths: string[], separate: boolean) => scoped("shardbrowser_extension_import", { paths, separate }, (value): ExtensionImport => {
+  }, connectionId),
+  import: (paths: string[], separate: boolean) => scoped("extensions", "shardbrowser_extension_import", { paths, separate }, (value): ExtensionImport => {
     const item = row(value, "扩展导入结果");
     if (!Array.isArray(item.added) || !Array.isArray(item.refused)) throw new Error("扩展导入结果格式无效");
     return {
@@ -265,24 +296,24 @@ export const nativeExtensionApi = {
       }),
     };
   }),
-  importUrl: (url: string, separate: boolean) => scoped("shardbrowser_extension_import_url", { url, separate }, extension),
-  remove: (id: string) => scoped("shardbrowser_extension_delete", { id }, nothing),
-  updates: () => scoped("shardbrowser_extension_updates", {}, (value) => {
+  importUrl: (url: string, separate: boolean) => scoped("extensions", "shardbrowser_extension_import_url", { url, separate }, extension),
+  remove: (id: string) => scoped("extensions", "shardbrowser_extension_delete", { id }, nothing),
+  updates: () => scoped("extensions", "shardbrowser_extension_updates", {}, (value) => {
     if (!Array.isArray(value)) throw new Error("扩展更新列表格式无效");
     return value.map(update);
   }),
-  checkUpdates: () => scoped("shardbrowser_extension_updates_check", {}, (value) => {
+  checkUpdates: () => scoped("extensions", "shardbrowser_extension_updates_check", {}, (value) => {
     if (!Array.isArray(value)) throw new Error("扩展更新列表格式无效");
     return value.map(update);
   }),
-  update: (id: string, confirmed: boolean) => scoped("shardbrowser_extension_update", { id, confirmed }, updateResult),
-  linkSource: (id: string, link: string, confirmed: boolean) => scoped("shardbrowser_extension_link_source", { id, link, confirmed }, linkResult),
-  cancelUpdate: (id: string) => scoped("shardbrowser_extension_update_cancel", { id }, nothing),
-  skipUpdate: (id: string, version: string) => scoped("shardbrowser_extension_update_skip", { id, version }, nothing),
+  update: (id: string, confirmed: boolean) => scoped("extensions", "shardbrowser_extension_update", { id, confirmed }, updateResult),
+  linkSource: (id: string, link: string, confirmed: boolean) => scoped("extensions", "shardbrowser_extension_link_source", { id, link, confirmed }, linkResult),
+  cancelUpdate: (id: string) => scoped("extensions", "shardbrowser_extension_update_cancel", { id }, nothing),
+  skipUpdate: (id: string, version: string) => scoped("extensions", "shardbrowser_extension_update_skip", { id, version }, nothing),
   setAutoAdd: (id: string, autoAdd: boolean) =>
-    scoped("shardbrowser_extension_set_auto_add", { id, autoAdd }, extension),
+    scoped("extensions", "shardbrowser_extension_set_auto_add", { id, autoAdd }, extension),
   setFolders: (id: string, folderIds: string[], applyExisting = true) =>
-    scoped("shardbrowser_extension_set_folders", { id, folderIds, applyExisting }, (value): ExtensionFolderApplyResult => {
+    scoped("extensions", "shardbrowser_extension_set_folders", { id, folderIds, applyExisting }, (value): ExtensionFolderApplyResult => {
       const item = row(value, "扩展文件夹分配结果");
       return {
         entry: extension(item.entry),

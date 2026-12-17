@@ -217,10 +217,10 @@ dispatcher，不控制页面图片请求。与此同时，当前 Tauri `csp` / `
 遵守当前不在本地构建、打包或编译 Rust 的约定，直接运行工具：
 
 ```bash
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run plugins/shared-supply apps/desktop/src/features/supply --maxWorkers=4
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec eslint plugins/shared-supply apps/desktop/src/features/supply --max-warnings 0
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec tsc -p plugins/shared-supply/tsconfig.json --noEmit
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec tsc -p apps/desktop/tsconfig.json --noEmit
+rtk proxy env PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run plugins/shared-supply apps/desktop/src/features/supply --maxWorkers=4
+rtk proxy env PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec eslint plugins/shared-supply apps/desktop/src/features/supply --max-warnings 0
+rtk proxy env PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec tsc -p plugins/shared-supply/tsconfig.json --noEmit
+rtk proxy env PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec tsc -p apps/desktop/tsconfig.json --noEmit
 ```
 
 图片回归覆盖真实逐行 RPC 分块往返与帧大小、插件网络失败后的显式恢复、域名/跳转约束、

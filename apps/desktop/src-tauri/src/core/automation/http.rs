@@ -1331,6 +1331,7 @@ fn official_create_input(
         color,
         pinned: Some(false),
         tag_ids: None,
+        extension_ids: None,
         proxy_mode,
         proxy,
         proxy_id,
@@ -1688,6 +1689,7 @@ async fn create_profile_from_template(
                     color: template.settings.color.clone(),
                     pinned: Some(false),
                     tag_ids: input_tags,
+                    extension_ids: None,
                     proxy_mode,
                     proxy: None,
                     proxy_id,
@@ -1915,6 +1917,7 @@ async fn create_temporary_profile(
                     color: None,
                     pinned: Some(false),
                     tag_ids: None,
+                    extension_ids: None,
                     proxy_mode: if proxy.is_some() {
                         ProxyMode::Manual
                     } else {
@@ -3134,6 +3137,7 @@ fn merge_official_profile_update(
             color: color_input,
             pinned: Some(current.pinned),
             tag_ids: tags.clone(),
+            extension_ids: None,
             proxy_mode,
             proxy,
             proxy_id,
@@ -3172,6 +3176,7 @@ fn merge_profile_update(
         "color",
         "pinned",
         "tagIds",
+        "extensionIds",
         "proxyMode",
         "proxy",
         "proxyId",
@@ -3189,6 +3194,7 @@ fn merge_profile_update(
         color: current.color.clone(),
         pinned: Some(current.pinned),
         tag_ids: Some(current.tag_ids.clone()),
+        extension_ids: Some(current.extension_ids.clone()),
         proxy_mode: current.proxy_mode,
         proxy: current.proxy.clone(),
         proxy_id: current.proxy_id.clone(),
@@ -3220,6 +3226,11 @@ fn merge_profile_update(
         let parsed: Vec<String> = serde_json::from_value(value.clone())
             .map_err(|_| invalid("tagIds must be an array of strings"))?;
         input.tag_ids = Some(parsed);
+    }
+    if let Some(value) = object.get("extensionIds") {
+        let parsed: Vec<String> = serde_json::from_value(value.clone())
+            .map_err(|_| invalid("extensionIds must be an array of strings"))?;
+        input.extension_ids = Some(parsed);
     }
     if let Some(value) = object.get("proxyMode") {
         input.proxy_mode =

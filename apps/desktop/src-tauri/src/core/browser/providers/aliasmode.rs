@@ -452,6 +452,15 @@ impl AliasModeProvider {
         Ok(WindowState::Stopped)
     }
 
+    pub(crate) fn extension_profile_state(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+    ) -> BrowserResult<WindowState> {
+        self.record(connection, record, false)?;
+        self.observe(&record.id)
+    }
+
     fn require_stopped(&self, id: &str) -> BrowserResult<()> {
         match self.observe(id)? {
             WindowState::Stopped => Ok(()),
@@ -665,24 +674,62 @@ impl AliasModeProvider {
         };
         check_cancel()?;
 
-        // Validate unpacked extensions before spawning.
-        let extensions: Vec<String> =
-            if let Some(paths) = alias.and_then(|c| c.extension_paths.as_ref()) {
-                let mut verified_exts = Vec::with_capacity(paths.len());
-                for entry in paths {
-                    let path = Path::new(entry);
-                    if !path.is_dir() || !path.join("manifest.json").is_file() {
-                        return Err(BrowserError::new(
-                            "invalid_config",
-                            format!("扩展目录无效或缺少 manifest.json：{entry}"),
-                        ));
+        // Hold the global extension library lock across extension resolution,
+        // process spawn, and session registration so updates/deletes cannot race launch.
+        let _library_guard = crate::core::shardbrowser_extensions::library_launch_guard()?;
+        let mut companion_env = Vec::new();
+        let mut extensions: Vec<String> = Vec::new();
+        if let Some(database) = &self.database {
+            crate::core::shardbrowser_bookmarks::apply_for_profile(
+                database,
+                &record.binding.connection_id,
+                &record.id,
+                &user_data,
+            )?;
+            let selected_extensions = record.effective_extension_ids();
+            if !selected_extensions.is_empty() {
+                let (library_paths, _) =
+                    crate::core::shardbrowser_extensions::launch_paths_for_ids(
+                        database,
+                        &selected_extensions,
+                    )?;
+                for path in library_paths {
+                    let encoded = path.to_str().ok_or_else(|| {
+                        BrowserError::new("invalid_config", "扩展路径无法编码为 UTF-8")
+                    })?;
+                    if !extensions.iter().any(|existing| existing == encoded) {
+                        extensions.push(encoded.to_owned());
                     }
-                    verified_exts.push(entry.clone());
                 }
-                verified_exts
-            } else {
-                Vec::new()
-            };
+            }
+            if crate::core::shardbrowser_extensions::profile_has_companion_extension(record) {
+                let companion_root =
+                    crate::core::shardbrowser_extensions::companion_extension_root_from_db(
+                        database,
+                    )?;
+                companion_env = crate::core::companion_bridge::prepare_shardbrowser_launch(
+                    &record.binding.connection_id,
+                    &record.id,
+                    &user_data,
+                    &companion_root,
+                )?;
+            }
+        }
+        // Validate manual unpacked extensions before spawning and merge with library paths.
+        if let Some(paths) = alias.and_then(|c| c.extension_paths.as_ref()) {
+            for entry in paths {
+                let path = Path::new(entry);
+                if !path.is_dir() || !path.join("manifest.json").is_file() {
+                    return Err(BrowserError::new(
+                        "invalid_config",
+                        format!("扩展目录无效或缺少 manifest.json：{entry}"),
+                    ));
+                }
+                if !extensions.iter().any(|existing| existing == entry) {
+                    extensions.push(entry.clone());
+                }
+            }
+        }
 
         let _ = fs::remove_file(user_data.join("DevToolsActivePort"));
         #[cfg(windows)]
@@ -698,6 +745,9 @@ impl AliasModeProvider {
         command.env("GOOGLE_DEFAULT_CLIENT_SECRET", "no");
         if let Some(tz) = &timezone {
             command.env("TZ", tz);
+        }
+        for (key, value) in companion_env {
+            command.env(key, value);
         }
 
         // Merge `--disable-features=...` so operator args never overwrite Apostate's required list.
@@ -1238,6 +1288,8 @@ impl BrowserProvider for AliasModeProvider {
             fingerprint_seed: true,
             kernel_selection: true,
             transfer: false,
+            bookmarks: true,
+            extensions: true,
         }
     }
 
@@ -1333,6 +1385,21 @@ impl BrowserProvider for AliasModeProvider {
             ));
         }
         let engine = Self::engine(record)?;
+        let selected_extensions = record.effective_extension_ids();
+        if !selected_extensions.is_empty() {
+            if engine == AliasEngine::Firefox {
+                return Err(BrowserError::new(
+                    "invalid_config",
+                    "AliasMode Firefox 不支持受管 Chrome 扩展库",
+                ));
+            }
+            if let Some(database) = &self.database {
+                crate::core::shardbrowser_extensions::validate_ids_exist(
+                    database,
+                    &selected_extensions,
+                )?;
+            }
+        }
         let kernels = self.kernel(engine);
         let version = if let Some(version) = &record.kernel_version {
             version.clone()
@@ -1448,7 +1515,23 @@ impl BrowserProvider for AliasModeProvider {
                 "内核、引擎与冻结硬件身份创建后不可修改",
             ));
         }
-        if Self::engine(updated)? == AliasEngine::Chromium {
+        let engine = Self::engine(updated)?;
+        let selected_extensions = updated.effective_extension_ids();
+        if !selected_extensions.is_empty() {
+            if engine == AliasEngine::Firefox {
+                return Err(BrowserError::new(
+                    "invalid_config",
+                    "AliasMode Firefox 不支持受管 Chrome 扩展库",
+                ));
+            }
+            if let Some(database) = &self.database {
+                crate::core::shardbrowser_extensions::validate_ids_exist(
+                    database,
+                    &selected_extensions,
+                )?;
+            }
+        }
+        if engine == AliasEngine::Chromium {
             let target_os = resolve_target_os(&updated.settings.operating_system)?;
             if host_os() == "windows" && target_os == "macos" {
                 return Err(BrowserError::new(

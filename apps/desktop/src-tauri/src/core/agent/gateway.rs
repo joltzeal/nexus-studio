@@ -95,6 +95,13 @@ impl AgentService {
                 payload,
                 started + Duration::from_millis(request.deadline_ms),
             ),
+            "agent.warmup.run" => self.run_warmup_bridge(
+                &caller,
+                &job,
+                &guard,
+                payload,
+                started + Duration::from_millis(request.deadline_ms),
+            ),
             "agent.artifact.read" => {
                 fields(payload, &["artifactId", "offset", "length"])?;
                 let id = string(payload, "artifactId")?;
@@ -214,7 +221,7 @@ impl AgentService {
         Ok(HostGuard(Arc::clone(actor)))
     }
 
-    fn recheck(&self, caller: &PluginCaller, scope: &AgentScope) -> AgentResult<()> {
+    pub(super) fn recheck(&self, caller: &PluginCaller, scope: &AgentScope) -> AgentResult<()> {
         self.host()?
             .validate_agent_caller(caller)
             .map_err(host_error)?;
@@ -280,7 +287,7 @@ impl AgentService {
         let initialize_origin =
             origin_initialization(job, operation, &payload["input"], uncertain)?
                 || (operation == "navigate"
-                    && (job.preset == Preset::InspectAccounts
+                    && (matches!(job.preset, Preset::InspectAccounts | Preset::Warmup)
                         || self.store.job_needs_login(&job.id)?)
                     && payload["input"]["url"].as_str()
                         == Some(format!("{}/", job.snapshot.platform_origin).as_str())
@@ -290,9 +297,9 @@ impl AgentService {
         let safe_read =
             initialize_origin || matches!(operation, "snapshot" | "readFields" | "request");
         if !safe_read {
-            if job.preset == Preset::InspectAccounts {
+            if matches!(job.preset, Preset::InspectAccounts | Preset::Warmup) {
                 return Err(denied(
-                    "Account inspections permit only origin initialization and read-only tools",
+                    "Account inspections and API-only warmup permit only origin initialization and read-only tools",
                 ));
             }
             self.require_dispatching(job)?;

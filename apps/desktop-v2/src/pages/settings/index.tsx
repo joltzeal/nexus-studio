@@ -13,6 +13,7 @@ import { useSettingsDraft } from "./useSettingsDraft";
 import { SaveBar } from "./SaveBar";
 import { GeneralSection } from "./sections/General";
 import { AppearanceSection } from "./sections/Appearance";
+import { AssistantSettingsTab } from "../../features/assistant/AssistantSettingsTab";
 import { ProfileDefaultsSection } from "./sections/ProfileDefaults";
 import { TagsSection } from "./sections/Tags";
 import { ViewsSection } from "./sections/Views";
@@ -41,6 +42,7 @@ type SectionProps = SettingsProps & {
 const SECTIONS: Record<SettingsTab, ComponentType<SectionProps>> = {
   general: GeneralSection,
   appearance: AppearanceSection,
+  assistant: AssistantSettingsTab,
   profiles: ProfileDefaultsSection,
   tags: TagsSection,
   views: ViewsSection,
@@ -57,6 +59,7 @@ const SECTIONS: Record<SettingsTab, ComponentType<SectionProps>> = {
 const TAB_LABEL: Record<SettingsTab, string> = {
   general: "settings.tabGeneral",
   appearance: "settings.tabAppearance",
+  assistant: "settings.tabAssistant",
   profiles: "settings.tabProfiles",
   tags: "settings.tabTags",
   views: "settings.tabViews",

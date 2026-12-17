@@ -44,6 +44,11 @@ const FingerprintsPage = lazy(() =>
 const ExtensionsPage = lazy(() =>
   import('../pages/extensions').then((m) => ({ default: m.ExtensionsPage })),
 )
+const AssistantHost = lazy(() =>
+  import('../features/assistant/AssistantHost').then((m) => ({
+    default: m.AssistantHost,
+  })),
+)
 const BookmarksPage = lazy(() =>
   import('../pages/bookmarks').then((m) => ({ default: m.BookmarksPage })),
 )
@@ -266,6 +271,9 @@ export function RaccoonPreview() {
       <FolderDialog />
       <ViewDialog />
       <CommandPalette />
+      <Suspense fallback={null}>
+        <AssistantHost />
+      </Suspense>
     </div>
   )
 }

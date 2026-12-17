@@ -1,10 +1,10 @@
 {
   "name": "@raccoon/desktop-v2",
   "private": true,
-  "version": "0.2.31",
+  "version": "0.2.32",
   "type": "module",
   "scripts": {
-    "desktop:dev": "pnpm --filter @nexus/desktop exec tauri dev --config src-tauri/tauri.v2.conf.json",
+    "desktop:dev": "pnpm --filter @nexus/contracts build && pnpm --filter @nexus/assistant-runtime build && pnpm --filter @nexus/desktop exec tauri dev --config src-tauri/tauri.v2.conf.json",
     "dev": "vite",
     "dev:mock": "VITE_MOCK=1 vite",
     "build:ui-kit": "pnpm --dir ui-kit run build:lib",
@@ -31,6 +31,7 @@
     "strip:dev": "node scripts/strip-dev.mjs"
   },
   "dependencies": {
+    "@assistant-ui/react": "0.15.40",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@hugeicons/core-free-icons": "^4.3.0",
     "@hugeicons/react": "^1.1.9",
@@ -38,6 +39,8 @@
     "@nexus/plugin-contracts": "workspace:*",
     "@nexus/plugin-sdk": "workspace:*",
     "@proxyshard/shardx-ui-kit": "workspace:*",
+    "@streamdown/code": "2.0.1",
+    "@streamdown/mermaid": "1.0.6",
     "@tailwindcss/vite": "^4.3.1",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.7.1",
@@ -48,6 +51,7 @@
     "flag-icons": "^7.5.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "streamdown": "2.8.3",
     "tailwindcss": "^4.3.1",
     "zustand": "^5.0.14"
   },

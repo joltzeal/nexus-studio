@@ -1,5 +1,6 @@
 pub mod bitbrowser_launcher;
 pub mod connection_store;
+pub mod lease;
 pub mod local_api;
 pub mod operation_store;
 pub mod provider;

@@ -67,9 +67,16 @@ export default defineConfig([
   ]),
   {
     files: ['**/*.{ts,tsx,mjs}'],
-    ignores: ['apps/desktop-v2/**'],
+    ignores: ['apps/desktop-v2/**', 'extensions/raccoon-companion/**'],
     extends: [js.configs.recommended],
     languageOptions: { globals: globals.node },
+  },
+  {
+    files: ['extensions/raccoon-companion/**/*.mjs'],
+    extends: [js.configs.recommended],
+    languageOptions: {
+      globals: { ...globals.browser, chrome: 'readonly' },
+    },
   },
   {
     files: ['**/*.{ts,tsx}'],

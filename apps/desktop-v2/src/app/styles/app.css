@@ -667,3 +667,80 @@ header[data-compact="3"] [data-title-block] > :not([data-page-title]) {
     var(--color-primary-base) 50% 100%
   );
 }
+
+/* Workbench AI Assistant floating host & scoped Markdown prose typography. */
+.assistant-host {
+  transition: bottom var(--motion-base) var(--ease-out);
+  @variant reduced {
+    transition: none;
+  }
+}
+
+.assistant-prose {
+  font-family: var(--font-sans);
+  line-height: 1.55;
+}
+.assistant-prose > :first-child {
+  margin-top: 0;
+}
+.assistant-prose > :last-child {
+  margin-bottom: 0;
+}
+.assistant-prose p {
+  margin: 0.45em 0;
+}
+.assistant-prose ul,
+.assistant-prose ol {
+  margin: 0.45em 0;
+  padding-left: 1.35em;
+}
+.assistant-prose li {
+  margin: 0.2em 0;
+}
+.assistant-prose a {
+  color: var(--primary-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.assistant-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--bg-weak-50);
+  border-radius: var(--radius-chip);
+  padding: 0.1em 0.35em;
+}
+.assistant-prose pre {
+  margin: 0.55em 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--stroke-soft-200);
+  background: var(--bg-weak-50);
+  overflow-x: auto;
+}
+.assistant-prose pre code {
+  background: transparent;
+  padding: 0;
+}
+.assistant-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.55em 0;
+  font-size: 12px;
+}
+.assistant-prose th,
+.assistant-prose td {
+  border: 1px solid var(--stroke-soft-200);
+  padding: 5px 8px;
+  text-align: left;
+}
+.assistant-prose th {
+  background: var(--bg-weak-50);
+  font-weight: 500;
+}
+.assistant-prose blockquote {
+  margin: 0.5em 0;
+  padding: 4px 10px;
+  border-radius: var(--radius-chip);
+  background: var(--bg-weak-50);
+  color: var(--text-sub-600);
+}

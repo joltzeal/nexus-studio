@@ -142,6 +142,7 @@ fn output(state: StepState) -> StepOutput {
         retry: None,
         progress: None,
         item_updates: vec![],
+        receipt: None,
     }
 }
 fn product() -> Value {
@@ -513,6 +514,7 @@ mod window_ownership {
                     color: None,
                     pinned: None,
                     tag_ids: None,
+                    extension_ids: None,
                     proxy_mode: record.proxy_mode,
                     proxy: record.proxy.clone(),
                     proxy_id: record.proxy_id.clone(),

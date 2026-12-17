@@ -143,13 +143,21 @@ function ExtensionFoldersDialog({
   const previewProfiles = useProfile((s) => s.profiles);
   const setFolders = useExtensions((s) => s.setFolders);
 
+  const isAliasMode =
+    isNativeRaccoon() &&
+    ws.connections.find((row) => row.id === ws.connectionId)?.providerId === "aliasmode";
+
   const folders = useMemo(() => {
     if (isNativeRaccoon()) {
       return ws.folders.map((f) => ({
         id: f.id,
         name: f.name,
         color: f.color ?? null,
-        count: f.windowCount,
+        count: isAliasMode
+          ? ws.profiles.filter(
+              (p) => p.groupId === f.id && p.settings.aliasEngine !== "firefox",
+            ).length
+          : f.windowCount,
       }));
     }
     return previewFolders.map((name) => ({
@@ -158,7 +166,7 @@ function ExtensionFoldersDialog({
       color: hasOwn(folderMetaByName, name) ? folderMetaByName[name].color : null,
       count: previewProfiles.filter((p) => p.folder === name).length,
     }));
-  }, [ws.folders, previewFolders, folderMetaByName, previewProfiles]);
+  }, [ws.folders, ws.profiles, isAliasMode, previewFolders, folderMetaByName, previewProfiles]);
 
   const initialIds = useMemo(() => entry.folder_ids ?? [], [entry.folder_ids]);
   const [selected, setSelected] = useState<string[]>(initialIds);
@@ -361,6 +369,10 @@ function useUpdateMenu() {
 
 export function ExtensionsPage() {
   const t = useT();
+  const ws = useWorkspace();
+  const isAliasMode =
+    isNativeRaccoon() &&
+    ws.connections.find((row) => row.id === ws.connectionId)?.providerId === "aliasmode";
   // The grid scrolls itself; it keeps its place across page switches (WIG-06).
   const scrollRef = useRef<HTMLDivElement>(null);
   useScrollMemory(scrollRef, "extensions");
@@ -470,6 +482,14 @@ export function ExtensionsPage() {
           above and below, Remove in a card's menu and on the Delete key (it
           asks first). The states center in the same tile a table sits on. */}
       <PageBody scroll={false}>
+        {isAliasMode && (
+          <p
+            data-alias-chromium-only
+            className="m-0 mb-2 shrink-0 rounded-control border border-stroke-soft-200 bg-bg-weak-50 px-3 py-2 text-secondary text-text-sub-600"
+          >
+            {t("extensions.aliasChromiumOnlyNotice")}
+          </p>
+        )}
         <DataList<ExtensionEntry>
           variant="grid"
           // Wide enough for a name and its version on a line (a narrower card cuts both).

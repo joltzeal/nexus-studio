@@ -4,6 +4,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const DATABASE_FILE: &str = "raccoon.sqlite";
+pub const ASSISTANT_DATABASE_FILE: &str = "assistant.sqlite";
+pub const ASSISTANT_ATTACHMENTS_DIR: &str = "assistant-attachments";
 pub const DATA_ROOT_FILE: &str = "data-root.json";
 pub const TEAMS_FILE: &str = "teams.json";
 pub const TEAMS_DIR: &str = "teams";
@@ -109,6 +111,14 @@ pub fn is_custom_root(app_data: &Path, root: &Path) -> bool {
 
 pub fn database_path(root: &Path) -> PathBuf {
     root.join(DATABASE_FILE)
+}
+
+pub fn assistant_database_path(root: &Path) -> PathBuf {
+    root.join(ASSISTANT_DATABASE_FILE)
+}
+
+pub fn assistant_attachments_dir(root: &Path) -> PathBuf {
+    root.join(ASSISTANT_ATTACHMENTS_DIR)
 }
 
 pub fn team_vault_root(base_root: &Path, team_id: &str) -> Result<PathBuf, String> {

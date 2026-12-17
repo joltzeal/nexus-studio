@@ -1,5 +1,10 @@
 import type { DependencyList, EffectCallback, ReactNode } from 'react'
-import { AgentItemViewSchema, type AgentModelRequestPage } from '@nexus/plugin-sdk/agent'
+import {
+  AgentBatchReportSchema,
+  AgentItemViewSchema,
+  AgentJobReceiptSchema,
+  type AgentModelRequestPage,
+} from '@nexus/plugin-sdk/agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AlertDialogAction, Button } from './controls'
 
@@ -20,6 +25,8 @@ import {
   saveAgentWorkspace,
 } from './api'
 import { emptyAgentDraft } from './assignment'
+import { PluginPropertyRow } from '../PluginControls'
+import { BatchReportSection, receiptLine } from './batch-detail'
 import { ItemReview } from './job-items'
 import { RetentionDialog } from './retention-dialog'
 import { ids, now, product } from './test-data'
@@ -389,6 +396,144 @@ describe('unpaginated model request history', () => {
     expect(text(render())).toContain('已取消')
     expect(text(render())).not.toContain('回执未知')
     expect(listAgentModelRequests).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('batch execution report and job receipts', () => {
+  it('renders window counts, blocked accounts, per-currency balances and sync status', () => {
+    const report = AgentBatchReportSchema.parse({
+      totalWindows: 2,
+      completedWindows: 1,
+      blockedWindows: 1,
+      loginRequiredWindows: 0,
+      attentionWindows: 0,
+      runningWindows: 0,
+      queuedWindows: 0,
+      syncedCount: 2,
+      unreadMessagesTotal: 5,
+      currencyTotals: [
+        {
+          currency: 'USD',
+          availableTotal: '42.50',
+          pendingTotal: '15.00',
+          availableAccounts: 2,
+          pendingAccounts: 1,
+        },
+        {
+          currency: 'GBP',
+          availableTotal: '10.00',
+          pendingTotal: '0.00',
+          availableAccounts: 1,
+          pendingAccounts: 1,
+        },
+      ],
+      blockedAccounts: [
+        {
+          jobId: ids.job,
+          windowId: ids.window,
+          windowName: 'US-01',
+          accountId: ids.account,
+          account: 'blocked_user',
+          accountStatus: 'blocked',
+          walletStatus: 'observed',
+          available: { amount: '12.50', currency: 'USD' },
+          pending: { amount: '15.00', currency: 'USD' },
+          bankAccountCount: 1,
+          unreadMessages: 3,
+          synced: true,
+        },
+      ],
+      balances: [
+        {
+          jobId: ids.job,
+          windowId: ids.window,
+          windowName: 'US-01',
+          accountId: ids.account,
+          account: 'blocked_user',
+          accountStatus: 'blocked',
+          walletStatus: 'observed',
+          available: { amount: '12.50', currency: 'USD' },
+          pending: { amount: '15.00', currency: 'USD' },
+          bankAccountCount: 1,
+          unreadMessages: 3,
+          synced: true,
+        },
+        {
+          jobId: ids.operation,
+          windowId: ids.otherWindow,
+          windowName: 'US-02',
+          accountId: ids.account,
+          account: 'healthy_user',
+          accountStatus: 'active',
+          walletStatus: 'observed',
+          available: { amount: '30.00', currency: 'USD' },
+          pending: { amount: '0.00', currency: 'USD' },
+          bankAccountCount: 0,
+          unreadMessages: 2,
+          synced: true,
+        },
+      ],
+    })
+    view = () => BatchReportSection({ report })
+    const tree = render()
+    const rows = components(tree, PluginPropertyRow).map((row) => ({
+      id: row.props.id,
+      value: row.props.value,
+    }))
+    expect(rows).toEqual([
+      {
+        id: 'report-windows',
+        value: '共 2 个窗口：完成 1，封禁 1，掉登 0，待处理 0',
+      },
+      {
+        id: 'report-balances',
+        value:
+          'USD：可用 42.50（2 账号）/ 待结算 15.00（1 账号）；GBP：可用 10.00（1 账号）/ 待结算 0.00（1 账号）',
+      },
+      {
+        id: 'report-sync',
+        value: '已同步 Vinted 账号池 2 / 2 个窗口；未读消息合计 5 条',
+      },
+    ])
+    const output = text(tree)
+    expect(output).toContain('封禁账号（1）')
+    expect(output).toContain('blocked_user')
+    expect(output).toContain('可用 12.50 USD / 待结算 15.00 USD')
+    expect(output).toContain('收款卡 1')
+    expect(output).toContain('未读 3')
+    expect(output).toContain('已写回账号池')
+
+    const summary = receiptLine(
+      AgentJobReceiptSchema.parse({
+        executionMode: 'warmup_and_api',
+        accountStatus: 'active',
+        wallet: {
+          status: 'observed',
+          available: { amount: '30.00', currency: 'USD' },
+          pending: { amount: '0.00', currency: 'USD' },
+        },
+        bankAccounts: { status: 'observed', count: 1, hasDefault: true },
+        messages: {
+          status: 'observed',
+          unreadMessages: 2,
+          unreadNotifications: 0,
+          conversationCount: 2,
+        },
+        warmup: {
+          visitedItems: 4,
+          searches: 1,
+          favorites: 1,
+          noImageMode: 'cdn_only',
+          durationMs: 12000,
+        },
+        syncedToVintedAccounts: { identity: true, wallet: true, bankAccounts: true },
+      }),
+    )
+    expect(summary).toContain('可用 30.00 USD / 待结算 0.00 USD')
+    expect(summary).toContain('收款账户 1')
+    expect(summary).toContain('未读消息 2')
+    expect(summary).toContain('浏览 4 件')
+    expect(summary).toContain('已同步账号池')
   })
 })
 

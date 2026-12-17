@@ -63,6 +63,7 @@ import { useExtensions } from '../../../entities/extension'
 import { workspace } from '../../../raccoon/store'
 import {
   ADSPOWER_FORM_TABS,
+  ALIAS_FIREFOX_FORM_TABS,
   ALIAS_FORM_TABS,
   BIT_FORM_TABS,
   CAMOUFOX_FORM_TABS,
@@ -341,6 +342,8 @@ export function changedTabs(
       out.add('basics')
     if (d.form.proxy_id !== o.form.proxy_id || d.newProxyLine !== o.newProxyLine)
       out.add('proxy')
+    if (JSON.stringify(d.form.extensions) !== JSON.stringify(o.form.extensions))
+      out.add('extensions')
     if (o.cloak) {
       for (const tab of cloakChangedTabs(d.cloak, o.cloak)) out.add(tab)
     }
@@ -390,6 +393,11 @@ export function changedTabs(
       out.add('basics')
     if (d.form.proxy_id !== o.form.proxy_id || d.newProxyLine !== o.newProxyLine)
       out.add('proxy')
+    if (
+      d.alias.aliasEngine !== 'firefox' &&
+      JSON.stringify(d.form.extensions) !== JSON.stringify(o.form.extensions)
+    )
+      out.add('extensions')
     if (o.alias) {
       for (const tab of aliasChangedTabs(d.alias, o.alias)) out.add(tab)
     }
@@ -575,7 +583,7 @@ const draftOf = (form: ProfileForm): ProfileFormDraft => ({
   bit: null,
 })
 
-function folderExtensionIds(folderName: string, includeAutoAdd: boolean): string[] {
+export function folderExtensionIds(folderName: string, includeAutoAdd: boolean): string[] {
   const folderKey = isNativeRaccoon()
     ? (workspace.state.folders.find((f) => f.name === folderName)?.id ?? '')
     : folderName
@@ -990,15 +998,17 @@ export function setProfileFormTab(tab: ProfileFormTab): void {
   set({ tab })
 }
 
-/** Tabs a provider's form has. Extensions belong to ShardBrowser; Fingerprint
- *  is shared as a tab, but CloakBrowser's has no template or library. */
+/** Tabs a provider's form has. Extensions are available for ShardBrowser,
+ *  CloakBrowser, and AliasMode Chromium (excluded for AliasMode Firefox and others). */
 export function formTabs(
   provider: ProfileFormProvider | null,
+  aliasEngine?: 'chromium' | 'firefox' | null,
 ): readonly ProfileFormTab[] {
   if (provider === 'cloakbrowser') return CLOAK_FORM_TABS
   if (provider === 'bitbrowser') return BIT_FORM_TABS
   if (provider === 'adspower') return ADSPOWER_FORM_TABS
-  if (provider === 'aliasmode') return ALIAS_FORM_TABS
+  if (provider === 'aliasmode')
+    return aliasEngine === 'firefox' ? ALIAS_FIREFOX_FORM_TABS : ALIAS_FORM_TABS
   if (provider === 'camoufox') return CAMOUFOX_FORM_TABS
   return PROFILE_FORM_TABS
 }
@@ -1070,9 +1080,14 @@ export function patchDraft(changes: Partial<Omit<ProfileFormDraft, 'form'>>): vo
   const d = s.draft
   if (!d || s.status === 'saving') return
   let nextForm = d.form
+  const supportsFolderExtensions =
+    !s.provider ||
+    s.provider === 'shardbrowser' ||
+    s.provider === 'cloakbrowser' ||
+    (s.provider === 'aliasmode' && d.alias?.aliasEngine !== 'firefox')
   if (
     s.mode === 'create' &&
-    (!s.provider || s.provider === 'shardbrowser') &&
+    supportsFolderExtensions &&
     changes.folder !== undefined &&
     changes.folder !== d.folder &&
     changes.folder !== ''

@@ -435,8 +435,9 @@ impl AgentStore {
         for (id, _, _, _, _, _, _) in rows {
             jobs.push(super::controls::job_view(&db, &id)?);
         }
+        let report = super::report::batch_report(&db, &input.batch_id)?;
         Ok(
-            json!({"batch":batch,"jobs":jobs,"total":total,"page":input.page,"pageSize":input.page_size}),
+            json!({"batch":batch,"jobs":jobs,"total":total,"page":input.page,"pageSize":input.page_size,"report":report}),
         )
     }
 
@@ -925,6 +926,9 @@ impl AgentStore {
             state = "review_required";
         }
         super::items::record_updates(&tx, &job, output)?;
+        if let Some(receipt) = &output.receipt {
+            super::report::merge_and_save_receipt(&tx, &scope.job_id, receipt)?;
+        }
         if scope.mode == AgentMode::Browser
             && job.preset == Preset::PostListing
             && !job.reconcile_only
@@ -2090,6 +2094,7 @@ pub(super) fn event(
 fn preset_name(preset: Preset) -> &'static str {
     match preset {
         Preset::InspectAccounts => "inspect_accounts",
+        Preset::Warmup => "warmup",
         Preset::PostListing => "post_listing",
         Preset::Message => "message",
     }

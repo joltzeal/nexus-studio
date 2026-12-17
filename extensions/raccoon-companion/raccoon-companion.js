@@ -5,6 +5,10 @@
 
 const params = new URLSearchParams(window.location.search)
 const VIEW_MODE = params.get('mode') === 'sidepanel' ? 'sidepanel' : 'page'
+const INITIAL_SECTION =
+  params.get('section') === 'who' || params.get('section') === 'payment'
+    ? params.get('section')
+    : null
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -30,6 +34,18 @@ const ICONS = {
     'M5 9v2a2 2 0 0 0 2 2h10a2 2 0 0 1 2 2v0',
   ],
   plugin: ['M12 3l7 4v10l-7 4-7-4V7l7-4Z'],
+  who: [
+    'M12 3a9 9 0 1 0 9 9',
+    'M12 7a5 5 0 1 0 5 5',
+    'M12 11a1 1 0 1 0 1 1',
+    'M17 3l4 4',
+    'M21 3l-4 4',
+  ],
+  payment: [
+    'M3 7.5A2.5 2.5 0 0 1 5.5 5h13A2.5 2.5 0 0 1 21 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5v-9Z',
+    'M3 10h18',
+    'M7 15h4',
+  ],
 }
 
 const pendingRpc = new Map()
@@ -42,7 +58,8 @@ const state = {
   busy: false,
   themeOverride: null,
   snapshot: null,
-  activeTab: 'overview',
+  activeTab: INITIAL_SECTION || 'overview',
+  pageSection: INITIAL_SECTION || 'workbench',
   editingProfile: false,
   profileDraft: {
     name: '',
@@ -54,6 +71,66 @@ const state = {
   pluginPanels: new Map(),
   revealedSecrets: new Set(),
   nowSec: Math.floor(Date.now() / 1000),
+}
+
+// Persistent mounts for built-in Who-Are-You & Payment Verification tools
+let whoRuntime = null
+let paymentRuntime = null
+
+function openBuiltinTool(section) {
+  if (VIEW_MODE === 'sidepanel') {
+    state.activeTab = section
+  } else {
+    state.pageSection = section
+  }
+  render()
+}
+
+function ensureWhoMount() {
+  const api = globalThis.__raccoonWho
+  if (!api) {
+    const fallback = el('div', 'rc-empty')
+    fallback.appendChild(el('h2', 'rc-empty-title', '环境与指纹检测模块未加载'))
+    return fallback
+  }
+  if (!whoRuntime) {
+    const mountEl = el('div', 'rc-tool-mount')
+    const controller = api.createWhoController({
+      rpc: sendBridgeRpc,
+      getSnapshot: () => state.snapshot,
+    })
+    const panel = api.mountWhoPanel(mountEl, controller, {
+      mode: VIEW_MODE,
+      onCopy: copyText,
+      onToast: showToast,
+      modalRoot: document.getElementById('modal-root'),
+    })
+    whoRuntime = { mountEl, controller, panel }
+    void controller.run()
+  }
+  return whoRuntime.mountEl
+}
+
+function ensurePaymentMount() {
+  const api = globalThis.__raccoonPayment
+  if (!api) {
+    const fallback = el('div', 'rc-empty')
+    fallback.appendChild(el('h2', 'rc-empty-title', '支付连通性验证模块未加载'))
+    return fallback
+  }
+  if (!paymentRuntime) {
+    const mountEl = el('div', 'rc-tool-mount')
+    const controller = api.createPaymentController({
+      rpc: sendBridgeRpc,
+      getSnapshot: () => state.snapshot,
+    })
+    const panel = api.mountPaymentPanel(mountEl, controller, {
+      mode: VIEW_MODE,
+      onCopy: copyText,
+    })
+    paymentRuntime = { mountEl, controller, panel }
+  }
+  return paymentRuntime.mountEl
 }
 
 function hasLiveTransport() {
@@ -96,6 +173,19 @@ function connectNativeTransport() {
   }
 }
 
+function resolveRpcTimeoutMs(method, payload) {
+  if (method === 'companion.payment.verify') {
+    return payload?.mode === 'live' ? 95_000 : 65_000
+  }
+  if (
+    method === 'companion.who.networkProbe' ||
+    method === 'companion.who.trackerProbe'
+  ) {
+    return 25_000
+  }
+  return 25_000
+}
+
 function sendBridgeRpc(method, payload = {}) {
   return new Promise((resolve, reject) => {
     const port = connectNativeTransport()
@@ -105,10 +195,17 @@ function sendBridgeRpc(method, payload = {}) {
       return
     }
     const requestId = `req_${++rpcSeq}_${Date.now()}`
+    const timeoutMs = resolveRpcTimeoutMs(method, payload)
     const timer = setTimeout(() => {
       pendingRpc.delete(requestId)
-      reject(new Error('请求响应超时，请检查 Raccoon 主程序状态'))
-    }, 35_000)
+      reject(
+        new Error(
+          method === 'companion.payment.verify'
+            ? '支付验证响应超时：请检查当前代理是否可用，或刷新窗口助手后重试'
+            : '请求响应超时，请检查 Raccoon 主程序状态',
+        ),
+      )
+    }, timeoutMs)
     pendingRpc.set(requestId, { resolve, reject, timer })
     try {
       if (port) {
@@ -256,6 +353,7 @@ function applySnapshot(snapshot, liveConnected) {
       .catch(() => {})
   }
   ensurePluginPanelsOpen()
+  paymentRuntime?.panel?.rerender?.()
   render()
 }
 
@@ -888,6 +986,26 @@ function renderOverviewAndProxyContent() {
     )
   }
   proxySec.appendChild(proxyProps)
+
+  if (globalThis.__raccoonWho || globalThis.__raccoonPayment) {
+    const toolRow = el('div', 'rc-action-row rc-tool-shortcuts')
+    if (globalThis.__raccoonWho) {
+      const whoBtn = el('button', 'rc-btn rc-btn-stroke')
+      whoBtn.type = 'button'
+      whoBtn.append(svgIcon(ICONS.who, 13), document.createTextNode('环境与指纹检测'))
+      whoBtn.addEventListener('click', () => openBuiltinTool('who'))
+      toolRow.appendChild(whoBtn)
+    }
+    if (globalThis.__raccoonPayment) {
+      const payBtn = el('button', 'rc-btn rc-btn-stroke')
+      payBtn.type = 'button'
+      payBtn.append(svgIcon(ICONS.payment, 13), document.createTextNode('支付连通性验证'))
+      payBtn.addEventListener('click', () => openBuiltinTool('payment'))
+      toolRow.appendChild(payBtn)
+    }
+    proxySec.appendChild(toolRow)
+  }
+
   frag.appendChild(proxySec)
 
   // Section 3: Installed Plugin Summary Matrix
@@ -1200,36 +1318,23 @@ function renderSidePanelLayout(appRoot) {
   expandBtn.setAttribute('aria-label', '在新标签页打开全屏视图')
   expandBtn.appendChild(svgIcon(ICONS.expand, 14))
   expandBtn.addEventListener('click', () => {
-    chrome.tabs.create({ url: chrome.runtime.getURL('raccoon-companion.html?mode=page') })
+    const sec =
+      state.activeTab === 'who' || state.activeTab === 'payment'
+        ? `&section=${state.activeTab}`
+        : ''
+    chrome.tabs.create({
+      url: chrome.runtime.getURL(`raccoon-companion.html?mode=page${sec}`),
+    })
   })
 
   header.append(themeBtn, refreshBtn, expandBtn)
   appRoot.appendChild(header)
 
-  if (!snap) {
-    const empty = el('div', 'rc-empty')
-    empty.appendChild(
-      el(
-        'h2',
-        'rc-empty-title',
-        state.loading ? '正在连接当前窗口环境…' : '暂未获取到窗口快照',
-      ),
-    )
-    empty.appendChild(
-      el(
-        'p',
-        'rc-empty-desc',
-        '请确保此浏览器环境由 Raccoon 启动且已在当前 Profile 的「扩展」设置中勾选 Raccoon 窗口助手。',
-      ),
-    )
-    appRoot.appendChild(empty)
-    return
-  }
-
-  // SegmentControl Tabs
-  const pluginsWithPanels = (snap.plugins || []).filter((p) => p.hasProfilePanel)
+  // SegmentControl Tabs (always accessible so built-in diagnostics work even if offline)
+  const pluginsWithPanels = (snap?.plugins || []).filter((p) => p.hasProfilePanel)
+  const builtinTabs = ['overview', 'who', 'payment']
   if (
-    state.activeTab !== 'overview' &&
+    !builtinTabs.includes(state.activeTab) &&
     !pluginsWithPanels.some((p) => p.id === state.activeTab)
   ) {
     state.activeTab = 'overview'
@@ -1239,15 +1344,30 @@ function renderSidePanelLayout(appRoot) {
   const track = el('div', 'rc-segment-track')
   track.setAttribute('role', 'tablist')
 
-  const overviewTab = el('button', 'rc-segment-btn', '概览与代理')
-  overviewTab.type = 'button'
-  overviewTab.setAttribute('role', 'tab')
-  overviewTab.setAttribute('aria-selected', String(state.activeTab === 'overview'))
-  overviewTab.addEventListener('click', () => {
+  const appendTab = (id, label, onSelect) => {
+    const btn = el('button', 'rc-segment-btn', label)
+    btn.type = 'button'
+    btn.setAttribute('role', 'tab')
+    btn.setAttribute('aria-selected', String(state.activeTab === id))
+    btn.addEventListener('click', onSelect)
+    track.appendChild(btn)
+    if (state.activeTab === id) {
+      queueMicrotask(() => btn.scrollIntoView?.({ inline: 'nearest', block: 'nearest' }))
+    }
+  }
+
+  appendTab('overview', '概览与代理', () => {
     state.activeTab = 'overview'
     render()
   })
-  track.appendChild(overviewTab)
+  appendTab('who', '环境检测', () => {
+    state.activeTab = 'who'
+    render()
+  })
+  appendTab('payment', '支付检测', () => {
+    state.activeTab = 'payment'
+    render()
+  })
 
   for (const plugin of pluginsWithPanels) {
     const tabBtn = el('button', 'rc-segment-btn')
@@ -1276,7 +1396,28 @@ function renderSidePanelLayout(appRoot) {
 
   // Body
   const body = el('main', 'rc-peek-body')
-  if (state.activeTab === 'overview') {
+  if (state.activeTab === 'who') {
+    body.appendChild(ensureWhoMount())
+  } else if (state.activeTab === 'payment') {
+    body.appendChild(ensurePaymentMount())
+  } else if (!snap) {
+    const empty = el('div', 'rc-empty')
+    empty.appendChild(
+      el(
+        'h2',
+        'rc-empty-title',
+        state.loading ? '正在连接当前窗口环境…' : '暂未获取到窗口快照',
+      ),
+    )
+    empty.appendChild(
+      el(
+        'p',
+        'rc-empty-desc',
+        '请确保此浏览器环境由 Raccoon 启动且已在当前 Profile 的「扩展」设置中勾选 Raccoon 窗口助手。',
+      ),
+    )
+    body.appendChild(empty)
+  } else if (state.activeTab === 'overview') {
     body.appendChild(renderOverviewAndProxyContent())
   } else {
     const activePlugin = pluginsWithPanels.find((p) => p.id === state.activeTab)
@@ -1311,6 +1452,26 @@ function renderFullPageLayout(appRoot) {
   header.appendChild(left)
 
   const actions = el('div', 'rc-page-header-actions')
+  const navTrack = el('div', 'rc-segment-track rc-page-nav')
+  navTrack.setAttribute('role', 'tablist')
+  navTrack.setAttribute('aria-label', '窗口助手视图切换')
+  for (const [secId, secLabel] of [
+    ['workbench', '工作台'],
+    ['who', '环境检测'],
+    ['payment', '支付检测'],
+  ]) {
+    const tabBtn = el('button', 'rc-segment-btn', secLabel)
+    tabBtn.type = 'button'
+    tabBtn.setAttribute('role', 'tab')
+    tabBtn.setAttribute('aria-selected', String(state.pageSection === secId))
+    tabBtn.addEventListener('click', () => {
+      state.pageSection = secId
+      render()
+    })
+    navTrack.appendChild(tabBtn)
+  }
+  actions.appendChild(navTrack)
+
   const themeBtn = el('button', 'rc-btn rc-btn-stroke')
   themeBtn.type = 'button'
   themeBtn.append(svgIcon(ICONS.sunMoon, 13), document.createTextNode('外观'))
@@ -1332,6 +1493,18 @@ function renderFullPageLayout(appRoot) {
   surface.appendChild(header)
 
   const body = el('main', 'rc-page-body')
+  if (state.pageSection === 'who') {
+    body.appendChild(ensureWhoMount())
+    surface.appendChild(body)
+    appRoot.appendChild(surface)
+    return
+  }
+  if (state.pageSection === 'payment') {
+    body.appendChild(ensurePaymentMount())
+    surface.appendChild(body)
+    appRoot.appendChild(surface)
+    return
+  }
   if (!snap) {
     const empty = el('div', 'rc-empty')
     empty.appendChild(

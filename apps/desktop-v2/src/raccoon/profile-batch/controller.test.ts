@@ -39,6 +39,14 @@ const connection = (
     fingerprintSeed: true,
     kernelSelection: true,
     transfer: false,
+    bookmarks:
+      providerId === 'shardbrowser' ||
+      providerId === 'cloakbrowser' ||
+      providerId === 'aliasmode',
+    extensions:
+      providerId === 'shardbrowser' ||
+      providerId === 'cloakbrowser' ||
+      providerId === 'aliasmode',
   },
 })
 function config(

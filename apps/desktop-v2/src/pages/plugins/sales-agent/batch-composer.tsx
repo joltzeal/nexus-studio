@@ -52,6 +52,7 @@ import {
   batchInput,
   draftProblems,
   effectiveProduct,
+  effectiveTargetUnavailable,
   listingProblems,
   removeDraftProduct,
   setDraftWindows,
@@ -175,7 +176,8 @@ export function BatchComposer({
 
   function assign(ids: string[], windowId: string | null) {
     if (locked) return
-    if (windowId && byId.get(windowId)?.unavailable) return
+    const target = windowId ? byId.get(windowId) : undefined
+    if (target && effectiveTargetUnavailable(target, draft.preset)) return
     try {
       assignDraftProducts(draft, ids, windowId)
       setDraft((previous) => assignDraftProducts(previous, ids, windowId))
@@ -288,6 +290,11 @@ export function BatchComposer({
 
   function windowCard(target: AgentTarget) {
     const selected = draft.windowIds.includes(target.id)
+    const unavailable = effectiveTargetUnavailable(target, draft.preset)
+    const blockedApiOnlyHint =
+      !unavailable &&
+      target.account?.status === 'blocked' &&
+      (draft.preset === 'inspect_accounts' || draft.preset === 'warmup')
     const products = draft.products.filter(
       (product) => draft.assignments[product.id] === target.id,
     )
@@ -300,17 +307,17 @@ export function BatchComposer({
         )}
         data-blocked={target.account?.status === 'blocked' || undefined}
         onDragOver={(event) => {
-          if (!locked && selected && !target.unavailable) event.preventDefault()
+          if (!locked && selected && !unavailable) event.preventDefault()
         }}
         onDrop={(event) => {
-          if (selected && !target.unavailable) drop(event, target.id)
+          if (selected && !unavailable) drop(event, target.id)
         }}
       >
         <div className="flex min-w-0 items-center gap-2">
           <Checkbox
             checked={selected}
             aria-label={`选择Profile ${target.name}`}
-            disabled={locked || (!!target.unavailable && !selected)}
+            disabled={locked || (!!unavailable && !selected)}
             onCheckedChange={(checked) =>
               updateWindows(
                 checked === true
@@ -332,8 +339,12 @@ export function BatchComposer({
             {target.account ? ACCOUNT_STATES[target.account.status] : '未关联'}
           </Badge>
         </div>
-        {target.unavailable ? (
-          <p className="text-help text-error-text">{target.unavailable}</p>
+        {unavailable ? (
+          <p className="text-help text-error-text">{unavailable}</p>
+        ) : blockedApiOnlyHint ? (
+          <p className="m-0 text-help text-text-sub-600">
+            已封禁账号：若仍有登录态，将跳过页面流程，仅通过 API 采集余额/收款账户/消息并写回账号池。
+          </p>
         ) : null}
         {selected && draft.preset === 'post_listing' ? (
           <>
@@ -343,7 +354,7 @@ export function BatchComposer({
               </span>
               <Button
                 variant="outline"
-                disabled={locked || !!target.unavailable || !selectedProducts.size}
+                disabled={locked || !!unavailable || !selectedProducts.size}
                 aria-label={`分配到 ${target.name}`}
                 onClick={() => assign([...selectedProducts], target.id)}
               >
@@ -469,6 +480,7 @@ export function BatchComposer({
                   if (
                     preset === 'post_listing' ||
                     preset === 'inspect_accounts' ||
+                    preset === 'warmup' ||
                     preset === 'message'
                   )
                     setDraft((previous) => ({ ...previous, preset }))
@@ -500,7 +512,11 @@ export function BatchComposer({
                 value={draft.instruction}
                 maxLength={4000}
                 disabled={locked}
-                placeholder="补充本批次要求；商品与Profile归属以明确分配为准"
+                placeholder={
+                  draft.preset === 'warmup'
+                    ? '选填，如 {"noImageMode":"cdn_only","scrollSpeed":"brisk"}，或填“纯API”仅执行接口巡检与回写'
+                    : '补充本批次要求；商品与Profile归属以明确分配为准'
+                }
                 onChange={(event) =>
                   setDraft((previous) => ({ ...previous, instruction: event.target.value }))
                 }
@@ -804,13 +820,20 @@ export function BatchComposer({
             <div className="flex items-center gap-1.5">
               <Button
                 variant="ghost"
-                disabled={locked || !windowsVisible.some((target) => !target.unavailable)}
+                disabled={
+                  locked ||
+                  !windowsVisible.some(
+                    (target) => !effectiveTargetUnavailable(target, draft.preset),
+                  )
+                }
                 onClick={() => {
                   const ids = [
                     ...new Set([
                       ...draft.windowIds,
                       ...windowsVisible
-                        .filter((target) => !target.unavailable)
+                        .filter(
+                          (target) => !effectiveTargetUnavailable(target, draft.preset),
+                        )
                         .map((target) => target.id),
                     ]),
                   ]

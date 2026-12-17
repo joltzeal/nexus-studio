@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { BrowserConnection } from '@nexus/contracts/browser'
 import { useProfile } from '../entities/profile'
+import { useExtensions } from '../entities/extension'
 import { useProxy } from '../entities/proxy'
 import { useTags } from '../entities/tag'
 import {
   closeProfileForm,
+  patchForm,
   useProfileForm,
 } from '../features/profile-form/model/useProfileForm'
 import { loadNativeProfileForm, openNativeProfileForm } from './profile-form-adapter'
@@ -52,6 +54,8 @@ const connection: BrowserConnection = {
     fingerprintSeed: true,
     kernelSelection: true,
     transfer: false,
+    bookmarks: true,
+    extensions: true,
   },
 }
 const profile: RaccoonWindow = {
@@ -302,5 +306,79 @@ it('allows profile.pin and profile.unpin across non-ShardBrowser providers', () 
         ids: [profile.id],
       }),
     ).toBeNull()
+  }
+})
+
+it('pre-fills auto-add and folder-bound extensions and saves extensionIds for CloakBrowser', async () => {
+  const prevExtensions = useExtensions.getState()
+  useExtensions.setState({
+    status: 'ready',
+    error: null,
+    items: [
+      {
+        id: 'ext-auto',
+        name: 'Auto Ext',
+        version: '1.0.0',
+        description: '',
+        icon: '',
+        path: '/ext/auto',
+        size_bytes: 128,
+        added_at: '@1',
+        auto_add: true,
+        folder_ids: [],
+      },
+      {
+        id: 'ext-manual',
+        name: 'Manual Ext',
+        version: '1.0.0',
+        description: '',
+        icon: '',
+        path: '/ext/manual',
+        size_bytes: 128,
+        added_at: '@1',
+        auto_add: false,
+        folder_ids: [],
+      },
+    ],
+  })
+  try {
+    vi.spyOn(workspace, 'loadKernels').mockResolvedValue(undefined)
+    vi.spyOn(nativeTagApi, 'list').mockResolvedValue({ tags: [], by_profile: {} })
+    vi.spyOn(useExtensions.getState(), 'init').mockResolvedValue(undefined)
+    vi.spyOn(workspace, 'createBlockReason').mockReturnValue(null)
+    const create = vi.spyOn(workspace, 'create').mockResolvedValue({
+      ...profile,
+      id: 'cloak-created',
+      extensionIds: ['ext-auto', 'ext-manual'],
+    })
+    const update = vi.spyOn(workspace, 'update').mockResolvedValue(undefined)
+
+    await openNativeProfileForm({ mode: 'create' })
+    expect(useProfileForm.getState().draft?.form.extensions).toEqual(['ext-auto'])
+    patchForm({ name: 'Cloak With Exts', extensions: ['ext-auto', 'ext-manual'] })
+    expect(await saveCloakProfileForm()).toBe(true)
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extensionIds: ['ext-auto', 'ext-manual'],
+      }),
+    )
+
+    workspace.state = {
+      ...workspace.state,
+      profiles: [{ ...profile, extensionIds: ['ext-manual'] }],
+    }
+    await openNativeProfileForm({ mode: 'edit', id: profile.id, tab: 'extensions' })
+    expect(useProfileForm.getState().tab).toBe('extensions')
+    expect(useProfileForm.getState().draft?.form.extensions).toEqual(['ext-manual'])
+    patchForm({ extensions: [] })
+    expect(await saveCloakProfileForm()).toBe(true)
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: profile.id,
+        extensionIds: [],
+      }),
+    )
+  } finally {
+    useExtensions.setState(prevExtensions)
   }
 })

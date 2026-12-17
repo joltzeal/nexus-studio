@@ -1,5 +1,9 @@
 # 桌面发行与应用内更新
 
+## 0.2.32 工作台 AI 助手、Companion 指纹/支付面板、Chromium 扩展库与通用预热汇报（2026-12-17）
+
+桌面主程序升级至 `0.2.32`：新增工作台 AI 助手（浮动抽屉与侧栏页脚入口、`@nexus/assistant-runtime` 独立运行时、多模型 Provider、流式对话、`@` 实体引用、外部自定义 MCP Server、浏览器页面操控、`ProfileAutomationLeaseRegistry` 独占租约与「常规自动执行 / 高风险与批量确认」审批模式）；升级内置 `raccoon-companion` 扩展，集成 Who 浏览器指纹/网络/追踪器探测面板与支付环境检测面板并扩展至全 Chromium 兼容 Provider；统一 Chromium 扩展库/书签库与多 Provider Profile 表单及批量操作；Sales Agent 新增基于 `raccoon.script.json` 通用清单发现的零暴露 CDP 预热桥接、无 PII 结构化回执与批次汇总报告/通知；同步完善虚拟卡契约校验与文档/工具敏感占位符清理。本机先完成全量边界审计、前端/原生测试与 `Raccoon_0.2.32_aarch64.dmg` 打包及 `runtime:verify-packaged` 校验，三平台正式安装包与 `raccoon-v2` 自动更新清单由 GitHub Actions 在 `v0.2.32` 标签全部门禁通过后构建并发布。
+
 ## 0.2.31 修复原生测试编译门禁并完成本机 macOS 打包与发版（2026-12-13）
 
 `v0.2.30` 在 GitHub Actions 三端原生测试阶段因 `shardbrowser_fingerprints.rs` 的 `DirStamp` 缺少 `#[derive(Debug)]` 未能通过编译；该标签保留原样。主程序升级至 `0.2.31` 修复 `DirStamp`（含 `DirFileStamp`、`LibraryCacheKey`）`Debug` 派生，并同步完成 `payment_verify.rs` 的 `cargo fmt` 格式化与 `unused_assignments` Clippy 告警清理，同时纳入新增的支付环境检测（`payment-verify`）与跨 Provider 代理出口地理探测（`proxy_geo` / `online-proxy-geo`）增强，使 `rust:test` 与 `rust:lint` 全部通过；随后在本机完成 `Raccoon_0.2.31_aarch64.dmg`（ad-hoc 签名、未公证）打包与 `runtime:verify-packaged` 校验，并由 GitHub Actions 在 `v0.2.31` 标签全部门禁通过后构建并发布三平台正式安装包及 `raccoon-v2` 自动更新清单。
@@ -42,7 +46,7 @@
 
 ## 0.2.21 插件市场与门禁自定义域名迁移、移除应用网络代理与商店表格对齐（2026-12-02）
 
-桌面主程序升级至 `0.2.21`：官方 R2 插件商店（`nexus-studio-market`）全量迁移至 `bravesfly@hotmail.com` 账户并统一绑定 `ca-cqt.cfd` 自定义子域名——插件商店 `https://market.ca-cqt.cfd/catalog-v2.json`、插件卡密门禁 `https://gate.ca-cqt.cfd`、实验室通行门禁 `https://lab.ca-cqt.cfd`，替代中国大陆网络下访问不稳定的 `*.r2.dev` / `*.workers.dev` 地址；Rust 宿主兼容新旧官方目录签名身份并自动将已保存的旧官方地址迁移至新域名，保留既有设备密钥、已激活租约与插件私有数据目录不变；移除「设置 → 其他」中的应用网络代理配置（保留浏览器代理探测端点设置），`NetworkProxyStore` 统一强制直连并自动清理历史遗留的 `manual` / `system` 代理记录，Node 插件运行时继续注入 `network-preload.js` 的 65 分钟长连接超时策略；升级应用内自动更新策略为启动立即恢复本地已验签缓存（`updater-cache` 跨进程原子持久化，升级后自动清理）、10 秒首检加**每分钟后台轮询**，并在「设置 → 关于」与侧边栏底部补齐手动检查更新、失败重试与安装重启入口；重构插件中心与插件商店表格网格轨道，固定操作列、能力列与版本列宽度并将商店「说明」与「大小」拆分为独立对齐列；同时合入 `CloakBrowser ↔ ShardBrowser` 跨工作区双向 Profile 复制、Profile Peek 账号池 2FA 动态验证码预览与配置表单交互优化。本机先构建校验 macOS arm64 DMG，三平台正式安装包与更新清单由 GitHub Actions 在 `v0.2.21` 标签全部门禁通过后构建与发布。
+桌面主程序升级至 `0.2.21`：官方 R2 插件商店（`nexus-studio-market`）全量迁移至新的 Cloudflare 账户并统一绑定 `ca-cqt.cfd` 自定义子域名——插件商店 `https://market.ca-cqt.cfd/catalog-v2.json`、插件卡密门禁 `https://gate.ca-cqt.cfd`、实验室通行门禁 `https://lab.ca-cqt.cfd`，替代中国大陆网络下访问不稳定的 `*.r2.dev` / `*.workers.dev` 地址；Rust 宿主兼容新旧官方目录签名身份并自动将已保存的旧官方地址迁移至新域名，保留既有设备密钥、已激活租约与插件私有数据目录不变；移除「设置 → 其他」中的应用网络代理配置（保留浏览器代理探测端点设置），`NetworkProxyStore` 统一强制直连并自动清理历史遗留的 `manual` / `system` 代理记录，Node 插件运行时继续注入 `network-preload.js` 的 65 分钟长连接超时策略；升级应用内自动更新策略为启动立即恢复本地已验签缓存（`updater-cache` 跨进程原子持久化，升级后自动清理）、10 秒首检加**每分钟后台轮询**，并在「设置 → 关于」与侧边栏底部补齐手动检查更新、失败重试与安装重启入口；重构插件中心与插件商店表格网格轨道，固定操作列、能力列与版本列宽度并将商店「说明」与「大小」拆分为独立对齐列；同时合入 `CloakBrowser ↔ ShardBrowser` 跨工作区双向 Profile 复制、Profile Peek 账号池 2FA 动态验证码预览与配置表单交互优化。本机先构建校验 macOS arm64 DMG，三平台正式安装包与更新清单由 GitHub Actions 在 `v0.2.21` 标签全部门禁通过后构建与发布。
 
 ## 0.2.20 级联代理选择、表格交互优化与 Companion 扩展桥接（2026-12-01）
 

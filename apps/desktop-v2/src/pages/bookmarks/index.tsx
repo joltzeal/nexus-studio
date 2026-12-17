@@ -25,6 +25,8 @@ import { useDialogLife } from "../../shared/lib/useDialogLife";
 import { capOf, command, labelOf, runCommand } from "../../features/commands";
 import { showMeAround } from "../../features/tour";
 import { ImportBookmarksDialog } from "../../features/import-bookmarks";
+import { isNativeRaccoon } from "../../raccoon/runtime";
+import { useWorkspace } from "../../raccoon/store";
 
 type BookmarkColumn = "name" | "address" | "path" | "shows";
 /** A bookmark as the list shows it: with the words for where it shows. */
@@ -162,6 +164,23 @@ export function BookmarksPage() {
   const folders = useFolders();
   const profiles = useProfile((s) => s.profiles);
   const profilesReady = useProfile((s) => s.status === "ready");
+  const ws = useWorkspace();
+  const activeConnection = isNativeRaccoon()
+    ? ws.connections.find((row) => row.id === ws.connectionId)
+    : undefined;
+  const isAliasMode = activeConnection?.providerId === "aliasmode";
+  const firefoxIds = useMemo(() => {
+    if (!isAliasMode) return null;
+    return new Set(
+      ws.profiles
+        .filter((row) => row.settings.aliasEngine === "firefox")
+        .map((row) => row.id),
+    );
+  }, [isAliasMode, ws.profiles]);
+  const eligibleProfiles = useMemo(
+    () => (firefoxIds ? profiles.filter((p) => !firefoxIds.has(p.id)) : profiles),
+    [profiles, firefoxIds],
+  );
 
   const reload = useBookmarks((s) => s.reload);
   useEffect(() => { init(); initProfiles(); }, [init, initProfiles]);
@@ -183,10 +202,10 @@ export function BookmarksPage() {
   const showsIn = useCallback((b: Bookmark) => {
     // The language's words, by a literal t("…") so check:i18n sees the keys.
     const t = (key: string, vars: Record<string, string | number>) => translate(lang, key, vars);
-    if (!b.folder) return t("bookmarks.everyProfileCount", { n: profiles.length });
-    const n = profiles.filter((p) => p.folder === b.folder).length;
+    if (!b.folder) return t("bookmarks.everyProfileCount", { n: eligibleProfiles.length });
+    const n = eligibleProfiles.filter((p) => p.folder === b.folder).length;
     return n === 1 ? t("bookmarks.folderProfileCountOne", { folder: b.folder }) : t("bookmarks.folderProfileCount", { folder: b.folder, n });
-  }, [profiles, lang]);
+  }, [eligibleProfiles, lang]);
   const placeOf = useCallback((b: Bookmark) => {
     const t = (key: string) => translate(lang, key);
     const root = b.root === "other" ? t("bookmarks.rootOther") : b.root === "synced" ? t("bookmarks.rootMobile") : t("bookmarks.rootBar");
@@ -314,6 +333,14 @@ export function BookmarksPage() {
         }
       />
       <PageBody scroll={false} className="relative">
+        {isAliasMode && (
+          <p
+            data-alias-chromium-only
+            className="m-0 mb-2 shrink-0 rounded-control border border-stroke-soft-200 bg-bg-weak-50 px-3 py-2 text-secondary text-text-sub-600"
+          >
+            {t("bookmarks.aliasChromiumOnlyNotice")}
+          </p>
+        )}
         {!empty && (
           // Many Folders scroll sideways inside this row, never the page
           // (LAYOUT-13). p-1.5 with -m-1.5: room for a focused tab's ring

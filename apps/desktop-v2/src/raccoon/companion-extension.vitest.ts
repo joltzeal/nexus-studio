@@ -37,6 +37,7 @@ describe('Raccoon Companion built-in browser extension', () => {
       ?.extension_pages
     expect(csp).toContain("connect-src 'none'")
     expect(csp).toContain("script-src 'self'")
+    expect(csp).toContain("frame-src 'self'")
     expect(csp).not.toContain('unsafe-inline')
 
     expect(existsSync(`${extensionDir}/raccoon-companion.html`)).toBe(true)
@@ -44,6 +45,40 @@ describe('Raccoon Companion built-in browser extension', () => {
     expect(existsSync(`${extensionDir}/raccoon-companion.css`)).toBe(true)
     expect(existsSync(`${extensionDir}/icons/32.png`)).toBe(true)
     expect(existsSync(`${extensionDir}/icons/128.png`)).toBe(true)
+
+    const expectedSubmodules = [
+      'who/egress.mjs',
+      'who/infer.mjs',
+      'who/models.mjs',
+      'who/wasm.mjs',
+      'who/exif.mjs',
+      'who/regions.mjs',
+      'who/sniffers.mjs',
+      'who/i18n-zh.mjs',
+      'who/i18n-en.mjs',
+      'who/cities-zh-cn.mjs',
+      'who/who-worker.js',
+      'who/who-iframe.html',
+      'who/who-engine.mjs',
+      'who/who-panel.mjs',
+      'who/who-boot.mjs',
+      'payment/payment-panel.mjs',
+    ]
+    const rustEmbeds = readFileSync(
+      fileURLToPath(
+        new URL('../../../desktop/src-tauri/src/core/shardbrowser_extensions.rs', import.meta.url),
+      ),
+      'utf8',
+    )
+    for (const rel of expectedSubmodules) {
+      expect(existsSync(`${extensionDir}/${rel}`), `missing ${rel}`).toBe(true)
+      expect(rustEmbeds, `missing Rust embed for ${rel}`).toContain(`"${rel}"`)
+    }
+
+    const html = readFileSync(`${extensionDir}/raccoon-companion.html`, 'utf8')
+    expect(html).toContain('who/who-boot.mjs')
+    expect(html).toContain('payment/payment-panel.mjs')
+    expect(html).toContain('id="rc-who-ad-slot"')
   })
 
   it('aligns extension CSS variables with ShardX UI Kit light and dark tokens', () => {

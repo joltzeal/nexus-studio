@@ -6,7 +6,7 @@ and plugin license service (`apps/license-worker`).
 
 ## Account & Isolation
 
-- Cloudflare Account: `bravesfly@hotmail.com` (`aad2ea366b599f9857806bc75d220e5f`)
+- Cloudflare Account: `<cloudflare-account-email>` (`<cloudflare-account-id>`)
 - Worker Name: `raccoon-lab-license`
 - D1 Database: `raccoon-lab-license`
 - Operator Secrets Directory: `~/.config/raccoon/lab-license-worker/` (`0700`, never committed)

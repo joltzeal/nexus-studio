@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { cn, Input, Kbd, Modal, useListNavigation, type OptionProps } from "@proxyshard/shardx-ui-kit";
-import { ChevronRightIcon, ClockIcon, SearchIcon } from "../../../shared/icons";
+import { AssistantIcon, ChevronRightIcon, ClockIcon, SearchIcon } from "../../../shared/icons";
+import { useAssistant } from "../../../raccoon/assistant/store";
 import { useT } from "../../../shared/i18n";
 import { announce } from "../../../shared/model/announce";
 import { usePalette } from "../../../shared/model/palette";
@@ -66,9 +67,25 @@ function PaletteBody({ searchRef }: { searchRef: React.RefObject<HTMLInputElemen
     [actionsOf],
   );
   const groups = useMemo(() => {
-    if (!shown) return matchCommands(items, query, weights);
+    if (!shown) {
+      const matched = matchCommands(items, query, weights);
+      const trimmed = query.trim();
+      if (trimmed && matched.length === 0) {
+        const askItem: PaletteItem = {
+          id: "assistant.askQuery",
+          group: "actions",
+          label: t("assistant.paletteAsk", { query: trimmed }),
+          icon: <AssistantIcon className="size-3.5" />,
+          run: () => {
+            useAssistant.getState().openWithPrompt(trimmed);
+          },
+        };
+        return [{ group: "actions" as const, items: [askItem] }];
+      }
+      return matched;
+    }
     return query ? matchCommands(shown, query) : [{ group: "actions" as const, items: shown }];
-  }, [items, query, shown, weights]);
+  }, [items, query, shown, weights, t]);
   const flat = useMemo(() => groups.flatMap((g) => g.items), [groups]);
 
   const runItem = (item: PaletteItem, alt: boolean) => {

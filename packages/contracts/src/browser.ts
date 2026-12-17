@@ -474,6 +474,8 @@ export const BrowserCapabilitiesSchema = z.strictObject({
   fingerprintSeed: z.boolean(),
   kernelSelection: z.boolean(),
   transfer: z.boolean(),
+  bookmarks: z.boolean().default(false),
+  extensions: z.boolean().default(false),
 })
 
 const editableFields = {
@@ -500,6 +502,16 @@ const editableFields = {
         .refine((v) => !hasControlChars(v)),
     )
     .max(64)
+    .optional(),
+  extensionIds: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(128)
+        .refine((v) => !hasControlChars(v)),
+    )
+    .max(256)
     .optional(),
 }
 

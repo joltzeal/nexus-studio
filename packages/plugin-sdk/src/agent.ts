@@ -52,7 +52,12 @@ const origin = z
     }
   }, '请选择有效的 Vinted 站点')
 
-export const AgentPresetSchema = z.enum(['inspect_accounts', 'post_listing', 'message'])
+export const AgentPresetSchema = z.enum([
+  'inspect_accounts',
+  'warmup',
+  'post_listing',
+  'message',
+])
 export const AgentJobStateSchema = z.enum([
   'queued',
   'running',
@@ -392,6 +397,77 @@ export const AgentStepInputSchema = z.strictObject({
   instruction: z.string().max(4000),
   settings: AgentSettingsSchema,
 })
+export const AgentMoneySchema = z.strictObject({
+  amount: z
+    .string()
+    .max(18)
+    .regex(/^-?(?:0|[1-9]\d{0,11})(?:\.\d{1,4})?$/),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+})
+export const AgentJobReceiptSchema = z.strictObject({
+  accountStatus: z.enum(['active', 'blocked', 'logged_out', 'unknown']),
+  isAccountBanned: z.boolean().optional(),
+  platformUserId: z
+    .string()
+    .regex(/^[1-9]\d{0,31}$/)
+    .nullable()
+    .optional(),
+  username: z.string().max(200).nullable().optional(),
+  executionMode: z
+    .enum(['api_only', 'api_only_blocked', 'warmup_and_api'])
+    .default('api_only'),
+  wallet: z
+    .strictObject({
+      status: z.enum(['observed', 'not_activated', 'unavailable', 'skipped']),
+      available: AgentMoneySchema.nullable().default(null),
+      pending: AgentMoneySchema.nullable().default(null),
+    })
+    .optional(),
+  bankAccounts: z
+    .strictObject({
+      status: z.enum(['observed', 'unavailable', 'skipped']),
+      count: z.number().int().min(0).max(20).nullable().default(null),
+      hasDefault: z.boolean().nullable().default(null),
+    })
+    .optional(),
+  messages: z
+    .strictObject({
+      status: z.enum(['observed', 'unavailable', 'skipped']),
+      unreadMessages: z.number().int().min(0).max(1_000_000).nullable().default(null),
+      unreadNotifications: z
+        .number()
+        .int()
+        .min(0)
+        .max(1_000_000)
+        .nullable()
+        .default(null),
+      conversationCount: z.number().int().min(0).max(10_000).nullable().default(null),
+    })
+    .optional(),
+  wardrobe: z
+    .strictObject({
+      status: z.enum(['observed', 'unavailable', 'skipped']),
+      totalEntries: z.number().int().min(0).max(1_000_000).nullable().default(null),
+    })
+    .optional(),
+  warmup: z
+    .strictObject({
+      visitedItems: z.number().int().min(0).max(100),
+      searches: z.number().int().min(0).max(50),
+      favorites: z.number().int().min(0).max(10),
+      noImageMode: z.enum(['off', 'cdn_only', 'all_images']).default('off'),
+      durationMs: z.number().int().min(0).max(3_600_000).default(0),
+    })
+    .optional(),
+  syncedToVintedAccounts: z
+    .strictObject({
+      identity: z.boolean().default(false),
+      wallet: z.boolean().default(false),
+      bankAccounts: z.boolean().default(false),
+    })
+    .optional(),
+  observedAt: timestamp.optional(),
+})
 export const AgentStepResultSchema = z.strictObject({
   state: z.enum([
     'continue',
@@ -446,6 +522,7 @@ export const AgentStepResultSchema = z.strictObject({
     )
     .max(2)
     .optional(),
+  receipt: AgentJobReceiptSchema.optional(),
 })
 export const AgentJobViewSchema = z.object({
   id: uuid,
@@ -459,9 +536,45 @@ export const AgentJobViewSchema = z.object({
   productCount: z.number().int().nonnegative(),
   progress: AgentStepResultSchema.shape.progress.unwrap().optional(),
   retry: AgentStepResultSchema.shape.retry.unwrap().optional(),
+  receipt: AgentJobReceiptSchema.optional(),
   takeover: z.enum(['none', 'stopping', 'ready', 'blocked']).default('none'),
   createdAt: timestamp,
   updatedAt: timestamp,
+})
+export const AgentBatchReportRowSchema = z.strictObject({
+  jobId: uuid,
+  windowId: uuid,
+  windowName: z.string().max(200),
+  accountId: uuid,
+  account: z.string().max(320),
+  accountStatus: z.enum(['active', 'blocked', 'logged_out', 'unknown']),
+  walletStatus: z.enum(['observed', 'not_activated', 'unavailable', 'skipped']),
+  available: AgentMoneySchema.nullable().default(null),
+  pending: AgentMoneySchema.nullable().default(null),
+  bankAccountCount: z.number().int().min(0).max(20).nullable().default(null),
+  unreadMessages: z.number().int().min(0).max(1_000_000).nullable().default(null),
+  synced: z.boolean().default(false),
+})
+export const AgentBatchCurrencyTotalSchema = z.strictObject({
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  availableTotal: z.string().max(32),
+  pendingTotal: z.string().max(32),
+  availableAccounts: z.number().int().nonnegative(),
+  pendingAccounts: z.number().int().nonnegative(),
+})
+export const AgentBatchReportSchema = z.strictObject({
+  totalWindows: z.number().int().nonnegative(),
+  completedWindows: z.number().int().nonnegative(),
+  blockedWindows: z.number().int().nonnegative(),
+  loginRequiredWindows: z.number().int().nonnegative(),
+  attentionWindows: z.number().int().nonnegative(),
+  runningWindows: z.number().int().nonnegative(),
+  queuedWindows: z.number().int().nonnegative(),
+  blockedAccounts: z.array(AgentBatchReportRowSchema).max(100),
+  balances: z.array(AgentBatchReportRowSchema).max(100),
+  currencyTotals: z.array(AgentBatchCurrencyTotalSchema).max(20),
+  unreadMessagesTotal: z.number().int().nonnegative(),
+  syncedCount: z.number().int().nonnegative(),
 })
 export const AgentBatchViewSchema = z.object({
   id: uuid,
@@ -488,6 +601,7 @@ export const AgentBatchDetailSchema = z.object({
   total: z.number().int().nonnegative(),
   page: z.number().int().positive(),
   pageSize: z.number().int().min(1).max(50),
+  report: AgentBatchReportSchema.optional(),
 })
 export const AgentEventSchema = z.object({
   sequence: z.number().int().nonnegative(),
@@ -517,6 +631,11 @@ export type AgentPreparedContent = z.infer<typeof AgentPreparedContentSchema>
 export type AgentContentContext = z.infer<typeof AgentContentContextSchema>
 export type AgentCatalogFallback = z.infer<typeof AgentCatalogFallbackSchema>
 export type AgentProductOverride = z.infer<typeof AgentProductOverrideSchema>
+export type AgentMoney = z.infer<typeof AgentMoneySchema>
+export type AgentJobReceipt = z.infer<typeof AgentJobReceiptSchema>
+export type AgentBatchReportRow = z.infer<typeof AgentBatchReportRowSchema>
+export type AgentBatchCurrencyTotal = z.infer<typeof AgentBatchCurrencyTotalSchema>
+export type AgentBatchReport = z.infer<typeof AgentBatchReportSchema>
 export type AgentBatchView = z.infer<typeof AgentBatchViewSchema>
 export type AgentBatchPage = z.infer<typeof AgentBatchPageSchema>
 export type AgentBatchDetail = z.infer<typeof AgentBatchDetailSchema>

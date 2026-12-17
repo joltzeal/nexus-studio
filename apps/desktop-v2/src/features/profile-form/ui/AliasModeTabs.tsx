@@ -12,10 +12,12 @@ import { useWorkspace } from '../../../raccoon/store'
 import { useAliasModeForm } from '../../../raccoon/aliasmode-form-adapter'
 import {
   addTagName,
+  folderExtensionIds,
   patchAlias,
   patchDraft,
   patchForm,
   problemsOf,
+  setProfileFormTab,
   useProfileForm,
   type ProfileFormDraft,
 } from '../model/useProfileForm'
@@ -118,6 +120,10 @@ export function AliasEngineHeader({ draft }: { draft: ProfileFormDraft }) {
         extensionPaths: [],
         extraLaunchArgs: '',
       })
+      patchForm({ extensions: [] })
+      if (useProfileForm.getState().tab === 'extensions') {
+        setProfileFormTab('basics')
+      }
     } else {
       patchAlias({
         aliasEngine: 'chromium',
@@ -129,6 +135,9 @@ export function AliasEngineHeader({ draft }: { draft: ProfileFormDraft }) {
         doNotTrack: false,
         blockMedia: false,
       })
+      if (mode === 'create') {
+        patchForm({ extensions: folderExtensionIds(draft.folder, true) })
+      }
     }
   }
 

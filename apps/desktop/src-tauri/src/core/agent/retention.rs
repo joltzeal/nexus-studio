@@ -136,6 +136,7 @@ impl AgentStore {
                 "agent_items",
                 "agent_dispatch",
                 "agent_content_receipts",
+                "agent_job_receipts",
                 "agent_account_reservations",
                 "agent_execution",
             ] {

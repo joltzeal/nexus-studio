@@ -143,6 +143,8 @@ function capabilitiesFor(providerId: BrowserProviderId): BrowserCapabilities {
     fingerprintSeed: managed,
     kernelSelection: managed || providerId === 'bitbrowser',
     transfer: providerId === 'cloakbrowser',
+    bookmarks: managed,
+    extensions: managed,
   }
 }
 

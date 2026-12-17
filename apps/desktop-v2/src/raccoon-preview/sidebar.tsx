@@ -69,7 +69,9 @@ import {
   teamDisplayLabel,
 } from '../raccoon/team-sync/rbac'
 import { activeJoinedTeam, useRaccoonSpace } from '../raccoon/team-sync/store'
+import { useAssistant } from '../raccoon/assistant/store'
 import {
+  AssistantIcon,
   ClockIcon,
   FolderAddIconApp,
   FolderIcon,
@@ -596,6 +598,12 @@ export function PreviewSidebar({
   const updateProgress = useAppUpdate((state) => state.progress)
   const updateSpeed = useAppUpdate((state) => state.speedBytesPerSecond)
   const updateError = useAppUpdate((state) => state.error)
+  const assistantOpen = useAssistant((s) => s.open)
+  const toggleAssistant = useAssistant((s) => s.toggleOpen)
+  const assistantPending = useAssistant((s) =>
+    s.sessions.reduce((sum, entry) => sum + entry.pendingApprovalCount, 0),
+  )
+  const assistantCmd = findCommand('assistant.toggle')
   const checkUpdate = useAppUpdate((state) => state.check)
   const installUpdate = useAppUpdate((state) => state.install)
   const tapVersion = useLabUnlock((state) => state.tap)
@@ -675,7 +683,11 @@ export function PreviewSidebar({
 
   const currentFolder =
     section === 'profiles' && !viewId && !customViewId ? folderId : null
-  const showShardLibraries = native ? shardLibraries : providerId === 'shardbrowser'
+  const showShardLibraries = native
+    ? shardLibraries
+    : providerId === 'shardbrowser' ||
+      providerId === 'cloakbrowser' ||
+      providerId === 'aliasmode'
 
   const folderCounts = useMemo(() => {
     const m = new Map<string, number>()
@@ -1266,6 +1278,26 @@ export function PreviewSidebar({
             <SpaceTeamIcon className="size-3.5" />,
           )}
         {item('trash', t('sidebar.navTrash'), <NavTrashIcon className="size-3.5" />)}
+        <NavItem
+          size="small"
+          data-nav="assistant"
+          icon={<AssistantIcon className="size-3.5" />}
+          label={t('assistant.sidebarLabel')}
+          collapsed={rail}
+          active={assistantOpen}
+          shortcut={assistantCmd ? capOf(assistantCmd) : undefined}
+          aria-keyshortcuts={assistantCmd ? ariaOf(assistantCmd) : undefined}
+          badge={
+            assistantPending > 0 ? (
+              <Badge size="small" color="warning" variant="soft">
+                {String(assistantPending)}
+              </Badge>
+            ) : assistantCmd ? (
+              <Kbd aria-hidden="true">{capOf(assistantCmd)}</Kbd>
+            ) : undefined
+          }
+          onClick={toggleAssistant}
+        />
         {item(
           'settings',
           t('sidebar.navSettings'),

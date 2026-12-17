@@ -240,7 +240,7 @@ export function VirtualCardFormModal({
           </div>
           <Textarea
             rows={3}
-            placeholder="粘贴包含 姓名：… / firstname：… / 卡号：… / 有效期：… 的文本后点击右上角识别"
+            placeholder="粘贴包含 名字/姓氏/全名 / firstname / 卡号 / 到期/有效期 / CVV 等键值文本后点击右上角识别"
             value={pasteText}
             onChange={(e) => setPasteText(e.target.value)}
           />
@@ -359,7 +359,7 @@ export function VirtualCardFormModal({
             inputSize="xsmall"
             technical
             label="邮箱"
-            placeholder="ashpointer@live.co.uk"
+            placeholder="demo.holder@example.com"
             value={draft.email}
             onChange={(e) => setField('email', e.target.value)}
           />

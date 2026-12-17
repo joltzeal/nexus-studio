@@ -18,6 +18,7 @@ import {
   StopIcon,
   SunIcon,
   AddIcon,
+  AssistantIcon,
   SyncedIcon,
 } from '../../shared/icons'
 import type { Section } from '../../shared/types'
@@ -45,6 +46,7 @@ import { useTeamAsk } from '../team-admin/model/store'
 import { useTeamTrash } from '../team-trash/model/store'
 import { syncConnected, useSync } from '../../entities/sync'
 import { syncNow } from '../sync-setup/model/actions'
+import { useAssistant } from '../../raccoon/assistant/store'
 
 // A theme picked here is stored at once and shows at once; a theme still
 // waiting unsaved in Settings gives way to it.
@@ -88,6 +90,7 @@ const PALETTE = {
 export const SETTINGS_TABS: Record<SettingsTab, () => string> = {
   general: () => t('settings.tabGeneral'),
   appearance: () => t('settings.tabAppearance'),
+  assistant: () => t('settings.tabAssistant'),
   profiles: () => t('settings.tabProfiles'),
   tags: () => t('settings.tabTags'),
   views: () => t('settings.tabViews'),
@@ -151,6 +154,33 @@ export const APP_COMMANDS: readonly Command[] = [
     run: () => {
       const p = usePalette.getState()
       p.setOpen(!p.open)
+    },
+  },
+  {
+    ...APP,
+    id: 'assistant.toggle',
+    group: 'help',
+    icon: AssistantIcon,
+    label: () => t('assistant.commandToggle'),
+    keys: ['Mod+J'],
+    keyWhere: 'app',
+    inFields: true,
+    surfaces: ['palette', 'sheet'],
+    run: () => {
+      useAssistant.getState().toggleOpen()
+    },
+  },
+  {
+    ...APP,
+    id: 'assistant.newSession',
+    group: 'help',
+    icon: AssistantIcon,
+    label: () => t('assistant.commandNewSession'),
+    surfaces: ['palette'],
+    run: () => {
+      const store = useAssistant.getState()
+      store.setOpen(true)
+      void store.createSession()
     },
   },
   {

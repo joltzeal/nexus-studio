@@ -1,9 +1,7 @@
 // Bookmark DTO, URL normalization, Chromium tree merge, and ownership markers
 // follow ProxyShard/ShardBrowser at 99e780e2e685e5b3b5357c5baee8796e10b3ce1e.
 use crate::core::browser::connection_store::{BrowserConnection, ConnectionStore};
-use crate::core::browser::provider::{
-    BrowserError, BrowserProviderId, BrowserResult, SHARDBROWSER_CONNECTION_ID,
-};
+use crate::core::browser::provider::{BrowserError, BrowserResult};
 use crate::core::database::open_database;
 use crate::core::window_service::WindowService;
 use rusqlite::{
@@ -76,42 +74,46 @@ pub(crate) fn ensure_schema(db: &mut Connection) -> Result<(), String> {
            ON shardbrowser_bookmarks(connection_id,sort_order);
          CREATE INDEX IF NOT EXISTS shardbrowser_bookmarks_folder
            ON shardbrowser_bookmarks(connection_id,folder_id);
-         CREATE TRIGGER IF NOT EXISTS shardbrowser_bookmark_connection_insert
+         DROP TRIGGER IF EXISTS shardbrowser_bookmark_connection_insert;
+         DROP TRIGGER IF EXISTS shardbrowser_bookmark_connection_update;
+         DROP TRIGGER IF EXISTS shardbrowser_bookmark_folder_insert;
+         DROP TRIGGER IF EXISTS shardbrowser_bookmark_folder_update;
+         CREATE TRIGGER shardbrowser_bookmark_connection_insert
            BEFORE INSERT ON shardbrowser_bookmarks
            WHEN NOT EXISTS(
              SELECT 1 FROM browser_connections
              WHERE id=NEW.connection_id
-               AND json_extract(record_json,'$.providerId')='shardbrowser'
+               AND json_extract(record_json,'$.providerId') IN ('shardbrowser','cloakbrowser','aliasmode')
            )
-           BEGIN SELECT RAISE(ABORT,'bookmark connection is not ShardBrowser'); END;
-         CREATE TRIGGER IF NOT EXISTS shardbrowser_bookmark_connection_update
+           BEGIN SELECT RAISE(ABORT,'bookmark connection does not support Chromium bookmarks'); END;
+         CREATE TRIGGER shardbrowser_bookmark_connection_update
            BEFORE UPDATE OF connection_id ON shardbrowser_bookmarks
            WHEN NOT EXISTS(
              SELECT 1 FROM browser_connections
              WHERE id=NEW.connection_id
-               AND json_extract(record_json,'$.providerId')='shardbrowser'
+               AND json_extract(record_json,'$.providerId') IN ('shardbrowser','cloakbrowser','aliasmode')
            )
-           BEGIN SELECT RAISE(ABORT,'bookmark connection is not ShardBrowser'); END;
-         CREATE TRIGGER IF NOT EXISTS shardbrowser_bookmark_folder_insert
+           BEGIN SELECT RAISE(ABORT,'bookmark connection does not support Chromium bookmarks'); END;
+         CREATE TRIGGER shardbrowser_bookmark_folder_insert
            BEFORE INSERT ON shardbrowser_bookmarks
            WHEN NEW.folder_id IS NOT NULL AND NOT EXISTS(
              SELECT 1 FROM groups
              WHERE id=NEW.folder_id
                AND connection_id=NEW.connection_id
-               AND provider_id='shardbrowser'
+               AND provider_id IN ('shardbrowser','cloakbrowser','aliasmode')
            )
            BEGIN SELECT RAISE(ABORT,'bookmark folder belongs to another workspace'); END;
-         CREATE TRIGGER IF NOT EXISTS shardbrowser_bookmark_folder_update
+         CREATE TRIGGER shardbrowser_bookmark_folder_update
            BEFORE UPDATE OF connection_id,folder_id ON shardbrowser_bookmarks
            WHEN NEW.folder_id IS NOT NULL AND NOT EXISTS(
              SELECT 1 FROM groups
              WHERE id=NEW.folder_id
                AND connection_id=NEW.connection_id
-               AND provider_id='shardbrowser'
+               AND provider_id IN ('shardbrowser','cloakbrowser','aliasmode')
            )
            BEGIN SELECT RAISE(ABORT,'bookmark folder belongs to another workspace'); END;",
     )
-    .map_err(|_| "无法初始化 ShardBrowser 书签数据".to_owned())
+    .map_err(|_| "无法初始化书签数据".to_owned())
 }
 
 fn storage(error: impl std::fmt::Display) -> BrowserError {
@@ -129,19 +131,16 @@ fn bookmark_apply_failed(error: impl std::fmt::Display) -> BrowserError {
     )
 }
 
-fn shardbrowser_connection(
-    database: &Path,
-    connection_id: &str,
-) -> BrowserResult<BrowserConnection> {
-    if connection_id != SHARDBROWSER_CONNECTION_ID {
+fn bookmark_connection(database: &Path, connection_id: &str) -> BrowserResult<BrowserConnection> {
+    let connection = ConnectionStore::new(database.to_path_buf())?.get(connection_id)?;
+    if !connection.provider_id.supports_chromium_bookmarks() {
         return Err(BrowserError::new(
             "scope_mismatch",
-            "书签库只属于 ShardBrowser Workspace",
+            "书签库仅支持 ShardBrowser、CloakBrowser 和 AliasMode Workspace",
         ));
     }
-    let connection = ConnectionStore::new(database.to_path_buf())?.get(connection_id)?;
-    if connection.provider_id != BrowserProviderId::ShardBrowser || !connection.enabled {
-        return Err(BrowserError::new("unavailable", "ShardBrowser 接入未启用"));
+    if !connection.enabled {
+        return Err(BrowserError::new("unavailable", "当前浏览器接入未启用"));
     }
     Ok(connection)
 }
@@ -153,7 +152,7 @@ impl BookmarkStore {
     }
 
     fn connection(&self, connection_id: &str) -> BrowserResult<BrowserConnection> {
-        shardbrowser_connection(&self.path, connection_id)
+        bookmark_connection(&self.path, connection_id)
     }
 
     fn list(&self, connection_id: &str) -> BrowserResult<Vec<Bookmark>> {
@@ -307,7 +306,11 @@ impl BookmarkStore {
                    ON g.id=p.group_id AND g.connection_id=p.connection_id
                  WHERE p.id=?1
                    AND p.connection_id=?2
-                   AND p.provider_id='shardbrowser'",
+                   AND p.provider_id IN ('shardbrowser','cloakbrowser','aliasmode')
+                   AND NOT (
+                     p.provider_id='aliasmode'
+                     AND json_extract(p.record_json,'$.settings.aliasEngine')='firefox'
+                   )",
                 params![profile_id, connection_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -379,7 +382,9 @@ fn resolve_folder(
     let id = db
         .query_row(
             "SELECT id FROM groups
-         WHERE connection_id=?1 AND provider_id='shardbrowser' AND name=?2",
+         WHERE connection_id=?1
+           AND provider_id IN ('shardbrowser','cloakbrowser','aliasmode')
+           AND name=?2",
             params![connection_id, folder],
             |row| row.get(0),
         )

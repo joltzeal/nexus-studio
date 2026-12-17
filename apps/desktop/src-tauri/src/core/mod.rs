@@ -1,11 +1,13 @@
 pub mod agent;
 pub mod aliasmode_fonts;
 pub mod aliasmode_kernels;
+pub mod assistant;
 pub mod automation;
 pub mod browser;
 pub mod camoufox_kernels;
 pub mod clipboard;
 pub mod companion_bridge;
+pub mod companion_who;
 pub mod configuration_service;
 pub mod data_root;
 pub mod database;

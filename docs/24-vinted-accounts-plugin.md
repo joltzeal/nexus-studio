@@ -642,8 +642,8 @@ Profile 绑定、文件导入入口、关联读信、观察及核查历史。普
 `pnpm_config_verify_deps_before_run=false`。账号插件的直接检查入口：
 
 ```bash
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run plugins/vinted-accounts --maxWorkers=4
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec tsc -p plugins/vinted-accounts/tsconfig.tests.json --noEmit
+rtk proxy env PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run plugins/vinted-accounts --maxWorkers=4
+rtk proxy env PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec tsc -p plugins/vinted-accounts/tsconfig.tests.json --noEmit
 ```
 
 观察测试覆盖局部保留、重复操作与冲突、重启后的收据和证据、迟到观察、绑定竞态、
@@ -655,7 +655,7 @@ Unicode 与 JSON 转义内容仍低于 1 MiB。这些测试使用合成资料，
 `0.2` 前端回归测试入口（旧版 `0.1` 的 `apps/desktop/src/features/*` 与 `apps/desktop/tsconfig.json` 已退役）：
 
 ```bash
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run --config apps/desktop-v2/src/pages/plugins/vinted-accounts/vitest.config.ts --maxWorkers=4
+rtk proxy env PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run --config apps/desktop-v2/src/pages/plugins/vinted-accounts/vitest.config.ts --maxWorkers=4
 rtk proxy node --test apps/desktop-v2/src/raccoon/plugins/vinted-accounts/*.test.ts
 rtk proxy pnpm --filter @raccoon/desktop-v2 typecheck
 ```

@@ -17,7 +17,7 @@ test('isVintedVerificationSubject matches Verify your email and regional subject
 test('readLinkedMailboxOtp extracts the latest 6-digit Vinted code from linked mailbox', async () => {
   const api: MailboxOtpReaderApi = {
     async getMailbox(id) {
-      return { id, email: 'coryquiroga53@outlook.com', enabled: true }
+      return { id, email: 'demo.account@example.com', enabled: true }
     },
     async listMessages({ folder }) {
       if (folder !== 'inbox') return { items: [] }
@@ -45,7 +45,7 @@ test('readLinkedMailboxOtp extracts the latest 6-digit Vinted code from linked m
 
   const result = await readLinkedMailboxOtp(
     api,
-    { mailboxId: 'mb-1', email: 'CoryQuiroga53@outlook.com' },
+    { mailboxId: 'mb-1', email: 'Demo.Account@example.com' },
     () => new Date('2026-12-09T16:30:00.000Z'),
   )
   assert.equal(result.channel, 'email')

@@ -15,6 +15,7 @@ fn record() -> WindowRecord {
         color: None,
         pinned: false,
         tag_ids: None,
+        extension_ids: None,
         binding: BrowserBinding {
             provider_id: BrowserProviderId::CloakBrowser,
             connection_id: BUILTIN_CONNECTION_ID.into(),

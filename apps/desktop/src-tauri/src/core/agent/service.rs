@@ -276,7 +276,9 @@ impl AgentService {
                     ));
                 }
                 let (account, platform_origin) = self.account_snapshot(&assignment.window_id)?;
-                if input.preset != Preset::InspectAccounts && account["status"] == "blocked" {
+                let allow_blocked =
+                    matches!(input.preset, Preset::InspectAccounts | Preset::Warmup);
+                if !allow_blocked && account["status"] == "blocked" {
                     return Err(denied("Confirmed blocked accounts cannot start Agent jobs"));
                 }
                 let identity = account["platformUserId"]
@@ -365,7 +367,10 @@ impl AgentService {
                 } else {
                     self.verify_binding(snapshot)?;
                 }
-                self.verify_account(snapshot, input.preset == Preset::InspectAccounts)?;
+                self.verify_account(
+                    snapshot,
+                    matches!(input.preset, Preset::InspectAccounts | Preset::Warmup),
+                )?;
             }
             self.artifacts.seal(&batch_id)?;
             self.store.create(&batch_id, &input, &snapshots, &settings)
@@ -836,6 +841,7 @@ impl AgentService {
                         retry: None,
                         progress: None,
                         item_updates: vec![],
+                        receipt: None,
                     };
                     self.store
                         .mark_step(&actor.scope, &actor.caller.generation, &output)?;

@@ -57,10 +57,14 @@ pub fn run() {
                 window.set_decorations(false)?;
             }
             core::plugin_service::initialize(app)?;
+            app.manage(Arc::new(
+                core::browser::lease::ProfileAutomationLeaseRegistry::new(),
+            ));
             core::script_tasks::initialize(app).map_err(std::io::Error::other)?;
             core::workbench_settings::initialize(app.handle()).map_err(std::io::Error::other)?;
             core::automation::host::initialize(app).map_err(std::io::Error::other)?;
             core::automation::http::initialize(app).map_err(std::io::Error::other)?;
+            core::assistant::initialize(app).map_err(std::io::Error::other)?;
             core::companion_bridge::initialize(app).map_err(std::io::Error::other)?;
             if let Some(windows) = app.try_state::<Arc<core::window_service::WindowService>>() {
                 windows.set_app_handle(app.handle().clone());
@@ -78,6 +82,35 @@ pub fn run() {
         .on_window_event(core::workbench_settings::window_event)
         .invoke_handler(tauri::generate_handler![
             core::automation::commands::browser_automation_available,
+            core::assistant::commands::assistant_provider_list,
+            core::assistant::commands::assistant_provider_save,
+            core::assistant::commands::assistant_provider_delete,
+            core::assistant::commands::assistant_provider_test,
+            core::assistant::commands::assistant_provider_models_fetch,
+            core::assistant::commands::assistant_settings_get,
+            core::assistant::commands::assistant_settings_save,
+            core::assistant::commands::assistant_storage_stats,
+            core::assistant::commands::assistant_history_clear,
+            core::assistant::commands::assistant_session_list,
+            core::assistant::commands::assistant_session_create,
+            core::assistant::commands::assistant_session_rename,
+            core::assistant::commands::assistant_session_pin,
+            core::assistant::commands::assistant_session_delete,
+            core::assistant::commands::assistant_session_messages_get,
+            core::assistant::commands::assistant_run_start,
+            core::assistant::commands::assistant_run_regenerate,
+            core::assistant::commands::assistant_run_cancel,
+            core::assistant::commands::assistant_approval_decide,
+            core::assistant::commands::assistant_mention_search,
+            core::assistant::commands::assistant_attachment_save,
+            core::assistant::commands::assistant_attachment_read,
+            core::assistant::commands::assistant_takeover_resume,
+            core::assistant::commands::assistant_mcp_list,
+            core::assistant::commands::assistant_mcp_save,
+            core::assistant::commands::assistant_mcp_delete,
+            core::assistant::commands::assistant_mcp_toggle,
+            core::assistant::commands::assistant_mcp_probe,
+            core::assistant::commands::assistant_mcp_tools_list,
             core::automation::commands::browser_automation_capabilities,
             core::automation::commands::browser_automation_list,
             core::automation::commands::browser_automation_create,
@@ -420,6 +453,11 @@ pub fn run() {
                     app.try_state::<std::sync::Arc<core::automation::AutomationService>>()
                 {
                     automation.shutdown();
+                }
+                if let Some(assistant) =
+                    app.try_state::<std::sync::Arc<core::assistant::AssistantService>>()
+                {
+                    assistant.shutdown();
                 }
                 if let Some(agent) = app.try_state::<std::sync::Arc<core::agent::AgentService>>() {
                     agent.shutdown();

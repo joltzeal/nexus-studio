@@ -1234,6 +1234,7 @@ pub(crate) mod tests {
             color: None,
             pinned: false,
             tag_ids: None,
+            extension_ids: None,
             binding: super::super::provider::BrowserBinding {
                 provider_id: connection.provider_id,
                 connection_id: connection.id.clone(),

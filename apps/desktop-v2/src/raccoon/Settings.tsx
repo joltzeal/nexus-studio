@@ -1,5 +1,5 @@
 import { useNav } from '../shared/model/navigation'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, lazy, Suspense } from 'react'
 import {
   Badge,
   Button,
@@ -61,8 +61,15 @@ import { toast } from '../shared/model/toast'
 import { useLabUnlock } from './app-meta'
 import { kernelUpdates, useKernelUpdate } from './kernel-updates'
 
+const AssistantSettingsTab = lazy(() =>
+  import('../features/assistant/AssistantSettingsTab').then((m) => ({
+    default: m.AssistantSettingsTab,
+  })),
+)
+
 type SettingsTab =
   | 'general'
+  | 'assistant'
   | 'profiles'
   | 'tags'
   | 'views'
@@ -79,6 +86,7 @@ function getSettingsTabs(t: T): { value: SettingsTab; label: string }[] {
   return [
     { value: 'general', label: t('settings.tabGeneral') },
     { value: 'appearance', label: t('settings.tabAppearance') },
+    { value: 'assistant', label: t('settings.tabAssistant') },
     { value: 'profiles', label: t('settings.tabProfiles') },
     { value: 'tags', label: t('settings.tabTags') },
     { value: 'views', label: t('settings.tabViews') },
@@ -688,6 +696,11 @@ export function NativeSettingsPage() {
                   {t('raccoon.settings.reloadSettings')}
                 </Button>
               </div>
+            )}
+            {tab === 'assistant' && (
+              <Suspense fallback={null}>
+                <AssistantSettingsTab />
+              </Suspense>
             )}
             {tab === 'general' && (
               <>

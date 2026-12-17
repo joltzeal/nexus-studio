@@ -911,6 +911,21 @@ impl CloakBrowserProvider {
         });
     }
 
+    pub(crate) fn extension_profile_state(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+    ) -> BrowserResult<WindowState> {
+        validate_record(connection, record)?;
+        Ok(self
+            .observe_with_scan(
+                &record.id,
+                record.binary_path.as_deref(),
+                &mut process::Scan::default(),
+            )?
+            .0)
+    }
+
     pub(crate) fn local_diagnostics(
         &self,
         connection: &BrowserConnection,
@@ -952,9 +967,55 @@ impl CloakBrowserProvider {
             }
         };
         check_cancel()?;
-        let launch_record = browser_launch_record(record, proxy)?;
+        let mut launch_record = browser_launch_record(record, proxy)?;
         self.validate_kernel(record)?;
         let user_data = self.user_data_dir(&record.id)?;
+        let _library_guard = crate::core::shardbrowser_extensions::library_launch_guard()?;
+        let mut companion_env = Vec::new();
+        if let Some(database) = &self.database {
+            crate::core::shardbrowser_bookmarks::apply_for_profile(
+                database,
+                &record.binding.connection_id,
+                &record.id,
+                &user_data,
+            )?;
+            let selected_extensions = record.effective_extension_ids();
+            if !selected_extensions.is_empty() {
+                let (library_paths, _) =
+                    crate::core::shardbrowser_extensions::launch_paths_for_ids(
+                        database,
+                        &selected_extensions,
+                    )?;
+                let cloak = launch_record
+                    .settings
+                    .cloakbrowser
+                    .get_or_insert_with(Default::default);
+                let mut merged = cloak.extension_paths.clone().unwrap_or_default();
+                for path in library_paths {
+                    let encoded = path.to_str().ok_or_else(|| {
+                        BrowserError::new("invalid_config", "扩展路径无法编码为 UTF-8")
+                    })?;
+                    if !merged.iter().any(|existing| existing == encoded) {
+                        merged.push(encoded.to_owned());
+                    }
+                }
+                if !merged.is_empty() {
+                    cloak.extension_paths = Some(merged);
+                }
+            }
+            if crate::core::shardbrowser_extensions::profile_has_companion_extension(record) {
+                let companion_root =
+                    crate::core::shardbrowser_extensions::companion_extension_root_from_db(
+                        database,
+                    )?;
+                companion_env = crate::core::companion_bridge::prepare_shardbrowser_launch(
+                    &record.binding.connection_id,
+                    &record.id,
+                    &user_data,
+                    &companion_root,
+                )?;
+            }
+        }
         match fs::remove_file(user_data.join("DevToolsActivePort")) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -982,6 +1043,9 @@ impl CloakBrowserProvider {
             headless,
             manual,
         )?;
+        for (key, value) in companion_env {
+            command.env(key, value);
+        }
         check_cancel()?;
         let quitting = self.quitting.lock().map_err(|_| state_error())?;
         if *quitting {
@@ -1010,6 +1074,7 @@ impl CloakBrowserProvider {
             .map_err(|_| state_error())?
             .insert(record.id.clone(), Arc::clone(&session));
         drop(quitting);
+        drop(_library_guard);
         let launched = (|| {
             {
                 let stdin = loop {
@@ -1225,6 +1290,13 @@ impl BrowserProvider for CloakBrowserProvider {
         }
         validate_record(connection, record).map_err(create_rejected)?;
         validate_proxy_source(record, true).map_err(create_rejected)?;
+        if let Some(database) = &self.database {
+            let ext_ids = record.effective_extension_ids();
+            if !ext_ids.is_empty() {
+                crate::core::shardbrowser_extensions::validate_ids_exist(database, &ext_ids)
+                    .map_err(create_rejected)?;
+            }
+        }
         let lock = self.process_lock(&record.id).map_err(create_rejected)?;
         let _window = lock.try_lock().map_err(|_| create_rejected(busy_error()))?;
         self.require_stopped(&record.id, record.binary_path.as_deref())
@@ -1263,6 +1335,12 @@ impl BrowserProvider for CloakBrowserProvider {
         validate_record(connection, previous)?;
         validate_record(connection, updated)?;
         validate_proxy_source(updated, true)?;
+        if let Some(database) = &self.database {
+            let ext_ids = updated.effective_extension_ids();
+            if !ext_ids.is_empty() {
+                crate::core::shardbrowser_extensions::validate_ids_exist(database, &ext_ids)?;
+            }
+        }
         if previous.id != updated.id
             || previous.binding != updated.binding
             || !crate::core::window_store::same_managed_binary_binding(

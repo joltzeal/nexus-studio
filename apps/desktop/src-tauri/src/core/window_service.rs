@@ -58,6 +58,8 @@ pub struct CreateWindowInput {
     pub pinned: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_ids: Option<Vec<String>>,
     pub proxy_mode: ProxyMode,
     pub proxy: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,6 +81,8 @@ pub struct UpdateWindowInput {
     pub pinned: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_ids: Option<Vec<String>>,
     pub proxy_mode: ProxyMode,
     pub proxy: Option<String>,
     #[serde(default)]
@@ -121,6 +125,7 @@ pub struct BrowserWindow {
     pub color: Option<String>,
     pub pinned: bool,
     pub tag_ids: Vec<String>,
+    pub extension_ids: Vec<String>,
     pub protected: bool,
     pub temporary: bool,
     pub provider_id: BrowserProviderId,
@@ -1340,6 +1345,39 @@ impl WindowService {
             }
         };
         channel.execute(request)
+    }
+
+    pub(crate) fn agent_shard_cdp_endpoint(
+        &self,
+        id: &str,
+        owner: &str,
+    ) -> BrowserResult<(String, RuntimePaths)> {
+        let _guard = self.hold_agent(id, Some(owner))?;
+        if self.operations.window_pending(id)? {
+            return Err(uncertain());
+        }
+        let record = self.store.get(id).map_err(failure)?;
+        if record.binding.provider_id != BrowserProviderId::ShardBrowser {
+            return Err(BrowserError::new(
+                "unsupported",
+                "Zero-exposure ShardMotion endpoint is available only for ShardBrowser profiles",
+            ));
+        }
+        let connection = self.connection(&record.binding.connection_id, true)?;
+        let session = self
+            .registry
+            .get(connection.provider_id)?
+            .automation_session(&connection, &record)?;
+        match session {
+            AutomationSession::Cdp(endpoint) => Ok((
+                endpoint.as_str().to_owned(),
+                self.automation_runtime.clone(),
+            )),
+            AutomationSession::Managed(_) => Err(BrowserError::new(
+                "unsupported",
+                "ShardBrowser profile did not expose a CDP endpoint",
+            )),
+        }
     }
 
     pub fn watch_sessions(self: &Arc<Self>) {
@@ -2601,12 +2639,14 @@ impl WindowService {
     ) -> BrowserWindow {
         let color = record.effective_color();
         let pinned = record.effective_pinned();
+        let extension_ids = record.effective_extension_ids();
         BrowserWindow {
             id: record.id,
             name: record.name,
             color,
             pinned,
             tag_ids,
+            extension_ids,
             protected: record.protected,
             temporary: record.temporary,
             provider_id: record.binding.provider_id,
@@ -3437,13 +3477,32 @@ impl WindowService {
             }
             None => None,
         };
+        let supports_extensions = match connection.provider_id {
+            BrowserProviderId::ShardBrowser | BrowserProviderId::CloakBrowser => true,
+            BrowserProviderId::AliasMode => settings.alias_engine.as_deref() != Some("firefox"),
+            _ => false,
+        };
         if connection.provider_id == BrowserProviderId::ShardBrowser {
             sync_shardbrowser_meta_fields(&mut settings.shardbrowser, color.as_deref(), pinned);
-            let has_explicit_extensions = settings
-                .shardbrowser
-                .as_ref()
-                .and_then(|value| value.pointer("/_meta/extensions"))
-                .is_some();
+        }
+        let has_explicit_extensions = input.extension_ids.is_some()
+            || (connection.provider_id == BrowserProviderId::ShardBrowser
+                && settings
+                    .shardbrowser
+                    .as_ref()
+                    .and_then(|value| value.pointer("/_meta/extensions"))
+                    .is_some());
+        let extension_ids = if supports_extensions {
+            let mut resolved = match input.extension_ids.as_ref() {
+                Some(ids) => super::shardbrowser_extensions::validate_id_list(ids)?,
+                None if connection.provider_id == BrowserProviderId::ShardBrowser => settings
+                    .shardbrowser
+                    .as_ref()
+                    .map(super::shardbrowser_extensions::validate_config_shape)
+                    .transpose()?
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
             if source != "profile" || !has_explicit_extensions {
                 let auto_ids = super::shardbrowser_extensions::auto_extensions_for_profile(
                     self,
@@ -3451,13 +3510,33 @@ impl WindowService {
                     input.group_id.as_deref(),
                     true,
                 )?;
-                if let Some(config) = settings.shardbrowser.as_mut() {
-                    super::shardbrowser_extensions::merge_extensions_into_shard_config(
-                        config, &auto_ids,
-                    );
-                }
+                super::shardbrowser_extensions::merge_extension_ids(&mut resolved, &auto_ids);
             }
-        }
+            if !resolved.is_empty() {
+                super::shardbrowser_extensions::validate_ids_exist(
+                    &self.store.database_path(),
+                    &resolved,
+                )?;
+            }
+            if connection.provider_id == BrowserProviderId::ShardBrowser
+                && let Some(config) = settings.shardbrowser.as_mut()
+            {
+                super::shardbrowser_extensions::set_shard_config_extensions(config, &resolved);
+            }
+            (!resolved.is_empty()).then_some(resolved)
+        } else {
+            if input
+                .extension_ids
+                .as_ref()
+                .is_some_and(|ids| !ids.is_empty())
+            {
+                return Err(BrowserError::new(
+                    "invalid_config",
+                    "当前浏览器引擎不支持受管 Chrome 扩展库",
+                ));
+            }
+            None
+        };
         if settings.fingerprint_seed.is_some() && !builtin
             || input.kernel_version.is_some() && !owns_kernel
         {
@@ -3497,6 +3576,7 @@ impl WindowService {
             color,
             pinned,
             tag_ids,
+            extension_ids,
             binding: BrowserBinding {
                 provider_id: connection.provider_id,
                 connection_id: connection.id.clone(),
@@ -3835,11 +3915,64 @@ impl WindowService {
                 pinned,
             );
         }
+        let supports_extensions = previous.supports_chromium_extensions();
+        let extension_ids = if let Some(ids) = input.extension_ids {
+            let normalized = super::shardbrowser_extensions::validate_id_list(&ids)?;
+            if !normalized.is_empty() && !supports_extensions {
+                return Err(BrowserError::new(
+                    "invalid_config",
+                    "当前浏览器引擎不支持受管 Chrome 扩展库",
+                ));
+            }
+            if !normalized.is_empty() {
+                super::shardbrowser_extensions::validate_ids_exist(
+                    &self.store.database_path(),
+                    &normalized,
+                )?;
+            }
+            if previous.binding.provider_id == BrowserProviderId::ShardBrowser
+                && let Some(config) = input.settings.shardbrowser.as_mut()
+            {
+                super::shardbrowser_extensions::set_shard_config_extensions(config, &normalized);
+            }
+            (!normalized.is_empty()).then_some(normalized)
+        } else if previous.binding.provider_id == BrowserProviderId::ShardBrowser
+            && input
+                .settings
+                .shardbrowser
+                .as_ref()
+                .and_then(|value| value.pointer("/_meta/extensions"))
+                .is_some()
+        {
+            let normalized = input
+                .settings
+                .shardbrowser
+                .as_ref()
+                .map(super::shardbrowser_extensions::validate_config_shape)
+                .transpose()?
+                .unwrap_or_default();
+            if !normalized.is_empty() {
+                super::shardbrowser_extensions::validate_ids_exist(
+                    &self.store.database_path(),
+                    &normalized,
+                )?;
+            }
+            (!normalized.is_empty()).then_some(normalized)
+        } else {
+            let preserved = previous.effective_extension_ids();
+            if previous.binding.provider_id == BrowserProviderId::ShardBrowser
+                && let Some(config) = input.settings.shardbrowser.as_mut()
+            {
+                super::shardbrowser_extensions::set_shard_config_extensions(config, &preserved);
+            }
+            (!preserved.is_empty()).then_some(preserved)
+        };
         let mut updated = previous.clone();
         updated.name = input.name.trim().into();
         updated.color = color;
         updated.pinned = pinned;
         updated.tag_ids = tag_ids;
+        updated.extension_ids = extension_ids;
         updated.proxy = input.proxy;
         updated.proxy_id = input.proxy_id;
         updated.proxy_plugin = input.proxy_plugin;
@@ -3869,6 +4002,9 @@ impl WindowService {
             || previous.settings.bitbrowser != updated.settings.bitbrowser
             || previous.settings.cloakbrowser != updated.settings.cloakbrowser
             || previous.settings.camoufox != updated.settings.camoufox
+            || previous.settings.aliasmode != updated.settings.aliasmode
+            || previous.settings.extra_launch_args != updated.settings.extra_launch_args
+            || previous.effective_extension_ids() != updated.effective_extension_ids()
             || previous.settings.start_url != updated.settings.start_url;
         if !remote_changed {
             self.sync_remote_folder_assignment_for_record(&mut updated, input.group_id.as_deref())?;
@@ -4278,7 +4414,7 @@ impl WindowService {
                     input.group_id.as_deref(),
                 )
                 .map_err(failure)?;
-            if connection.provider_id == BrowserProviderId::ShardBrowser
+            if connection.provider_id.supports_chromium_extensions()
                 && let Some(folder_id) = input.group_id.as_deref()
             {
                 super::shardbrowser_extensions::apply_folder_extensions_on_move(
@@ -5059,6 +5195,7 @@ impl WindowService {
                     color: None,
                     pinned: false,
                     tag_ids: None,
+                    extension_ids: None,
                     binding: BrowserBinding {
                         provider_id: connection.provider_id,
                         connection_id: connection_id.into(),

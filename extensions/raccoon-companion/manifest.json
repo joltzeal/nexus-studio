@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Raccoon 窗口助手",
-  "version": "0.2.0",
-  "description": "在 chrome://raccoon 或浏览器侧边栏查看并编辑当前 Profile 关联的代理、账号池、虚拟卡与业务插件资料。",
+  "version": "0.3.0",
+  "description": "在 chrome://raccoon 或浏览器侧边栏查看并编辑当前 Profile 的代理、账号池、虚拟卡与插件资料，并内置环境指纹检测（who-are-you）与支付连通性验证。",
   "minimum_chrome_version": "120",
   "icons": {
     "32": "icons/32.png",
@@ -24,6 +24,6 @@
   },
   "permissions": ["storage", "tabs", "sidePanel", "clipboardWrite", "nativeMessaging"],
   "content_security_policy": {
-    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
   }
 }

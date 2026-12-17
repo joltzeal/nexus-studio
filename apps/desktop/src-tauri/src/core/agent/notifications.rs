@@ -42,10 +42,18 @@ impl AgentStore {
                 continue;
             }
             let notification_id = Uuid::new_v4().to_string();
-            let payload = json!({"notificationId":notification_id,"batchId":id,"kind":kind,"settings":settings,
-                "title":if kind=="attention" {"销售任务需要处理"}else{"销售任务已结束"},
-                "body":format!("已完成 {}/{} 个窗口，{} 个需处理。打开 Raccoon 查看执行结果。",
-                    batch["completed"],batch["total"],batch["attention"])});
+            let report = super::report::batch_report(&tx, &id)?;
+            let preset = batch["preset"].as_str().unwrap_or("post_listing");
+            let (title, body) =
+                super::report::format_notification_summary(preset, kind, &batch, &report);
+            let payload = json!({
+                "notificationId": notification_id,
+                "batchId": id,
+                "kind": kind,
+                "settings": settings,
+                "title": title,
+                "body": body,
+            });
             tx.execute(
                 "INSERT OR IGNORE INTO agent_notification_outbox(notification_id,batch_id,kind,payload_json)
                  VALUES(?1,?2,?3,?4)",params![notification_id,id,kind,canonical(&payload)],

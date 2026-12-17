@@ -43,9 +43,10 @@ async function hasInterruptedStage() {
       readdir(binaries),
       readFile(runtimePackage, 'utf8'),
     ])
+    const expectedRuntimeDirs = new Set(['browser-runtime', 'assistant-runtime'])
     return (
-      runtimeEntries.length === 1 &&
-      runtimeEntries[0] === 'browser-runtime' &&
+      runtimeEntries.length >= 1 &&
+      runtimeEntries.every((entry) => expectedRuntimeDirs.has(entry)) &&
       binaryEntries.length === 1 &&
       binaryEntries[0] === basename(executable) &&
       JSON.parse(packageJson).name === '@nexus/browser-runtime'
@@ -145,9 +146,10 @@ try {
   }
   // Plugins are not staged into the app any more: they are published to the
   // plugin store as encrypted packages and installed on demand, so the shipped
-  // bundle carries the browser runtime only.
+  // bundle carries the browser runtime and assistant runtime only.
   for (const [name, destination] of [
     ['@nexus/browser-runtime', join(runtime, 'browser-runtime')],
+    ['@nexus/assistant-runtime', join(runtime, 'assistant-runtime')],
   ]) {
     await mkdir(resolve(destination, '..'), { recursive: true })
     const args = [
@@ -184,6 +186,9 @@ try {
   const networkModule = pathToFileURL(
     join(runtime, 'browser-runtime/dist/network-preload.js'),
   ).href
+  const assistantModule = pathToFileURL(
+    join(runtime, 'assistant-runtime/dist/worker.js'),
+  ).href
   const smoke = spawnSync(
     executable,
     [
@@ -191,7 +196,7 @@ try {
       networkModule,
       '--input-type=module',
       '-e',
-      `const runtime = await import(${JSON.stringify(browserModule)}); await runtime.verifySdkDependencies()`,
+      `const runtime = await import(${JSON.stringify(browserModule)}); await runtime.verifySdkDependencies(); const assistant = await import(${JSON.stringify(assistantModule)}); if (typeof assistant.AssistantWorkerHost !== 'function') throw new Error('Missing AssistantWorkerHost')`,
     ],
     { cwd: root, stdio: 'inherit' },
   )

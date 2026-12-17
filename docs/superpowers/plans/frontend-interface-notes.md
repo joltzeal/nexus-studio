@@ -138,7 +138,7 @@ type and complete test fixtures.
 ## Direct verification
 
 All checks use Node 24.18.0 from
-`/Users/ameno/.nvm/versions/node/v24.18.0/bin`, pinned pnpm 11 and
+`~/.nvm/versions/node/v24.18.0/bin`, pinned pnpm 11 and
 `pnpm_config_verify_deps_before_run=false`. Every shell command starts with
 `rtk`. No build, package, Rust or browser-runtime edit is part of Task 5.
 

@@ -464,6 +464,8 @@ describe('browser boundary contracts', () => {
       fingerprintSeed: false,
       kernelSelection: false,
       transfer: false,
+      bookmarks: false,
+      extensions: false,
     }
     const connection = {
       id: 'ads-1',
@@ -488,6 +490,70 @@ describe('browser boundary contracts', () => {
     ).toBe(false)
     expect(
       BrowserConnectionSchema.safeParse({ ...connection, apiKey: undefined }).success,
+    ).toBe(false)
+  })
+
+  it('defaults bookmarks and extensions capabilities to false and accepts extensionIds on windows', () => {
+    const legacyCaps = {
+      create: true,
+      update: true,
+      deleteEnvironment: true,
+      attach: false,
+      manualProxy: true,
+      proxyPlugin: true,
+      geoip: true,
+      fingerprintSeed: true,
+      kernelSelection: true,
+      transfer: false,
+    }
+    const parsedConn = BrowserConnectionSchema.parse({
+      id: 'builtin-cloakbrowser',
+      providerId: 'cloakbrowser',
+      name: 'CloakBrowser',
+      endpoint: '',
+      apiKey: null,
+      defaultGroupId: null,
+      scopeLabel: '',
+      scopeId: 'builtin-cloakbrowser',
+      scopeConfirmed: true,
+      enabled: true,
+      revision: 1,
+      capabilities: legacyCaps,
+    })
+    expect(parsedConn.capabilities.bookmarks).toBe(false)
+    expect(parsedConn.capabilities.extensions).toBe(false)
+
+    const withExts = BrowserWindowSchema.parse({
+      ...window,
+      providerId: 'cloakbrowser',
+      connectionId: 'builtin-cloakbrowser',
+      extensionIds: ['raccoon-companion', 'ext_1'],
+    })
+    expect(withExts.extensionIds).toEqual(['raccoon-companion', 'ext_1'])
+    expect(
+      CreateBrowserWindowInputSchema.parse({
+        ...input,
+        extensionIds: ['raccoon-companion'],
+      }).extensionIds,
+    ).toEqual(['raccoon-companion'])
+    expect(
+      UpdateBrowserWindowInputSchema.parse({
+        id: 'window-1',
+        name: 'edited',
+        proxyMode: 'direct',
+        proxy: null,
+        proxyPlugin: null,
+        proxyEndpoint: null,
+        settings,
+        groupId: null,
+        extensionIds: ['ext-1'],
+      }).extensionIds,
+    ).toEqual(['ext-1'])
+    expect(
+      CreateBrowserWindowInputSchema.safeParse({
+        ...input,
+        extensionIds: ['bad\nid'],
+      }).success,
     ).toBe(false)
   })
 

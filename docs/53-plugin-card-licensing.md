@@ -66,7 +66,7 @@ offlineUntil, refreshAfter, revision, keyId, issuerId
 | `studio.window-sync`       | `window-sync`       |
 
 套餐 SKU 由 `<slug>-month`、`<slug>-quarter`、`<slug>-year` 组成（共 39 个启用 SKU，已全量同步至远端 D1）。
-插件门禁服务部署于 Cloudflare 账户 `bravesfly@hotmail.com`（`aad2ea366b599f9857806bc75d220e5f`）下的
+插件门禁服务部署于目标 Cloudflare 账户（`<cloudflare-account-id>`）下的
 `raccoon-plugin-license`，绑定自定义域名 `https://gate.ca-cqt.cfd`（D1 `raccoon-plugin-license`）。
 操作员发卡可使用本地交互式终端程序 `pnpm run gate:tui`（`tools/gate-issuer-tui/`，自动合并线上 `/v1/admin/products` 与本地新插件清单）或
 `apps/license-worker/scripts/issue-cards.mjs`；凭据与安全说明保存在仓库外的
@@ -175,8 +175,8 @@ Ed25519 设备签名密钥不能用于加密；若要封装给设备，需额外
 
 桌面端实验室受管浏览器（`CloakBrowser`、`AliasMode`、`ShardBrowser`、`Camoufox`）采用与插件门禁**完全独立**的第二套门禁工具：
 
-- **独立服务端与密钥**：源码位于 `apps/lab-license-worker/`，部署于同一 `bravesfly@hotmail.com`
-  （`aad2ea366b599f9857806bc75d220e5f`）账户下的独立 Worker `raccoon-lab-license`
+- **独立服务端与密钥**：源码位于 `apps/lab-license-worker/`，部署于同一目标 Cloudflare
+  （`<cloudflare-account-id>`）账户下的独立 Worker `raccoon-lab-license`
   （绑定自定义域名 `https://lab.ca-cqt.cfd`）与独立 D1 `raccoon-lab-license`，本机运维凭据存放于
   `~/.config/raccoon/lab-license-worker/`。验证码统一使用 `RLAB-` 前缀（与插件激活码 `RAC-` 隔离），预设支持
   `lab-trial-7d`、`lab-month`、`lab-quarter`、`lab-year` 以及本地 TUI（`tools/gate-issuer-tui`）按 `1–3650` 天签发自定义时长验证码。

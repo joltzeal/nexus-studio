@@ -35,6 +35,8 @@ const CAPABILITIES = {
   fingerprintSeed: true,
   kernelSelection: true,
   transfer: false,
+  bookmarks: true,
+  extensions: true,
 }
 
 const SHARD_CONNECTION: BrowserConnection = {

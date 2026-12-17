@@ -26,6 +26,10 @@ impl Artifacts {
         Ok(Self { root })
     }
 
+    pub(super) fn space_root(&self) -> Option<PathBuf> {
+        self.root.parent()?.parent().map(Path::to_path_buf)
+    }
+
     pub fn begin(&self, batch_id: &str) -> AgentResult<()> {
         uuid(batch_id)?;
         let directory = self.root.join(batch_id);

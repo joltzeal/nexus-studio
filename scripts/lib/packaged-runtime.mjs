@@ -27,6 +27,10 @@ export function resolvePackagedRuntime({ platform, bundlePath }) {
         bundlePath,
         'Contents/Resources/runtime/browser-runtime/dist/profile-runtime.js',
       ),
+      assistantModule: posix.join(
+        bundlePath,
+        'Contents/Resources/runtime/assistant-runtime/dist/worker.js',
+      ),
     }
   }
   if (platform === 'win32') {
@@ -40,6 +44,7 @@ export function resolvePackagedRuntime({ platform, bundlePath }) {
         bundlePath,
         'runtime/browser-runtime/dist/profile-runtime.js',
       ),
+      assistantModule: win32.join(bundlePath, 'runtime/assistant-runtime/dist/worker.js'),
     }
   }
   throw new Error(`Unsupported packaged runtime platform: ${platform}`)
@@ -116,6 +121,7 @@ export function verifyPackagedRuntime(
   }
   const preloadUrl = pathToFileURL(paths.networkPreload).href
   const browserUrl = pathToFileURL(paths.browserModule).href
+  const assistantUrl = pathToFileURL(paths.assistantModule).href
   const result = spawn(
     paths.node,
     [
@@ -123,7 +129,7 @@ export function verifyPackagedRuntime(
       preloadUrl,
       '--input-type=module',
       '-e',
-      `const runtime = await import(${JSON.stringify(browserUrl)}); await runtime.verifySdkDependencies(); console.log(${JSON.stringify(VERIFY_MARKER)})`,
+      `const runtime = await import(${JSON.stringify(browserUrl)}); await runtime.verifySdkDependencies(); const assistant = await import(${JSON.stringify(assistantUrl)}); if (typeof assistant.AssistantWorkerHost !== 'function') throw new Error('Missing AssistantWorkerHost'); console.log(${JSON.stringify(VERIFY_MARKER)})`,
     ],
     { encoding: 'utf8' },
   )

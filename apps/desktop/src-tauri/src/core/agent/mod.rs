@@ -13,6 +13,7 @@ mod observations;
 mod preflight;
 mod queries;
 mod recovery;
+mod report;
 mod retention;
 mod scheduling;
 mod schema;
@@ -20,6 +21,7 @@ mod service;
 mod settings;
 mod sql;
 mod store;
+mod warmup;
 mod workspace;
 
 pub use commands::*;

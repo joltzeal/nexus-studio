@@ -19,6 +19,8 @@ describe('packaged runtime paths', () => {
         '/Applications/Raccoon.app/Contents/Resources/runtime/browser-runtime/dist/network-preload.js',
       browserModule:
         '/Applications/Raccoon.app/Contents/Resources/runtime/browser-runtime/dist/profile-runtime.js',
+      assistantModule:
+        '/Applications/Raccoon.app/Contents/Resources/runtime/assistant-runtime/dist/worker.js',
     })
   })
 
@@ -32,6 +34,7 @@ describe('packaged runtime paths', () => {
       node: String.raw`C:\Program Files\Raccoon\node.exe`,
       networkPreload: String.raw`C:\Program Files\Raccoon\runtime\browser-runtime\dist\network-preload.js`,
       browserModule: String.raw`C:\Program Files\Raccoon\runtime\browser-runtime\dist\profile-runtime.js`,
+      assistantModule: String.raw`C:\Program Files\Raccoon\runtime\assistant-runtime\dist\worker.js`,
     })
   })
 })
@@ -45,6 +48,7 @@ describe('packaged runtime dependencies', () => {
         node: process.execPath,
         networkPreload: join(temporary, 'network-preload.mjs'),
         browserModule: join(temporary, 'profile-runtime.mjs'),
+        assistantModule: join(temporary, 'worker.mjs'),
       }
       writeFileSync(paths.networkPreload, '')
       writeFileSync(
@@ -53,6 +57,7 @@ describe('packaged runtime dependencies', () => {
           ${available ? '' : 'throw new Error("BROWSER_RUNTIME_DEPENDENCY_MISSING")'}
         }`,
       )
+      writeFileSync(paths.assistantModule, 'export class AssistantWorkerHost {}')
       try {
         const verify = () => verifyPackagedRuntime(paths, { platform: 'win32' })
         if (available) expect(verify).not.toThrow()
@@ -73,8 +78,14 @@ describe('packaged macOS signatures', () => {
       node: process.execPath,
       networkPreload: join(temporary, 'network-preload.js'),
       browserModule: join(temporary, 'profile-runtime.js'),
+      assistantModule: join(temporary, 'worker.js'),
     }
-    for (const path of [paths.appExecutable, paths.networkPreload, paths.browserModule]) {
+    for (const path of [
+      paths.appExecutable,
+      paths.networkPreload,
+      paths.browserModule,
+      paths.assistantModule,
+    ]) {
       writeFileSync(path, '')
     }
     const spawn = (command, args) => {
@@ -118,8 +129,14 @@ describe('packaged macOS signatures', () => {
       node: process.execPath,
       networkPreload: join(temporary, 'network-preload.js'),
       browserModule: join(temporary, 'profile-runtime.js'),
+      assistantModule: join(temporary, 'worker.js'),
     }
-    for (const path of [paths.appExecutable, paths.networkPreload, paths.browserModule]) {
+    for (const path of [
+      paths.appExecutable,
+      paths.networkPreload,
+      paths.browserModule,
+      paths.assistantModule,
+    ]) {
       writeFileSync(path, '')
     }
     const spawn = (command, args) => {
@@ -163,8 +180,14 @@ describe('packaged macOS signatures', () => {
       node: process.execPath,
       networkPreload: join(temporary, 'network-preload.js'),
       browserModule: join(temporary, 'profile-runtime.js'),
+      assistantModule: join(temporary, 'worker.js'),
     }
-    for (const path of [paths.appExecutable, paths.networkPreload, paths.browserModule]) {
+    for (const path of [
+      paths.appExecutable,
+      paths.networkPreload,
+      paths.browserModule,
+      paths.assistantModule,
+    ]) {
       writeFileSync(path, '')
     }
     const makeSpawn = (appEntitlementsOutput) => (command, args) => {

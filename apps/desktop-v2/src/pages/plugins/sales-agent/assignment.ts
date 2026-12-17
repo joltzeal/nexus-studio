@@ -157,6 +157,23 @@ export function listingProblems(draft: AgentDraft, product: Product): string[] {
   return issues
 }
 
+export function effectiveTargetUnavailable(
+  target: AgentTarget,
+  preset: AgentPreset,
+): string | null {
+  if (
+    target.account?.status === 'blocked' &&
+    (preset === 'inspect_accounts' || preset === 'warmup')
+  ) {
+    if (target.state === 'unknown' || target.state === 'missing')
+      return 'Profile状态未知或环境不可见，请先在Profile管理核对。'
+    if (target.state === 'starting' || target.state === 'stopping')
+      return 'Profile正在启停，请等待状态确认。'
+    return null
+  }
+  return target.unavailable
+}
+
 export function draftProblems(
   draft: AgentDraft,
   targets: readonly AgentTarget[],
@@ -166,8 +183,9 @@ export function draftProblems(
   const byId = new Map(targets.map((target) => [target.id, target]))
   for (const id of draft.windowIds) {
     const target = byId.get(id)
+    const unavailable = target ? effectiveTargetUnavailable(target, draft.preset) : null
     if (!target) issues.push(`Profile ${id} 不在当前列表中，请刷新核对。`)
-    else if (target.unavailable) issues.push(`${target.name}：${target.unavailable}`)
+    else if (unavailable) issues.push(`${target.name}：${unavailable}`)
     if (
       draft.preset === 'post_listing' &&
       !draft.products.some((product) => draft.assignments[product.id] === id)

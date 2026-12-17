@@ -304,7 +304,12 @@ fn ensure_scope_triggers(db: &mut Connection) -> Result<(), String> {
          DROP TRIGGER IF EXISTS window_group_scope_insert;
          DROP TRIGGER IF EXISTS window_group_scope_update;
          DROP TRIGGER IF EXISTS browser_proxy_reference_delete;
+         DROP TRIGGER IF EXISTS shardbrowser_profile_extensions_insert;
+         DROP TRIGGER IF EXISTS shardbrowser_profile_extensions_update;
          DROP TRIGGER IF EXISTS shardbrowser_extension_delete_referenced;
+         DROP TRIGGER IF EXISTS browser_profile_extensions_insert;
+         DROP TRIGGER IF EXISTS browser_profile_extensions_update;
+         DROP TRIGGER IF EXISTS browser_extension_delete_referenced;
          DROP TRIGGER IF EXISTS browser_profile_tags_insert;
          DROP TRIGGER IF EXISTS browser_profile_tags_update;
          DROP TRIGGER IF EXISTS browser_operation_tags_insert;
@@ -331,27 +336,187 @@ fn ensure_scope_triggers(db: &mut Connection) -> Result<(), String> {
                AND (json_extract(record_json,'$.payload.record.proxy_id')=OLD.id
                  OR json_extract(record_json,'$.payload.previous.proxy_id')=OLD.id))
            BEGIN SELECT RAISE(ABORT,'proxy is referenced'); END;
-         CREATE TRIGGER shardbrowser_extension_delete_referenced
-         BEFORE DELETE ON shardbrowser_extensions
+         CREATE TRIGGER browser_profile_extensions_insert
+         BEFORE INSERT ON profile_records
+         BEGIN
+           SELECT CASE
+             WHEN json_type(NEW.record_json,'$.extension_ids') IS NOT NULL
+               AND json_type(NEW.record_json,'$.extension_ids') NOT IN ('null','array')
+             THEN RAISE(ABORT,'invalid browser extension selection')
+             WHEN json_type(NEW.record_json,'$.extension_ids')='array'
+               AND json_array_length(NEW.record_json,'$.extension_ids') > 0
+               AND (
+                 json_extract(NEW.record_json,'$.binding.provider_id') NOT IN ('shardbrowser','cloakbrowser','aliasmode')
+                 OR (
+                   json_extract(NEW.record_json,'$.binding.provider_id')='aliasmode'
+                   AND json_extract(NEW.record_json,'$.settings.aliasEngine')='firefox'
+                 )
+               )
+             THEN RAISE(ABORT,'invalid browser extension selection')
+             WHEN EXISTS(
+               SELECT 1
+               FROM json_each(
+                 CASE WHEN json_type(NEW.record_json,'$.extension_ids')='array'
+                   THEN json_extract(NEW.record_json,'$.extension_ids')
+                   ELSE '[]'
+                 END
+               ) AS selected
+               WHERE selected.type <> 'text'
+                 OR NOT EXISTS(
+                   SELECT 1 FROM browser_extensions AS library
+                   WHERE library.id=selected.value
+                 )
+             )
+             THEN RAISE(ABORT,'invalid browser extension selection')
+             WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.extensions') IS NOT NULL
+               AND json_type(NEW.record_json,'$.settings.shardbrowser._meta.extensions') NOT IN ('null','array')
+             THEN RAISE(ABORT,'invalid ShardBrowser extension selection')
+             WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.extensions')='array'
+               AND json_array_length(NEW.record_json,'$.settings.shardbrowser._meta.extensions') > 0
+               AND json_extract(NEW.record_json,'$.binding.provider_id') <> 'shardbrowser'
+             THEN RAISE(ABORT,'invalid ShardBrowser extension selection')
+             WHEN EXISTS(
+               SELECT 1
+               FROM json_each(
+                 CASE WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.extensions')='array'
+                   THEN json_extract(NEW.record_json,'$.settings.shardbrowser._meta.extensions')
+                   ELSE '[]'
+                 END
+               ) AS selected
+               WHERE selected.type <> 'text'
+                 OR NOT EXISTS(
+                   SELECT 1 FROM browser_extensions AS library
+                   WHERE library.id=selected.value
+                 )
+             )
+             THEN RAISE(ABORT,'invalid ShardBrowser extension selection')
+           END;
+         END;
+         CREATE TRIGGER browser_profile_extensions_update
+         BEFORE UPDATE OF record_json ON profile_records
+         BEGIN
+           SELECT CASE
+             WHEN json_type(NEW.record_json,'$.extension_ids') IS NOT NULL
+               AND json_type(NEW.record_json,'$.extension_ids') NOT IN ('null','array')
+             THEN RAISE(ABORT,'invalid browser extension selection')
+             WHEN json_type(NEW.record_json,'$.extension_ids')='array'
+               AND json_array_length(NEW.record_json,'$.extension_ids') > 0
+               AND (
+                 json_extract(NEW.record_json,'$.binding.provider_id') NOT IN ('shardbrowser','cloakbrowser','aliasmode')
+                 OR (
+                   json_extract(NEW.record_json,'$.binding.provider_id')='aliasmode'
+                   AND json_extract(NEW.record_json,'$.settings.aliasEngine')='firefox'
+                 )
+               )
+             THEN RAISE(ABORT,'invalid browser extension selection')
+             WHEN EXISTS(
+               SELECT 1
+               FROM json_each(
+                 CASE WHEN json_type(NEW.record_json,'$.extension_ids')='array'
+                   THEN json_extract(NEW.record_json,'$.extension_ids')
+                   ELSE '[]'
+                 END
+               ) AS selected
+               WHERE selected.type <> 'text'
+                 OR NOT EXISTS(
+                   SELECT 1 FROM browser_extensions AS library
+                   WHERE library.id=selected.value
+                 )
+             )
+             THEN RAISE(ABORT,'invalid browser extension selection')
+             WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.extensions') IS NOT NULL
+               AND json_type(NEW.record_json,'$.settings.shardbrowser._meta.extensions') NOT IN ('null','array')
+             THEN RAISE(ABORT,'invalid ShardBrowser extension selection')
+             WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.extensions')='array'
+               AND json_array_length(NEW.record_json,'$.settings.shardbrowser._meta.extensions') > 0
+               AND json_extract(NEW.record_json,'$.binding.provider_id') <> 'shardbrowser'
+             THEN RAISE(ABORT,'invalid ShardBrowser extension selection')
+             WHEN EXISTS(
+               SELECT 1
+               FROM json_each(
+                 CASE WHEN json_type(NEW.record_json,'$.settings.shardbrowser._meta.extensions')='array'
+                   THEN json_extract(NEW.record_json,'$.settings.shardbrowser._meta.extensions')
+                   ELSE '[]'
+                 END
+               ) AS selected
+               WHERE selected.type <> 'text'
+                 OR NOT EXISTS(
+                   SELECT 1 FROM browser_extensions AS library
+                   WHERE library.id=selected.value
+                 )
+             )
+             THEN RAISE(ABORT,'invalid ShardBrowser extension selection')
+           END;
+         END;
+         CREATE TRIGGER browser_extension_delete_referenced
+         BEFORE DELETE ON browser_extensions
          WHEN EXISTS(
            SELECT 1 FROM profile_records AS profile,
-             json_each(profile.record_json,'$.settings.shardbrowser._meta.extensions') AS selected
-           WHERE profile.connection_id=OLD.connection_id
-             AND profile.provider_id='shardbrowser'
-             AND selected.value=OLD.id
+             json_each(
+               CASE WHEN json_type(profile.record_json,'$.extension_ids')='array'
+                 THEN json_extract(profile.record_json,'$.extension_ids')
+                 ELSE '[]'
+               END
+             ) AS selected
+           WHERE selected.value=OLD.id
          )
            OR EXISTS(
+             SELECT 1 FROM profile_records AS profile,
+               json_each(
+                 CASE WHEN json_type(profile.record_json,'$.settings.shardbrowser._meta.extensions')='array'
+                   THEN json_extract(profile.record_json,'$.settings.shardbrowser._meta.extensions')
+                   ELSE '[]'
+                 END
+               ) AS selected
+             WHERE selected.value=OLD.id
+           )
+           OR EXISTS(
              SELECT 1 FROM profile_secret_refs AS secret_ref
-               JOIN profile_records AS profile ON profile.id=secret_ref.profile_id
              WHERE secret_ref.kind='extension'
                AND secret_ref.ref_id=OLD.id
-               AND profile.connection_id=OLD.connection_id
            )
            OR EXISTS(
              SELECT 1 FROM browser_operations AS operation,
-               json_each(operation.record_json,'$.payload.record.settings.shardbrowser._meta.extensions') AS selected
-             WHERE operation.connection_id=OLD.connection_id
-               AND operation.phase NOT IN('committed','failed','cancelled')
+               json_each(
+                 CASE WHEN json_type(operation.record_json,'$.payload.record.extension_ids')='array'
+                   THEN json_extract(operation.record_json,'$.payload.record.extension_ids')
+                   ELSE '[]'
+                 END
+               ) AS selected
+             WHERE operation.phase NOT IN('committed','failed','cancelled')
+               AND selected.value=OLD.id
+           )
+           OR EXISTS(
+             SELECT 1 FROM browser_operations AS operation,
+               json_each(
+                 CASE WHEN json_type(operation.record_json,'$.payload.previous.extension_ids')='array'
+                   THEN json_extract(operation.record_json,'$.payload.previous.extension_ids')
+                   ELSE '[]'
+                 END
+               ) AS selected
+             WHERE operation.phase NOT IN('committed','failed','cancelled')
+               AND selected.value=OLD.id
+           )
+           OR EXISTS(
+             SELECT 1 FROM browser_operations AS operation,
+               json_each(
+                 CASE WHEN json_type(operation.record_json,'$.payload.record.settings.shardbrowser._meta.extensions')='array'
+                   THEN json_extract(operation.record_json,'$.payload.record.settings.shardbrowser._meta.extensions')
+                   ELSE '[]'
+                 END
+               ) AS selected
+             WHERE operation.phase NOT IN('committed','failed','cancelled')
+               AND selected.value=OLD.id
+           )
+           OR EXISTS(
+             SELECT 1 FROM browser_operations AS operation,
+               json_each(
+                 CASE WHEN json_type(operation.record_json,'$.payload.previous.settings.shardbrowser._meta.extensions')='array'
+                   THEN json_extract(operation.record_json,'$.payload.previous.settings.shardbrowser._meta.extensions')
+                   ELSE '[]'
+                 END
+               ) AS selected
+             WHERE operation.phase NOT IN('committed','failed','cancelled')
                AND selected.value=OLD.id
            )
          BEGIN SELECT RAISE(ABORT,'extension is referenced'); END;

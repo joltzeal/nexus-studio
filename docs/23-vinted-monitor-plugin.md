@@ -328,9 +328,9 @@ schemaVersion=2 包含 monitors、runs、items、sellers、proxies、defaultProx
 本次本地验证使用 Node 24.18.0 的直接工具入口：
 
 ```bash
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run plugins/vinted-monitor
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec eslint plugins/vinted-monitor --max-warnings 0
-rtk proxy env PATH="/Users/ameno/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec tsc --noEmit -p plugins/vinted-monitor/tsconfig.json
+rtk proxy env PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec vitest run plugins/vinted-monitor
+rtk proxy env PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec eslint plugins/vinted-monitor --max-warnings 0
+rtk proxy env PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH" pnpm_config_verify_deps_before_run=false pnpm exec tsc --noEmit -p plugins/vinted-monitor/tsconfig.json
 ```
 
 自动化测试使用假上游响应、临时私有文件、本机 HTTP/HTTPS/SOCKS 代理和专用测试证书，

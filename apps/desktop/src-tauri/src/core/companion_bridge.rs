@@ -2,7 +2,7 @@
 //! ShardBrowser extension. Keeps `--remote-debugging-port` disabled on manual
 //! Profile launches and leaves `--proxy-bypass-list=<-loopback>` untouched.
 
-use super::browser::provider::{BrowserError, BrowserProviderId, BrowserResult, ProxyMode};
+use super::browser::provider::{BrowserError, BrowserResult, ProxyMode};
 use super::browser::proxy_library::ProxyLibrary;
 use super::group_store::GroupStore;
 use super::plugin_host::PluginHost;
@@ -22,6 +22,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tauri::Manager;
@@ -115,13 +116,16 @@ fn run_stdio_relay() -> io::Result<()> {
     writer.flush()?;
 
     // Reader thread: TCP newline JSON -> Chromium 4-byte LE framed stdout
-    let reader_handle = std::thread::spawn(move || -> io::Result<()> {
+    let reader_handle = std::thread::spawn(move || {
         let mut reader = BufReader::new(stream);
         let mut stdout = io::stdout().lock();
         let mut line = Vec::new();
         loop {
             line.clear();
-            let read = reader.read_until(b'\n', &mut line)?;
+            let read = match reader.read_until(b'\n', &mut line) {
+                Ok(n) => n,
+                Err(_) => break,
+            };
             if read == 0 {
                 break;
             }
@@ -132,11 +136,16 @@ fn run_stdio_relay() -> io::Result<()> {
                 continue;
             }
             let len = (line.len() as u32).to_le_bytes();
-            stdout.write_all(&len)?;
-            stdout.write_all(&line)?;
-            stdout.flush()?;
+            if stdout.write_all(&len).is_err()
+                || stdout.write_all(&line).is_err()
+                || stdout.flush().is_err()
+            {
+                break;
+            }
         }
-        Ok(())
+        // Exit immediately when the Raccoon host closes or resets the TCP channel so Chromium
+        // observes `port.onDisconnect` right away instead of keeping a zombie stdin-blocked port.
+        std::process::exit(0);
     });
 
     // Main thread: Chromium 4-byte LE framed stdin -> TCP newline JSON
@@ -470,11 +479,16 @@ process.stdin.on('end', () => { sock.end(); });
 }
 
 impl CompanionBridge {
-    fn serve_connection(&self, stream: TcpStream) {
+    fn serve_connection(self: Arc<Self>, stream: TcpStream) {
+        // On macOS/BSD, accepted sockets inherit `O_NONBLOCK` from a non-blocking listener.
+        // Switch the per-connection stream back to blocking mode before reading so idle
+        // gaps between RPCs never trigger `WouldBlock` and silently drop the connection.
+        let _ = stream.set_nonblocking(false);
         let _ = stream.set_nodelay(true);
-        let Ok(mut writer) = stream.try_clone() else {
+        let Ok(writer_stream) = stream.try_clone() else {
             return;
         };
+        let writer = Arc::new(Mutex::new(writer_stream));
         let mut reader = BufReader::new(stream);
         let Some(first_line) = read_bounded_line(&mut reader) else {
             return;
@@ -491,33 +505,56 @@ impl CompanionBridge {
             return;
         };
 
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        const MAX_CONCURRENT_RPCS: usize = 8;
+
         while let Some(line) = read_bounded_line(&mut reader) {
             let Ok(req) = serde_json::from_str::<RpcRequest>(&line) else {
                 continue;
             };
-            let envelope = match self.handle_rpc(&admission, &req.method, &req.params) {
-                Ok(result) => RpcEnvelope {
-                    kind: "rpc-response",
-                    request_id: req.request_id,
-                    ok: true,
-                    result: Some(result),
-                    error: None,
-                },
-                Err(message) => RpcEnvelope {
+            if in_flight.fetch_add(1, Ordering::AcqRel) >= MAX_CONCURRENT_RPCS {
+                in_flight.fetch_sub(1, Ordering::AcqRel);
+                let busy = RpcEnvelope {
                     kind: "rpc-response",
                     request_id: req.request_id,
                     ok: false,
                     result: None,
-                    error: Some(message),
-                },
-            };
-            let Ok(encoded) = serde_json::to_string(&envelope) else {
+                    error: Some("当前窗口助手并发探测请求过多，请稍后重试".to_owned()),
+                };
+                write_rpc_envelope(&writer, &busy);
                 continue;
-            };
-            if writer.write_all(encoded.as_bytes()).is_err() || writer.write_all(b"\n").is_err() {
-                break;
             }
-            let _ = writer.flush();
+
+            let bridge = Arc::clone(&self);
+            let admission = admission.clone();
+            let writer = Arc::clone(&writer);
+            let in_flight = Arc::clone(&in_flight);
+            std::thread::spawn(move || {
+                struct InFlightGuard(Arc<AtomicUsize>);
+                impl Drop for InFlightGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::AcqRel);
+                    }
+                }
+                let _guard = InFlightGuard(in_flight);
+                let envelope = match bridge.handle_rpc(&admission, &req.method, &req.params) {
+                    Ok(result) => RpcEnvelope {
+                        kind: "rpc-response",
+                        request_id: req.request_id,
+                        ok: true,
+                        result: Some(result),
+                        error: None,
+                    },
+                    Err(message) => RpcEnvelope {
+                        kind: "rpc-response",
+                        request_id: req.request_id,
+                        ok: false,
+                        result: None,
+                        error: Some(message),
+                    },
+                };
+                write_rpc_envelope(&writer, &envelope);
+            });
         }
     }
 
@@ -553,6 +590,35 @@ impl CompanionBridge {
             "companion.profile.changeIp" => change_profile_ip(
                 &windows,
                 &host,
+                &admission.connection_id,
+                &admission.profile_id,
+            ),
+            "companion.payment.verify" => {
+                let gateway_raw = params.get("gateway").and_then(Value::as_str);
+                let mode = params
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("fast")
+                    .trim();
+                let gateway = super::payment_verify::PaymentGateway::parse(gateway_raw)
+                    .map_err(|e| e.message)?;
+                let out = super::payment_verify::verify_profile(
+                    &windows,
+                    &admission.connection_id,
+                    &admission.profile_id,
+                    gateway,
+                    mode,
+                )
+                .map_err(|e| e.message)?;
+                serde_json::to_value(out).map_err(|e| e.to_string())
+            }
+            "companion.who.networkProbe" => super::companion_who::run_network_probe(
+                &windows,
+                &admission.connection_id,
+                &admission.profile_id,
+            ),
+            "companion.who.trackerProbe" => super::companion_who::run_tracker_probe(
+                &windows,
                 &admission.connection_id,
                 &admission.profile_id,
             ),
@@ -680,10 +746,25 @@ fn str_param(params: &Value, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("缺少必要参数：{key}"))
 }
 
+fn write_rpc_envelope(writer: &Arc<Mutex<TcpStream>>, envelope: &RpcEnvelope) {
+    let Ok(encoded) = serde_json::to_string(envelope) else {
+        return;
+    };
+    if let Ok(mut guard) = writer.lock() {
+        let _ = guard.write_all(encoded.as_bytes());
+        let _ = guard.write_all(b"\n");
+        let _ = guard.flush();
+    }
+}
+
 fn read_bounded_line(reader: &mut BufReader<TcpStream>) -> Option<String> {
     let mut bytes = Vec::new();
     loop {
-        let available = reader.fill_buf().ok()?;
+        let available = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
         if available.is_empty() {
             return if bytes.is_empty() {
                 None
@@ -796,7 +877,7 @@ fn save_profile_changes(
         .get(profile_id)
         .map_err(|_| "读取当前窗口记录失败".to_owned())?;
     if record.binding.connection_id != connection_id
-        || record.binding.provider_id != BrowserProviderId::ShardBrowser
+        || !record.binding.provider_id.supports_chromium_extensions()
     {
         return Err("窗口归属校验失败".to_owned());
     }
@@ -834,6 +915,7 @@ fn save_profile_changes(
             color: record.color.clone(),
             pinned: Some(record.pinned),
             tag_ids: record.tag_ids.clone(),
+            extension_ids: record.extension_ids.clone(),
             proxy_mode: parsed_proxy.proxy_mode,
             proxy: parsed_proxy.proxy,
             proxy_id: parsed_proxy.proxy_id,
@@ -1177,6 +1259,7 @@ fn build_snapshot(
         "profile": {
             "id": record.id,
             "name": record.name,
+            "providerId": record.binding.provider_id,
             "color": record.effective_color(),
             "folderName": folder_name,
             "tags": tags,

@@ -2478,6 +2478,7 @@ fn draft_for_validation(
         color: input.color.clone(),
         pinned: input.pinned.unwrap_or(false),
         tag_ids: input.tag_ids.clone(),
+        extension_ids: input.extension_ids.clone(),
         binding: super::browser::provider::BrowserBinding {
             provider_id: target_provider_id,
             connection_id: target_connection_id.into(),
@@ -2611,6 +2612,7 @@ pub(crate) fn prepare(service: &WindowService, input: PrepareCopyInput) -> Brows
         color: source_color,
         pinned: Some(false),
         tag_ids: None,
+        extension_ids: None,
         proxy_mode: portable.proxy.mode,
         proxy: portable.proxy.proxy.clone(),
         proxy_id: portable.proxy.proxy_id.clone(),
@@ -3161,6 +3163,7 @@ mod tests {
             color: Some("#2563eb".into()),
             pinned: true,
             tag_ids: None,
+            extension_ids: None,
             binding: super::super::browser::provider::BrowserBinding {
                 provider_id: BrowserProviderId::ShardBrowser,
                 connection_id: "builtin-shardbrowser".into(),
@@ -3234,6 +3237,7 @@ mod tests {
             color: Some("#2563eb".into()),
             pinned: Some(false),
             tag_ids: None,
+            extension_ids: None,
             proxy_mode: ProxyMode::Direct,
             proxy: None,
             proxy_id: None,

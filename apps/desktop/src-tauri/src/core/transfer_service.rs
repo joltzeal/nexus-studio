@@ -1766,6 +1766,7 @@ if (action === 'validate-state') {{
             color: None,
             pinned: false,
             tag_ids: None,
+            extension_ids: None,
             binding: BrowserBinding {
                 provider_id: BrowserProviderId::CloakBrowser,
                 connection_id: BUILTIN_CONNECTION_ID.into(),
@@ -1804,6 +1805,7 @@ if (action === 'validate-state') {{
             color: record.color.clone(),
             pinned: Some(record.pinned),
             tag_ids: record.tag_ids.clone(),
+            extension_ids: record.extension_ids.clone(),
             proxy_mode: record.proxy_mode,
             proxy: record.proxy.clone(),
             proxy_id: record.proxy_id.clone(),
@@ -1825,6 +1827,7 @@ if (action === 'validate-state') {{
             color: None,
             pinned: false,
             tag_ids: None,
+            extension_ids: None,
             binding: BrowserBinding {
                 provider_id: provider,
                 connection_id: Uuid::new_v4().to_string(),

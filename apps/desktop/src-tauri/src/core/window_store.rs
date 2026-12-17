@@ -359,6 +359,8 @@ pub struct WindowRecord {
     pub pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_ids: Option<Vec<String>>,
     pub binding: BrowserBinding,
     pub binary_path: Option<PathBuf>,
     pub kernel_version: Option<String>,
@@ -422,6 +424,39 @@ impl WindowRecord {
                 .map(str::to_owned)
                 .collect(),
         )
+    }
+
+    pub fn supports_chromium_extensions(&self) -> bool {
+        match self.binding.provider_id {
+            BrowserProviderId::ShardBrowser | BrowserProviderId::CloakBrowser => true,
+            BrowserProviderId::AliasMode => {
+                self.settings.alias_engine.as_deref() != Some("firefox")
+            }
+            _ => false,
+        }
+    }
+
+    pub fn supports_chromium_bookmarks(&self) -> bool {
+        self.supports_chromium_extensions()
+    }
+
+    pub fn effective_extension_ids(&self) -> Vec<String> {
+        if let Some(ids) = &self.extension_ids {
+            return ids.clone();
+        }
+        self.settings
+            .shardbrowser
+            .as_ref()
+            .and_then(|value| value.pointer("/_meta/extensions"))
+            .and_then(Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -1568,6 +1603,13 @@ pub fn validate_draft(record: &WindowRecord) -> Result<(), StoreError> {
             return Err(StoreError::InvalidSettings);
         }
     }
+    if let Some(extension_ids) = &record.extension_ids {
+        let normalized = super::shardbrowser_extensions::validate_id_list(extension_ids)
+            .map_err(|_| StoreError::InvalidSettings)?;
+        if !normalized.is_empty() && !record.supports_chromium_extensions() {
+            return Err(StoreError::InvalidSettings);
+        }
+    }
     let builtin = record.binding.provider_id.is_managed();
     let max_name_length = if builtin { 40 } else { 100 };
     if record.name.trim().is_empty()
@@ -2241,21 +2283,13 @@ fn sync_secret_refs(
         )
         .map_err(|_| StoreError::Io)?;
     }
-    if let Some(extensions) = record
-        .settings
-        .shardbrowser
-        .as_ref()
-        .and_then(|value| value.pointer("/_meta/extensions"))
-        .and_then(Value::as_array)
-    {
-        for ext in extensions.iter().filter_map(Value::as_str) {
-            if !ext.is_empty() {
-                tx.execute(
-                    "INSERT OR IGNORE INTO profile_secret_refs(profile_id,kind,ref_id) VALUES(?1,'extension',?2)",
-                    params![record.id, ext],
-                )
-                .map_err(|_| StoreError::Io)?;
-            }
+    for ext in record.effective_extension_ids() {
+        if !ext.is_empty() {
+            tx.execute(
+                "INSERT OR IGNORE INTO profile_secret_refs(profile_id,kind,ref_id) VALUES(?1,'extension',?2)",
+                params![record.id, ext],
+            )
+            .map_err(|_| StoreError::Io)?;
         }
     }
     Ok(())
