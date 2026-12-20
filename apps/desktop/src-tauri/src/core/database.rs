@@ -24,6 +24,24 @@ struct InitializedDatabase {
 
 static INITIALIZED_DATABASES: OnceLock<Mutex<HashMap<PathBuf, InitializedDatabase>>> =
     OnceLock::new();
+static INIT_SERIALIZER: OnceLock<Mutex<()>> = OnceLock::new();
+
+pub(crate) fn record_initialized_database(path: &Path, db: &Connection) {
+    if let (Some((key, stamp)), Some(schema_version)) =
+        (database_stamp(path), current_schema_version(db))
+        && let Ok(mut cache) = INITIALIZED_DATABASES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+    {
+        cache.insert(
+            key,
+            InitializedDatabase {
+                stamp,
+                schema_version,
+            },
+        );
+    }
+}
 
 fn database_stamp(path: &Path) -> Option<(PathBuf, DatabaseStamp)> {
     let metadata = std::fs::metadata(path).ok()?;
@@ -100,6 +118,27 @@ pub fn open_database(path: &Path) -> Result<Connection, String> {
         && cache.get(key)
             == Some(&InitializedDatabase {
                 stamp: stamp.clone(),
+                schema_version,
+            })
+    {
+        drop(cache);
+        validate_sort_sequence(&db)?;
+        return Ok(db);
+    }
+
+    let _init_guard = INIT_SERIALIZER
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    if let (Some((key, stamp)), Some(schema_version)) =
+        (database_stamp(path), current_schema_version(&db))
+        && let Ok(cache) = INITIALIZED_DATABASES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+        && cache.get(&key)
+            == Some(&InitializedDatabase {
+                stamp,
                 schema_version,
             })
     {
@@ -233,20 +272,7 @@ pub fn open_database(path: &Path) -> Result<Connection, String> {
             }
         }
     }
-    if let (Some((key, stamp)), Some(schema_version)) =
-        (database_stamp(path), current_schema_version(&db))
-        && let Ok(mut cache) = INITIALIZED_DATABASES
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-    {
-        cache.insert(
-            key,
-            InitializedDatabase {
-                stamp,
-                schema_version,
-            },
-        );
-    }
+    record_initialized_database(path, &db);
     Ok(db)
 }
 

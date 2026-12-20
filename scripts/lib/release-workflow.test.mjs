@@ -31,6 +31,8 @@ describe('desktop release workflow', () => {
     expect(workflow).toContain('pnpm rust:test')
     expect(workflow).toContain('pnpm rust:lint')
     expect(workflow).toContain('Verify staged runtime')
+    expect(workflow).toContain('Swatinem/rust-cache@v2')
+    expect(ciWorkflow).toContain('Swatinem/rust-cache@v2')
     expect(workflow).toContain('Verify signed macOS runtime')
   })
 
@@ -47,7 +49,7 @@ describe('desktop release workflow', () => {
 
   it('publishes only after all desktop artifacts are packaged', () => {
     const publish = workflow.split('  publish:\n')[1]
-    expect(publish).toContain('needs: [package]')
+    expect(publish).toContain('needs: [package, verify]')
     expect(publish).toMatch(
       /gh release edit "\$RELEASE_TAG" --draft=false --latest(?:\s|$)/,
     )

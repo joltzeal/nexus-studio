@@ -111,6 +111,7 @@ impl AgentStore {
              COMMIT;",
         ).map_err(storage_error)?;
         super::schema::initialize(&db)?;
+        crate::core::database::record_initialized_database(&store.path, &db);
         Ok(store)
     }
 

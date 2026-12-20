@@ -1,7 +1,7 @@
 {
   "name": "@raccoon/desktop-v2",
   "private": true,
-  "version": "0.2.33",
+  "version": "0.2.34",
   "type": "module",
   "scripts": {
     "desktop:dev": "pnpm --filter @nexus/contracts build && pnpm --filter @nexus/assistant-runtime build && pnpm --filter @nexus/desktop exec tauri dev --config src-tauri/tauri.v2.conf.json",

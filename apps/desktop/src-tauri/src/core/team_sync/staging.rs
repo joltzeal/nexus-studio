@@ -160,6 +160,7 @@ impl SpaceSyncStore {
     pub fn open(db_path: PathBuf) -> Result<Self, String> {
         let db = open_database(&db_path)?;
         ensure_sync_tables(&db)?;
+        super::super::database::record_initialized_database(&db_path, &db);
         Ok(Self { db_path })
     }
 
@@ -170,6 +171,7 @@ impl SpaceSyncStore {
     fn conn(&self) -> Result<Connection, String> {
         let db = open_database(&self.db_path)?;
         ensure_sync_tables(&db)?;
+        super::super::database::record_initialized_database(&self.db_path, &db);
         Ok(db)
     }
 

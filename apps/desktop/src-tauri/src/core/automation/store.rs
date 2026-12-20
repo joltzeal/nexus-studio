@@ -86,6 +86,9 @@ impl AutomationStore {
             modules_dir,
         };
         store.ensure_schema()?;
+        if let Ok(db) = store.database() {
+            crate::core::database::record_initialized_database(&path, &db);
+        }
         std::fs::create_dir_all(&store.modules_dir).map_err(storage_error)?;
         Ok(store)
     }

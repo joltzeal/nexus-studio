@@ -931,6 +931,32 @@ fn concurrent_batch_creation_cannot_assign_the_same_product_twice() {
 }
 
 #[test]
+fn concurrent_open_database_after_agent_schema_never_races_ddl() {
+    let (temp, store) = fixture();
+    crate::core::database::invalidate_database_cache(&temp.path().join("agent.sqlite"));
+    let barrier = Arc::new(std::sync::Barrier::new(9));
+    let mut threads = Vec::new();
+    for _ in 0..8 {
+        let store = store.clone();
+        let barrier = Arc::clone(&barrier);
+        threads.push(std::thread::spawn(move || {
+            barrier.wait();
+            let listed = store.list(&PageInput {
+                page: 1,
+                page_size: 20,
+            });
+            let opened = store.open();
+            assert!(listed.is_ok(), "concurrent list failed: {listed:?}");
+            assert!(opened.is_ok(), "concurrent open failed: {opened:?}");
+        }));
+    }
+    barrier.wait();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+#[test]
 fn skipped_products_without_intent_can_be_reassigned_after_the_actor_stops() {
     let (_temp, store) = fixture();
     let mut snap = snapshot();

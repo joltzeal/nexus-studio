@@ -100,8 +100,8 @@ Tauri updater 使用独立签名密钥；0.2 启动后静默检查并在后台�
 打包可仅关闭更新产物生成，应用内更新仍使用相同的公钥和地址。
 安装前要求停止所有运行中的窗口。发行工作流当前用 `tauri.v2.conf.json` 与 `tauri.release.v2.conf.json` 构建 0.2，
 矩阵覆盖 macOS arm64、macOS x64 与 Windows x64（`x86_64-pc-windows-msvc`），并生成 updater 清单与签名产物。
-GitHub Actions 打包时使用 ThinLTO 和 16 个 Rust 代码生成单元，以减少正式编译耗时。
-各目标执行原生回归、Clippy 和包内运行时验证，完成后才公开 Release。
+GitHub Actions 打包时使用 ThinLTO、16 个 Rust 代码生成单元、`Swatinem/rust-cache` 依赖缓存与仅保留 `rlib` 的桌面库目标，以减少正式编译耗时。
+`package`（三平台打包）与 `verify`（macOS / Windows 原生回归测试与 Clippy）并行执行，全部通过后才公开 Release。
 新 v2 updater 使用独立 `raccoon-v2` 通道地址
 （`releases/download/raccoon-v2/latest.json`）、独立 `raccoon://` Deep Link scheme
 及独立 Windows 升级标识（`windows.v2.nsi`）。完整打包成功后，发布工作流公开版本化 0.2

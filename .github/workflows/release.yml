@@ -13,6 +13,7 @@ env:
     - 邮箱工作台重构：新增默认三栏式「收件箱」（宽栏二级下钻、多维度筛选、列表「全部已读」、Outlook Graph 本地已读水位线）与万级虚拟化「邮箱管理」双模式切换；重写无脚本沙箱 `iframe` 邮件渲染器（支持原生划选复制、外部链接打开、远程追踪图拦截与主题/纸面切换，更新 WebView `frame-src` CSP），扩展 Gmail OAuth / Outlook / 通用 IMAP+SMTP 界面适配。
     - 工作台 AI 助手增强：新增全屏独立工作台页面与检视面板、子代理编排（`subagents`）、定时任务调度器（`scheduler`）、Webhook 触发器、联网搜索/抓取与表格计算工具集（`@nexus/assistant-runtime` 同步升级）。
     - Sales Agent 与侧边栏导航升级：补齐原生账号管理、站点市场、排程调度与店铺/商品/消息面板；新增左侧全域导航栏（`DomainRail`）、插件侧边栏快捷项面板及 Profile 缓存数据清理能力；同步完善虚拟卡契约字段。
+    - 稳定性与构建加速：修复 `open_database` 并发 DDL 初始化竞争（导致 `macos-15-intel` 并发建批测试偶发 `STORAGE_ERROR`），并为远程发行引入 `Swatinem/rust-cache@v2`、单 `rlib` 桌面构建目标及 `package`/`verify` 并行门禁。
     - 插件包独立发布至 R2，应用安装包不内置插件。
 
     安装包包含 macOS（Apple Silicon / Intel）与 Windows x64，尚未公证或代码签名；更新包继续使用固定签名公钥校验。
@@ -71,6 +72,11 @@ jobs:
           cache: pnpm
       - name: Install Rust toolchain
         run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'apps/desktop/src-tauri -> target'
+          shared-key: 'release-${{ matrix.target }}'
+          cache-on-failure: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:v2
         env:
@@ -91,14 +97,11 @@ jobs:
           else
             test -f "apps/desktop/src-tauri/binaries/node-${{ matrix.target }}"
           fi
-      - name: Run native regression tests
-        run: pnpm rust:test
-      - name: Check native formatting and lint
-        run: pnpm rust:lint
       - uses: tauri-apps/tauri-action@v0
         env:
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_DEBUG: 'false'
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
@@ -119,9 +122,49 @@ jobs:
         if: runner.os == 'macOS'
         run: pnpm run runtime:verify-packaged apps/desktop/src-tauri/target/release/bundle/macos/Raccoon.app
 
+  verify:
+    if: github.repository == 'joltzeal/nexus-studio'
+    needs: [prepare]
+    env:
+      RUST_BACKTRACE: 1
+      RUST_TEST_NOCAPTURE: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.17.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'apps/desktop/src-tauri -> target'
+          shared-key: 'verify-${{ runner.os }}'
+          cache-on-failure: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:v2
+      - name: Verify Windows packaged runtime
+        if: runner.os == 'Windows'
+        run: pnpm runtime:stage
+      - name: Restore development dependencies after production runtime deploy
+        if: runner.os == 'Windows'
+        run: pnpm install --frozen-lockfile --prod=false
+      - name: Run native regression tests
+        run: pnpm rust:test
+      - name: Check native formatting and lint
+        run: pnpm rust:lint
+
   publish:
     if: github.repository == 'joltzeal/nexus-studio'
-    needs: [package]
+    needs: [package, verify]
     runs-on: ubuntu-latest
     steps:
       - name: Publish completed release

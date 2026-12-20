@@ -56,6 +56,11 @@ jobs:
           cache: pnpm
       - name: Install the project Rust toolchain
         run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'apps/desktop/src-tauri -> target'
+          shared-key: 'verify-${{ runner.os }}'
+          cache-on-failure: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:v2
       - name: Verify Windows packaged runtime

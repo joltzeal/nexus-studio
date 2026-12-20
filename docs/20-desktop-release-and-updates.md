@@ -1,5 +1,9 @@
 # 桌面发行与应用内更新
 
+## 0.2.34 修复并发建库触发器竞争并大幅缩短远程发行构建耗时（2026-12-21）
+
+`v0.2.33` 在 GitHub Actions 中通过了 `Foundation quality` 全部 3 项任务及 `package (windows-latest)`、`package (macos-latest)`，仅在 `package (macos-15-intel)` 的 `concurrent_batch_creation_cannot_assign_the_same_product_twice` 用例因 `open_database` 并发 DDL 初始化竞争（`AgentStore` / `AutomationStore` / `SpaceSyncStore` 追加建表后未同步更新 `INITIALIZED_DATABASES` 缓存）出现偶发 `STORAGE_ERROR` 而未公开 Release。主程序升级至 `0.2.34`：在 `database.rs` 中增加 `INIT_SERIALIZER` 串行化初始化锁与双检缓存，并在 `AgentStore`、`AutomationStore` 与 `SpaceSyncStore` 建表后同步调用 `record_initialized_database`，新增 8 线程并发建库回归测试；同时完成 4 项远程构建提速改造：① 为 `release.yml` 与 `ci.yml` 接入 `Swatinem/rust-cache@v2` 缓存 Rust 依赖；② 将 `Cargo.toml` 的 `crate-type` 从 `["staticlib", "cdylib", "rlib"]` 精简为仅桌面端使用的 `["rlib"]`，消除无用的 483 MB 静态库与动态库 ThinLTO 编译；③ 为 `dev`/`test` 外部依赖关闭调试符号并设为 `line-tables-only`；④ 将 `release.yml` 拆分为并行的 `package`（三平台打包）与 `verify`（macOS / Windows 回归测试与 Clippy）任务，`publish` 等待两者全部通过后发布。
+
 ## 0.2.33 邮箱三栏收件箱与沙箱渲染器、AI 助手全屏工作台及侧栏全域导航（2026-12-21）
 
 桌面主程序升级至 `0.2.33`：重构邮箱工作台为默认三栏式「收件箱」（宽栏二级下钻、多维度筛选、列表「全部已读」、Outlook Graph 本地已读水位线、统一输入框语义边框与移除行首色条）与保留万级虚拟列表的「邮箱管理」双模式；彻底重写无脚本沙箱 `iframe` 邮件渲染器（原生划选复制、外部链接打开、远程追踪图拦截与主题/纸面切换，并同步更新 `tauri.v2.conf.json` 的 `frame-src` CSP）；扩展 Gmail OAuth / Outlook / 通用 IMAP+SMTP 界面适配。工作台 AI 助手新增全屏独立工作台与检视面板、子代理编排、定时任务调度器、Webhook 触发器、联网搜索/抓取与表格计算工具（`@nexus/assistant-runtime` 同步升级）。Sales Agent 补齐原生账号管理、站点市场、排程调度与店铺/商品/消息面板；左侧新增全域导航栏（`DomainRail`）、插件侧边栏快捷项面板与 Profile 缓存数据清理能力，并完善虚拟卡契约字段。同时清理 `check-classes`、`check-i18n`、Prettier 及 Rust Clippy 全部门禁问题，先在本机完成运行时重装与 `Raccoon_0.2.33_aarch64.dmg`（ad-hoc 签名、未公证）打包及 `runtime:verify-packaged` 校验，三平台正式安装包与 `raccoon-v2` 自动更新清单由 GitHub Actions 在 `v0.2.33` 标签全部门禁通过后构建并发布。
