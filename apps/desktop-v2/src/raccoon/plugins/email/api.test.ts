@@ -70,7 +70,7 @@ test('validates mailbox lists and sanitizes unsafe error text', async () => {
   const result = await api.listMailboxes({ page: 1, pageSize: 20 })
   assert.equal(
     result.items[0]?.lastError,
-    '无法连接 Microsoft 服务，请检查本机网络后重试。',
+    '无法连接邮箱服务，请检查本机网络后重试。',
   )
   assert.equal(JSON.stringify(result).includes('token=secret'), false)
   assert.equal(JSON.stringify(result).includes('应用代理'), false)

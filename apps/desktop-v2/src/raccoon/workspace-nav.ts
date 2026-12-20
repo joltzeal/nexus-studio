@@ -5,6 +5,7 @@ import { cancelDetailNavigation } from './plugins/detail-navigation'
 import { usePluginCatalog } from './plugins/catalog'
 import { useAttachProfiles } from './attach/store'
 import { useProfileCopy } from './profile-copy/store'
+import { useProfileClearData } from './profile-clear-data/store'
 import {
   connectionSupportsChromiumBookmarks,
   connectionSupportsChromiumExtensions,
@@ -21,6 +22,7 @@ export async function selectNativeWorkspace(
   cancelDetailNavigation()
   useAttachProfiles.getState().close()
   useProfileCopy.getState().close()
+  useProfileClearData.getState().close()
   await workspace.select(id)
   if (workspace.state.connectionId !== id) return false
   const targetConnection = workspace.state.connections.find((row) => row.id === id)

@@ -43,6 +43,7 @@ const SUPPORTED = new Set([
   'profile.arrangeDiagonal',
   'profile.clearCookies',
   'profile.clearCache',
+  'profile.clearLocalData',
   'profile.resetClosingState',
   'profile.editView',
   'app.newFolder',
@@ -180,6 +181,7 @@ const SHARDBROWSER_ONLY_COMMANDS = new Set([
   'profile.import',
   'profile.regenerate',
   'profile.saveAsTemplate',
+  'profile.clearLocalData',
 ])
 
 export function nativeCommandVisible(command: Command): boolean {
@@ -195,6 +197,7 @@ export function nativeCommandVisible(command: Command): boolean {
   const provider = connection?.providerId
   if (PASSWORD_COMMANDS.has(command.id)) return provider === 'shardbrowser'
   if (command.id === 'profile.saveAsTemplate') return provider === 'shardbrowser'
+  if (command.id === 'profile.clearLocalData') return provider === 'shardbrowser'
   if (command.id === 'profile.startHeadless')
     return (
       provider === 'bitbrowser' ||
@@ -350,7 +353,11 @@ export function nativeCommandReason(command: Command, subject: Subject): string 
   }
   if (profiles.some((row) => workspace.state.busy.has(row.id)))
     return t('raccoon.rowActions.busy')
-  if (command.id === 'profile.saveAsTemplate' && profiles.some((row) => row.protected))
+  if (
+    (command.id === 'profile.saveAsTemplate' ||
+      command.id === 'profile.clearLocalData') &&
+    profiles.some((row) => row.protected)
+  )
     return t('raccoon.presets.removePasswordFirst')
   if (
     [
@@ -358,6 +365,7 @@ export function nativeCommandReason(command: Command, subject: Subject): string 
       'profile.importCookies',
       'profile.clearCookies',
       'profile.clearCache',
+      'profile.clearLocalData',
       'profile.setPassword',
       'profile.changePassword',
       'profile.removePassword',

@@ -95,12 +95,21 @@ impl AgentService {
                 payload,
                 started + Duration::from_millis(request.deadline_ms),
             ),
-            "agent.warmup.run" => self.run_warmup_bridge(
+            "agent.warmup.run" => self.run_script_bridge(
                 &caller,
                 &job,
                 &guard,
                 payload,
                 started + Duration::from_millis(request.deadline_ms),
+                false,
+            ),
+            "agent.script.execute" => self.run_script_bridge(
+                &caller,
+                &job,
+                &guard,
+                payload,
+                started + Duration::from_millis(request.deadline_ms),
+                true,
             ),
             "agent.artifact.read" => {
                 fields(payload, &["artifactId", "offset", "length"])?;
@@ -195,6 +204,25 @@ impl AgentService {
                 )
             }
             "agent.plugin.call" => self.plugin_route(&caller, &job, payload),
+            "agent.storefront.sync" => {
+                fields(
+                    payload,
+                    &[
+                        "platform",
+                        "observedAt",
+                        "profile",
+                        "listings",
+                        "listingsComplete",
+                        "conversations",
+                        "messages",
+                    ],
+                )?;
+                if canonical(payload).len() > 768 * 1024 {
+                    return Err(invalid("Storefront sync payload exceeds its budget"));
+                }
+                self.recheck(&caller, scope)?;
+                self.store.storefront_sync(&job, payload)
+            }
             _ => Err(denied("Host method is outside the Agent gateway allowlist")),
         }
     }
@@ -426,11 +454,12 @@ impl AgentService {
                 }
                 let (mut account, origin, session) =
                     self.account_snapshot_projection(&scope.window_id)?;
-                if account["accountId"] != job.snapshot.account["accountId"]
-                    || account["platformUserId"] != job.snapshot.account["platformUserId"]
-                    || origin != job.snapshot.platform_origin
-                    || account["bindingRevision"] != job.snapshot.account["bindingRevision"]
-                {
+                if !super::service::account_identity_compatible(
+                    &job.snapshot.account,
+                    &account,
+                    &job.snapshot.platform_origin,
+                    &origin,
+                ) {
                     return Err(denied("Account identity changed after job creation"));
                 }
                 account["observation"] = Value::Null;
@@ -442,38 +471,37 @@ impl AgentService {
                 self.verify_binding(&job.snapshot)?;
                 self.verify_account(&job.snapshot, true)?;
                 self.recheck(caller, scope)?;
-                // Persist the fenced reservation intent before collection is authorized.
+                // Built-in SQLite ownership: reserve directly without bouncing across plugins.
+                let binding_rev = job.snapshot.account["bindingRevision"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned();
+                let account_id = job.snapshot.account_id()?.to_owned();
+                let reply = json!({
+                    "operationId": input.get("operationId").cloned().unwrap_or(Value::Null),
+                    "accountId": account_id,
+                    "windowId": scope.window_id,
+                    "bindingRevision": binding_rev,
+                    "sequence": super::now_ms(),
+                    "storageDurable": true,
+                });
                 self.store
                     .reserve_observation(scope, &caller.generation, input, None)?;
-                let reply = self
-                    .host()?
-                    .call(
-                        plugin,
-                        Capability::AccountPool,
-                        method,
-                        input.clone(),
-                        Duration::from_secs(30),
-                    )
-                    .map_err(host_error)?;
                 self.store
                     .reserve_observation(scope, &caller.generation, input, Some(&reply))?;
                 Ok(reply)
             }
             ("studio.vinted-accounts", "account.pool", "vinted.accounts.observations.record") => {
                 self.verify_binding(&job.snapshot)?;
-                self.verify_account(&job.snapshot, true)?;
+                let live_identity = self.verify_account_live_identity(&job.snapshot, true)?;
                 self.recheck(caller, scope)?;
-                self.record_account_observation(scope, &caller.generation, input, || {
-                    self.host()?
-                        .call(
-                            plugin,
-                            Capability::AccountPool,
-                            method,
-                            input.clone(),
-                            Duration::from_secs(30),
-                        )
-                        .map_err(host_error)
-                })
+                self.record_account_observation_with_identity(
+                    scope,
+                    &caller.generation,
+                    input,
+                    live_identity.as_deref(),
+                    || self.store.record_observation_local(job, input),
+                )
             }
             ("studio.products", "product.catalog", "products.publications.record") => {
                 let operation = self.store.require_publication(scope, input)?;
@@ -519,6 +547,7 @@ impl AgentService {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn record_account_observation(
         &self,
         scope: &AgentScope,
@@ -526,8 +555,25 @@ impl AgentService {
         input: &Value,
         persist_account: impl FnOnce() -> AgentResult<Value>,
     ) -> AgentResult<Value> {
+        self.record_account_observation_with_identity(
+            scope,
+            generation,
+            input,
+            None,
+            persist_account,
+        )
+    }
+
+    pub(super) fn record_account_observation_with_identity(
+        &self,
+        scope: &AgentScope,
+        generation: &str,
+        input: &Value,
+        live_identity: Option<&str>,
+        persist_account: impl FnOnce() -> AgentResult<Value>,
+    ) -> AgentResult<Value> {
         self.store
-            .observation_record_intent(scope, generation, input)
+            .observation_record_intent_with_identity(scope, generation, input, live_identity)
             .map_err(|failure| {
                 if failure.halt_dispatch {
                     self.storage_halted.store(true, Ordering::Release);

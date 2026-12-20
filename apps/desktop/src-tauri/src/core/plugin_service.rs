@@ -449,17 +449,7 @@ pub(crate) fn webview_method_capability(
     ) {
         return Err("Agent execution and confirmed observations/publications require the native scoped gateway".into());
     }
-    if capability == Capability::SalesAgent
-        && !matches!(
-            method,
-            "salesAgent.settings.get"
-                | "salesAgent.settings.save"
-                | "salesAgent.models.test"
-                | "configuration.export"
-                | "configuration.validate"
-                | "configuration.import"
-        )
-    {
+    if capability == Capability::SalesAgent {
         return Err("Ecom Agent method is not available through the WebView".into());
     }
     if capability == Capability::ProxyProvider && method == "proxy.resolve" {
@@ -745,7 +735,7 @@ mod tests {
                 assert!(webview_capability(&input(method, capability)).is_err());
             }
         }
-        assert!(webview_capability(&input("salesAgent.settings.get", "sales.agent")).is_ok());
+        assert!(webview_capability(&input("salesAgent.settings.get", "sales.agent")).is_err());
     }
 
     #[test]
@@ -785,14 +775,10 @@ mod tests {
             (Capability::SalesAgent, "salesAgent.jobs.step"),
             (Capability::SalesAgent, "salesAgent.settings.get"),
         ] {
-            if cap == Capability::SalesAgent && method == "salesAgent.settings.get" {
-                assert!(automation_http_method_capability(cap, method).is_ok());
-            } else {
-                assert!(
-                    automation_http_method_capability(cap, method).is_err(),
-                    "expected {method} to be rejected"
-                );
-            }
+            assert!(
+                automation_http_method_capability(cap, method).is_err(),
+                "expected {method} to be rejected"
+            );
         }
         for (cap, method) in [
             (Capability::EmailProvider, "email.accounts.list"),

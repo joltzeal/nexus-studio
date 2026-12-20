@@ -41,16 +41,32 @@ function createFakeApi() {
     deleteProvider: async () => {},
     testProvider: async () => ({ ok: true, latencyMs: 5, message: 'ok' }),
     fetchProviderModels: async () => [],
+    transcribeAudio: async () => ({
+      text: '测试语音转写',
+      durationMs: 120,
+      modelId: 'whisper-1',
+      providerName: 'OpenAI',
+    }),
     getSettings: async () => defaultAssistantSettings(),
-    saveSettings: async (input) => ({ ...input, updatedAt: Date.now() }),
+    saveSettings: async (input) => ({
+      ...defaultAssistantSettings(),
+      ...input,
+      webSearchProvider: input.webSearchProvider ?? 'builtin',
+      webFetchEnabled: input.webFetchEnabled ?? true,
+      updatedAt: Date.now(),
+    }),
     getStorageStats: async () => ({
       dbPath: '/tmp/assistant.sqlite',
       dbBytes: 1024,
       attachmentsDir: '/tmp/att',
       attachmentsBytes: 0,
+      exportsDir: '/tmp/exports',
+      exportsBytes: 0,
       sessionCount: 1,
       messageCount: 0,
       auditLogCount: 0,
+      memoryCount: 0,
+      scheduleCount: 0,
     }),
     clearHistory: async () => {},
     listSessions: async () => [session],
@@ -62,6 +78,7 @@ function createFakeApi() {
       session,
       messages: [],
       pendingApprovals: [],
+      plan: [],
     }),
     startRun: async (input, onEvent) => {
       startRunInputs.push(input)
@@ -109,6 +126,7 @@ function createFakeApi() {
     saveAttachment: async (input) => ({
       id: 'att-1',
       sessionId: input.sessionId,
+      kind: input.kind ?? (input.mimeType.startsWith('image/') ? 'image' : 'file'),
       mimeType: input.mimeType,
       byteSize: 128,
       name: input.name ?? null,
@@ -118,6 +136,7 @@ function createFakeApi() {
       meta: {
         id,
         sessionId: 'sess-1',
+        kind: 'image',
         mimeType: 'image/png',
         byteSize: 128,
         createdAt: 1200,
@@ -174,6 +193,97 @@ function createFakeApi() {
       ],
     }),
     listMcpTools: async () => [],
+    openExport: async () => {},
+    revealExport: async () => {},
+    listExports: async () => [],
+    previewExport: async (relPath) => ({
+      fileName: relPath,
+      relPath,
+      format: 'markdown',
+      kind: 'text',
+      text: '# Sample report',
+      truncated: false,
+    }),
+    deleteExport: async () => {},
+    attachExportToSession: async (relPath, sessionId) => ({
+      id: `att-${relPath}`,
+      sessionId,
+      kind: 'file',
+      mimeType: 'text/markdown',
+      byteSize: 256,
+      name: relPath,
+      createdAt: 1500,
+    }),
+    exportSessionMarkdown: async (sessionId) => ({
+      fileName: `${sessionId}.md`,
+      relPath: `1797500000000-${sessionId}.md`,
+      format: 'markdown',
+      byteSize: 512,
+      modifiedAt: 1500,
+    }),
+    listAuditLogs: async () => ({ items: [], total: 0 }),
+    listSessionL1Allows: async () => [],
+    revokeSessionL1Allow: async () => [],
+    listSessionLeases: async () => [],
+    releaseSessionLease: async () => true,
+    listMemories: async () => [],
+    saveMemory: async (input) => ({
+      id: input.id ?? 'mem-1',
+      title: input.title,
+      content: input.content,
+      category: input.category ?? 'general',
+      tags: input.tags ?? [],
+      scopeConnectionId: input.scopeConnectionId ?? null,
+      pinned: input.pinned ?? false,
+      source: input.source ?? 'user',
+      createdAt: 1000,
+      updatedAt: 1000,
+    }),
+    deleteMemory: async () => {},
+    listWebhooks: async () => [],
+    saveWebhook: async (input) => ({
+      id: input.id ?? 'hook-1',
+      name: input.name,
+      kind: input.kind,
+      hasUrl: true,
+      urlMask: 'htt••••hook',
+      hasSecret: false,
+      secretMask: null,
+      chatId: input.chatId ?? null,
+      enabled: input.enabled ?? true,
+      createdAt: 1000,
+      updatedAt: 1000,
+    }),
+    deleteWebhook: async () => {},
+    testWebhook: async () => ({ ok: true, latencyMs: 10, message: 'ok' }),
+    listSchedules: async () => [],
+    saveSchedule: async (input) => ({
+      id: input.id ?? 'sched-1',
+      name: input.name,
+      prompt: input.prompt,
+      connectionId: input.connectionId ?? null,
+      scheduleKind: input.scheduleKind,
+      intervalMinutes: input.intervalMinutes ?? null,
+      dailyTime: input.dailyTime ?? null,
+      cronExpr: input.cronExpr ?? null,
+      timezone: input.timezone ?? null,
+      webhookId: input.webhookId ?? null,
+      notifyCondition: input.notifyCondition ?? 'always',
+      enabled: input.enabled ?? true,
+      lastRunAt: null,
+      nextRunAt: 2000,
+      lastStatus: 'idle',
+      lastSummary: null,
+      lastSessionId: null,
+      createdAt: 1000,
+      updatedAt: 1000,
+    }),
+    toggleSchedule: async () => {
+      throw new Error('not used')
+    },
+    deleteSchedule: async () => {},
+    runScheduleNow: async () => true,
+    listScheduleRuns: async () => [],
   }
   return {
     api,
@@ -601,5 +711,74 @@ describe('raccoon assistant store', () => {
     if (received[0]?.type === 'run_error') {
       expect(received[0].message.length).toBeLessThanOrEqual(2000)
     }
+  })
+
+  it('tracks plan_updated, subagent_progress, and document file_ref attachments', async () => {
+    const { api, emit } = createFakeApi()
+    await useAssistant.getState().bootstrap(api)
+    await useAssistant.getState().attachImageFile(
+      {
+        kind: 'file',
+        mimeType: 'text/csv',
+        dataBase64: 'c2t1LHByaWNlCkExLDM5Ljk5',
+        name: 'skus.csv',
+      },
+      api,
+    )
+    expect(useAssistant.getState().stagedImages[0]).toMatchObject({
+      kind: 'file',
+      mimeType: 'text/csv',
+      name: 'skus.csv',
+    })
+
+    await useAssistant.getState().sendMessage('分析这份 SKU 表', {}, api)
+    const userMsg = useAssistant.getState().messagesBySession['sess-1']?.[0]
+    expect(userMsg?.parts.some((p) => p.type === 'file_ref')).toBe(true)
+
+    emit({
+      type: 'plan_updated',
+      runId: 'run-1',
+      sessionId: 'sess-1',
+      steps: [
+        { id: 's1', title: '解析 CSV 表格', status: 'completed' },
+        { id: 's2', title: '并行调研竞品', status: 'in_progress' },
+      ],
+    })
+    emit({
+      type: 'subagent_progress',
+      runId: 'run-1',
+      toolCallId: 'tc-sub-1',
+      tasks: [{ id: 't1', title: '竞品 A', status: 'running' }],
+    })
+
+    expect(useAssistant.getState().planBySession['sess-1']).toHaveLength(2)
+    expect(useAssistant.getState().subagentTasksByToolCall['tc-sub-1']?.[0]?.status).toBe(
+      'running',
+    )
+  })
+
+  it('starts a new session with an attached export artifact or playbook prompt', async () => {
+    const { api } = createFakeApi()
+    await useAssistant.getState().bootstrap(api)
+
+    const attached = await useAssistant
+      .getState()
+      .startSessionWithExport(
+        '1797500000000-niche.md',
+        'niche.md',
+        '分析这份报告',
+        api,
+      )
+    expect(attached).toBe(true)
+    expect(useAssistant.getState().stagedImages[0]?.name).toBe('1797500000000-niche.md')
+    expect(useAssistant.getState().pendingPromptText).toBe('分析这份报告')
+
+    const launched = await useAssistant.getState().launchPlaybookPrompt(
+      '执行选品深调',
+      { title: '跨境选品深调', sendImmediately: false },
+      api,
+    )
+    expect(launched).toBe(true)
+    expect(useAssistant.getState().pendingPromptText).toBe('执行选品深调')
   })
 })

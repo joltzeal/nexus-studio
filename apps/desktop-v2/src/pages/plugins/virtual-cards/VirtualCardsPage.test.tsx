@@ -243,6 +243,10 @@ describe('VirtualCardsPage table UX, columns, scrollbar, emoji status & links', 
     expect(colHeaders[0]).toBe('businessStatus')
     expect(colHeaders[1]).toBe('cardBin')
     expect(colHeaders[2]).toBe('cardNumber')
+    expect(colHeaders).toContain('createdAt')
+    expect(container.querySelector('time')?.getAttribute('dateTime')).toBe(
+      ashleyCard.createdAt,
+    )
 
     // 4. No trailing copy icon button after field values; clicking valued cell copies directly
     expect(container.querySelector('button[aria-label="复制卡号"]')).toBeNull()

@@ -172,6 +172,15 @@ export const APP_COMMANDS: readonly Command[] = [
   },
   {
     ...APP,
+    id: 'nav.assistant',
+    group: 'navigate',
+    icon: AssistantIcon,
+    label: () => t('assistant.page.commandOpen'),
+    surfaces: ['palette'],
+    run: go('assistant'),
+  },
+  {
+    ...APP,
     id: 'assistant.newSession',
     group: 'help',
     icon: AssistantIcon,
@@ -179,7 +188,9 @@ export const APP_COMMANDS: readonly Command[] = [
     surfaces: ['palette'],
     run: () => {
       const store = useAssistant.getState()
-      store.setOpen(true)
+      if (useNav.getState().section !== 'assistant') {
+        store.setOpen(true)
+      }
       void store.createSession()
     },
   },

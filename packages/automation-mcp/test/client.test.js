@@ -95,6 +95,7 @@ test('accepts profile lifecycle routes and rejects unrelated local paths', async
     '/profiles/11111111-1111-4111-8111-111111111111/stop',
     '/profiles/11111111-1111-4111-8111-111111111111/launch-cancel',
     '/profiles/11111111-1111-4111-8111-111111111111/cookies',
+    '/profiles/11111111-1111-4111-8111-111111111111/clear-data',
     '/profiles/11111111-1111-4111-8111-111111111111/tags',
     '/running',
     '/trash',
@@ -133,6 +134,7 @@ test('accepts profile lifecycle routes and rejects unrelated local paths', async
     '/profiles/11111111-1111-4111-8111-111111111111/stop',
     '/profiles/11111111-1111-4111-8111-111111111111/launch-cancel',
     '/profiles/11111111-1111-4111-8111-111111111111/cookies',
+    '/profiles/11111111-1111-4111-8111-111111111111/clear-data',
     '/profiles/11111111-1111-4111-8111-111111111111/tags',
     '/running',
     '/trash',
@@ -172,7 +174,7 @@ test('accepts profile lifecycle routes and rejects unrelated local paths', async
   ]) {
     await assert.rejects(api(path, { connectionId: 'connection-a' }), /Invalid/)
   }
-  assert.equal(requests.length, 34)
+  assert.equal(requests.length, 35)
 })
 
 test('lists and calls installed plugins across Workspaces without connectionId', async () => {

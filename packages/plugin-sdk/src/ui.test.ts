@@ -4,6 +4,7 @@ import {
   PluginUiDeclarationSchema,
   PluginUiProfileStatusSchema,
   PluginUiNoticeSchema,
+  PluginUiSidebarPanelSchema,
 } from './ui.js'
 
 const view = {
@@ -232,6 +233,100 @@ describe('generic plugin UI boundary', () => {
       PluginUiViewSchema.safeParse({
         ...view,
         actions: [{ id: 'edit', label: 'Edit', placement: 'custom-html' }],
+      }).success,
+    ).toBe(false)
+  })
+
+  it('validates sidebarPanel declarations and bounds methods, limits and polling', () => {
+    const valid = {
+      protocolVersion: 1,
+      sidebarPanel: {
+        capability: 'monitor.collector',
+        summaryMethod: 'sidebar.summary',
+        actionMethods: ['monitors.update'],
+        maxItems: 5,
+        pollIntervalMs: 10_000,
+      },
+    }
+    expect(PluginUiDeclarationSchema.parse(valid).sidebarPanel).toEqual(
+      valid.sidebarPanel,
+    )
+    // Rejects protected method prefixes, duplicates, out-of-range limits, and fast polling.
+    for (const bad of [
+      { ...valid.sidebarPanel, summaryMethod: 'ui.sidebar.summary' },
+      { ...valid.sidebarPanel, summaryMethod: 'sync.pull' },
+      { ...valid.sidebarPanel, actionMethods: ['transfer.export'] },
+      { ...valid.sidebarPanel, actionMethods: ['window.detach'] },
+      { ...valid.sidebarPanel, actionMethods: ['monitors.update', 'monitors.update'] },
+      { ...valid.sidebarPanel, actionMethods: ['sidebar.summary'] },
+      { ...valid.sidebarPanel, maxItems: 7 },
+      { ...valid.sidebarPanel, maxItems: 0 },
+      { ...valid.sidebarPanel, pollIntervalMs: 1000 },
+    ]) {
+      expect(
+        PluginUiDeclarationSchema.safeParse({
+          protocolVersion: 1,
+          sidebarPanel: bad,
+        }).success,
+      ).toBe(false)
+    }
+  })
+
+  it('validates sidebarPanel runtime payload primitives and rejects duplicates or unsafe fields', () => {
+    const parsed = PluginUiSidebarPanelSchema.parse({
+      badge: { text: '2 运行', tone: 'success' },
+      items: [
+        {
+          kind: 'toggle',
+          id: 'mon-1',
+          label: 'Nike Vintage',
+          checked: true,
+          method: 'monitors.update',
+          payload: { id: 'mon-1' },
+        },
+        {
+          kind: 'metric',
+          id: 'hits',
+          label: '今日命中',
+          value: '4',
+        },
+        {
+          kind: 'action',
+          id: 'sync',
+          label: '立即收信',
+          actionLabel: '执行',
+          method: 'email.sync',
+        },
+        {
+          kind: 'link',
+          id: 'review',
+          label: '待接管',
+          count: '2',
+          tone: 'warning',
+          deepLink: 'tab:review',
+        },
+      ],
+      footerLabel: '查看全部',
+    })
+    expect(parsed.items).toHaveLength(4)
+    expect(
+      PluginUiSidebarPanelSchema.safeParse({
+        items: [
+          { kind: 'metric', id: 'dup', label: 'A', value: '1' },
+          { kind: 'metric', id: 'dup', label: 'B', value: '2' },
+        ],
+      }).success,
+    ).toBe(false)
+    expect(
+      PluginUiSidebarPanelSchema.safeParse({
+        items: [
+          {
+            kind: 'link',
+            id: 'bad-link',
+            label: 'Bad',
+            deepLink: 'javascript:alert(1)',
+          },
+        ],
       }).success,
     ).toBe(false)
   })

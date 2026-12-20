@@ -5,7 +5,10 @@ import {
   AgentAccountSnapshotSchema,
   AgentJobReceiptSchema,
   AgentJobStateSchema,
+  AgentNotificationSchema,
+  AgentScheduleSaveSchema,
   AgentScopeSchema,
+  AgentScriptExecuteInputSchema,
   AgentSettingsSchema,
   AgentStepResultSchema,
 } from './agent.js'
@@ -63,7 +66,7 @@ describe('sales Agent boundaries', () => {
           ...modelSettings.generation,
           baseUrl: '  https://generation.example.invalid/v1  ',
         },
-      }).generation.baseUrl,
+      }).generation?.baseUrl,
     ).toBe('https://generation.example.invalid/v1')
     for (const baseUrl of [
       'http://remote.example.invalid',
@@ -144,8 +147,30 @@ describe('sales Agent boundaries', () => {
     ).toBe(false)
   })
 
-  it('requires complete model configuration and a current lease', () => {
+  it('validates runtime AI endpoints resolved from main project settings and requires a current lease', () => {
     expect(AgentSettingsSchema.safeParse({}).success).toBe(false)
+    expect(
+      AgentSettingsSchema.safeParse({
+        ...modelSettings,
+        decision: {
+          driver: 'anthropic',
+          baseUrl: 'https://api.anthropic.com/v1',
+          apiKey: '',
+          model: 'claude-sonnet-4-5',
+        },
+      }).success,
+    ).toBe(false)
+    expect(
+      AgentSettingsSchema.safeParse({
+        ...modelSettings,
+        decision: {
+          driver: 'openai_compatible',
+          baseUrl: 'http://127.0.0.1:11434/v1',
+          apiKey: '',
+          model: 'qwen2.5',
+        },
+      }).success,
+    ).toBe(true)
     expect(
       AgentScopeSchema.safeParse({
         batchId: uuid(1),
@@ -313,5 +338,117 @@ describe('sales Agent boundaries', () => {
       },
     })
     expect(detail.report?.blockedWindows).toBe(1)
+  })
+
+  it('validates circuit breaker, webhook notifications, patrol schedules and script bridge inputs', () => {
+    const parsedSettings = AgentSettingsSchema.parse({
+      ...modelSettings,
+      execution: { circuitBreakerThreshold: 2, circuitBreakerCooldownMs: 1_800_000 },
+      notifications: {
+        enabled: false,
+        webhook: {
+          enabled: true,
+          kind: 'dingtalk',
+          url: 'https://oapi.dingtalk.com/robot/send?access_token=fixture-token',
+          onCompleted: true,
+          onAttention: true,
+        },
+      },
+    })
+    expect(parsedSettings.execution.circuitBreakerThreshold).toBe(2)
+    expect(parsedSettings.notifications.webhook.kind).toBe('dingtalk')
+    expect(
+      AgentSettingsSchema.safeParse({
+        ...modelSettings,
+        notifications: {
+          enabled: false,
+          webhook: {
+            enabled: true,
+            kind: 'telegram',
+            url: 'https://api.telegram.org/botx/sendMessage',
+            chatId: '',
+          },
+        },
+      }).success,
+    ).toBe(false)
+    expect(
+      AgentSettingsSchema.safeParse({
+        ...modelSettings,
+        notifications: {
+          enabled: false,
+          webhook: { enabled: true, kind: 'generic', url: 'http://example.com/hook' },
+        },
+      }).success,
+    ).toBe(false)
+
+    const notif = AgentNotificationSchema.parse({
+      notificationId: uuid(5),
+      batchId: uuid(6),
+      kind: 'attention',
+      settings: parsedSettings.notifications,
+      title: '巡店任务需要处理',
+      body: '触发熔断',
+      report: {
+        totalWindows: 2,
+        completedWindows: 1,
+        blockedWindows: 1,
+        loginRequiredWindows: 0,
+        attentionWindows: 1,
+        runningWindows: 0,
+        queuedWindows: 0,
+        challengeWindows: 1,
+        proxyErrorWindows: 0,
+        schemaDriftWindows: 0,
+        pendingShipmentTotal: 3,
+        circuitBreakerTripped: true,
+        circuitBreakerReason: '连续验证挑战达到阈值',
+        blockedAccounts: [],
+        newlyBlockedAccounts: [],
+        unreadHighlights: [],
+        balances: [],
+        currencyTotals: [],
+        currencyDeltas: [
+          { currency: 'USD', availableDelta: '15.00', pendingDelta: '-2.50' },
+        ],
+        unreadMessagesTotal: 0,
+        syncedCount: 1,
+      },
+    })
+    expect(notif.report?.circuitBreakerTripped).toBe(true)
+
+    const schedule = AgentScheduleSaveSchema.parse({
+      connectionId: 'builtin-shardbrowser',
+      name: '美区每日巡店',
+      preset: 'warmup',
+      windowStartMinute: 540,
+      windowEndMinute: 690,
+      target: { folderIds: ['folder-us'], includeBlocked: true, minIntervalHours: 18 },
+    })
+    expect(schedule.shuffleOrder).toBe(true)
+    expect(
+      AgentScheduleSaveSchema.safeParse({
+        connectionId: 'builtin-shardbrowser',
+        name: '非法时间窗',
+        windowStartMinute: 700,
+        windowEndMinute: 600,
+      }).success,
+    ).toBe(false)
+
+    const scriptExec = AgentScriptExecuteInputSchema.parse({
+      packId: 'raccoon.vinted-warmup',
+      taskId: 'vinted-daily-warmup',
+      platformOrigin: 'https://www.vinted.com',
+      expectedUserId: '3215485911',
+      fields: { noImageMode: 'cdn_only', dryRun: false },
+    })
+    expect(scriptExec.packId).toBe('raccoon.vinted-warmup')
+    expect(
+      AgentScriptExecuteInputSchema.safeParse({
+        packId: '../escape',
+        taskId: 'run',
+        platformOrigin: 'https://www.vinted.com',
+        expectedUserId: '123',
+      }).success,
+    ).toBe(false)
   })
 })

@@ -30,6 +30,32 @@ function cdpContext(profileId: string): string {
   return connectionId
 }
 
+function shardProfileContext(profileId: string): string {
+  const { connectionId, profile } = activeProfile(profileId)
+  if (profile.providerId !== 'shardbrowser') {
+    throw new Error('此操作仅支持 ShardBrowser Profile')
+  }
+  return connectionId
+}
+
+export type ClearLocalDataOptions = {
+  cookies: boolean
+  cache: boolean
+  siteData: boolean
+  history: boolean
+}
+
+export type ClearLocalDataScope = 'cookies' | 'cache' | 'siteData' | 'history'
+
+export type ClearLocalDataResult = {
+  profileId: string
+  removedEntries: number
+  freedBytes: number
+  clearedScopes: ClearLocalDataScope[]
+}
+
+const CLEAR_LOCAL_DATA_SCOPES = new Set<string>(['cookies', 'cache', 'siteData', 'history'])
+
 function bitProfileContext(profileId: string): string {
   const { connectionId, profile } = activeProfile(profileId)
   if (profile.providerId !== 'bitbrowser') {
@@ -190,4 +216,40 @@ export async function nativeBitBrowserArrange(
       ...(ids && ids.length > 0 ? { ids } : {}),
     }),
   )
+}
+
+export async function nativeShardBrowserClearLocalData(
+  profileId: string,
+  options: ClearLocalDataOptions,
+): Promise<ClearLocalDataResult> {
+  const connectionId = shardProfileContext(profileId)
+  if (!options.cookies && !options.cache && !options.siteData && !options.history) {
+    throw new Error('请至少选择一项要清理的本地数据')
+  }
+  const value = await nativeApi.call('shardbrowser_profile_clear_local_data', {
+    connectionId,
+    profileId,
+    options,
+  })
+  if (!value || typeof value !== 'object') {
+    throw new Error('清理结果格式无效')
+  }
+  const row = value as Record<string, unknown>
+  if (row.profileId !== profileId) {
+    throw new Error('清理结果与目标 Profile 不匹配')
+  }
+  const removedEntries = count(row.removedEntries)
+  const freedBytes = count(row.freedBytes)
+  if (
+    !Array.isArray(row.clearedScopes) ||
+    !row.clearedScopes.every((item) => typeof item === 'string' && CLEAR_LOCAL_DATA_SCOPES.has(item))
+  ) {
+    throw new Error('清理结果范围格式无效')
+  }
+  return {
+    profileId: row.profileId,
+    removedEntries,
+    freedBytes,
+    clearedScopes: row.clearedScopes as ClearLocalDataScope[],
+  }
 }

@@ -20,6 +20,7 @@ import type {
   AssistantReasoningEffort,
   AssistantSettingsSaveInput,
   AssistantStorageStats,
+  AssistantWebSearchProvider,
 } from '@nexus/contracts/assistant'
 import { SettingRow, SettingsGroup } from '../../pages/settings/SettingRow'
 import { SelectField } from '../../shared/ui/SelectField'
@@ -34,6 +35,7 @@ import { useT } from '../../shared/i18n'
 import { toast } from '../../shared/model/toast'
 import { assistantApi, formatAssistantError } from '../../raccoon/assistant/api'
 import { useAssistant } from '../../raccoon/assistant/store'
+import { AssistantAdvancedSections } from './AssistantAdvancedSections'
 import { McpSettingsSection } from './McpSettingsSection'
 
 interface ProviderDraft {
@@ -131,10 +133,26 @@ export function AssistantSettingsTab() {
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [maxStepsDraft, setMaxStepsDraft] = useState(String(settings.maxStepsPerRun))
+  const [voiceModelDraft, setVoiceModelDraft] = useState(settings.voiceModelId ?? '')
+  const [webApiKeyDraft, setWebApiKeyDraft] = useState('')
+  const [webBaseUrlDraft, setWebBaseUrlDraft] = useState(settings.webSearchBaseUrl ?? '')
+  const [webProxyDraft, setWebProxyDraft] = useState(settings.webSearchProxyUrl ?? '')
 
   useEffect(() => {
     setMaxStepsDraft(String(settings.maxStepsPerRun))
   }, [settings.maxStepsPerRun])
+
+  useEffect(() => {
+    setVoiceModelDraft(settings.voiceModelId ?? '')
+  }, [settings.voiceModelId])
+
+  useEffect(() => {
+    setWebBaseUrlDraft(settings.webSearchBaseUrl ?? '')
+  }, [settings.webSearchBaseUrl])
+
+  useEffect(() => {
+    setWebProxyDraft(settings.webSearchProxyUrl ?? '')
+  }, [settings.webSearchProxyUrl])
 
   useEffect(() => {
     if (!initialized) void bootstrap()
@@ -155,6 +173,12 @@ export function AssistantSettingsTab() {
         primaryModelId: settings.primaryModelId,
         auxProviderId: settings.auxProviderId,
         auxModelId: settings.auxModelId,
+        voiceProviderId: settings.voiceProviderId,
+        voiceModelId: settings.voiceModelId,
+        voiceLanguage: settings.voiceLanguage,
+        voiceAutoSend: settings.voiceAutoSend,
+        webSearchProvider: settings.webSearchProvider,
+        webFetchEnabled: settings.webFetchEnabled,
         approvalMode: settings.approvalMode,
         showFloatingButton: settings.showFloatingButton,
         shortcut: settings.shortcut,
@@ -172,6 +196,13 @@ export function AssistantSettingsTab() {
   const enabledProviders = useMemo(
     () => providers.filter((p) => p.enabled),
     [providers],
+  )
+  const voiceCompatibleProviders = useMemo(
+    () =>
+      enabledProviders.filter(
+        (p) => p.driver === 'openai' || p.driver === 'openai_compatible',
+      ),
+    [enabledProviders],
   )
   const primaryProvider = enabledProviders.find(
     (p) => p.id === settings.primaryProviderId,
@@ -417,27 +448,37 @@ export function AssistantSettingsTab() {
               hint={t('assistant.noProvidersDesc')}
             />
           ) : (
-            <div className="flex flex-col divide-y divide-stroke-soft-200 rounded-control border border-stroke-soft-200 bg-bg-white-0">
+            <div className="flex flex-col divide-y divide-stroke-soft-200 rounded-control border border-stroke-soft-200 bg-bg-weak-50">
               {providers.map((item) => (
                 <div
                   key={item.id}
                   className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-ui font-medium text-text-strong-950">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="min-w-0 truncate text-ui font-medium text-text-strong-950">
                         {item.name}
                       </span>
-                      <Badge size="small" color="gray" variant="soft">
+                      <Badge size="small" color="gray" variant="soft" className="shrink-0">
                         {item.driver}
                       </Badge>
                       {!item.enabled && (
-                        <Badge size="small" color="warning" variant="soft">
+                        <Badge
+                          size="small"
+                          color="warning"
+                          variant="soft"
+                          className="shrink-0"
+                        >
                           {t('assistant.disabledBadge')}
                         </Badge>
                       )}
                       {item.proxyUrl && (
-                        <Badge size="small" color="primary" variant="soft">
+                        <Badge
+                          size="small"
+                          color="primary"
+                          variant="soft"
+                          className="shrink-0"
+                        >
                           {t('assistant.proxyConfiguredBadge')}
                         </Badge>
                       )}
@@ -626,6 +667,250 @@ export function AssistantSettingsTab() {
       </SettingsGroup>
 
       <SettingsGroup
+        title={t('assistant.voiceGroupTitle')}
+        help={t('assistant.voiceGroupDesc')}
+      >
+        <SettingRow
+          id="assistant-voice-provider"
+          title={t('assistant.voiceProviderTitle')}
+          help={t('assistant.voiceProviderHelp')}
+          control={({ labelId, helpId }) => (
+            <div className="w-[220px]">
+              <SelectField
+                aria-labelledby={labelId}
+                aria-describedby={helpId}
+                value={settings.voiceProviderId ?? ''}
+                onChange={(val) =>
+                  void patchSettings({
+                    voiceProviderId: val || null,
+                  })
+                }
+                options={[
+                  { value: '', label: t('assistant.voiceFollowPrimaryOption') },
+                  ...voiceCompatibleProviders.map((p) => ({
+                    value: p.id,
+                    label: p.name,
+                  })),
+                ]}
+              />
+            </div>
+          )}
+        />
+        <SettingRow
+          id="assistant-voice-model"
+          title={t('assistant.voiceModelTitle')}
+          help={t('assistant.voiceModelHelp')}
+          control={({ labelId, helpId }) => (
+            <div className="w-[220px]">
+              <Input
+                inputSize="small"
+                aria-labelledby={labelId}
+                aria-describedby={helpId}
+                placeholder="whisper-1"
+                value={voiceModelDraft}
+                onChange={(e) => setVoiceModelDraft(e.target.value)}
+                onBlur={() => {
+                  const clean = voiceModelDraft.trim() || null
+                  if (clean !== settings.voiceModelId) {
+                    void patchSettings({ voiceModelId: clean })
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur()
+                  }
+                }}
+              />
+            </div>
+          )}
+        />
+        <SettingRow
+          id="assistant-voice-language"
+          title={t('assistant.voiceLanguageTitle')}
+          help={t('assistant.voiceLanguageHelp')}
+          control={({ labelId, helpId }) => (
+            <div className="w-[220px]">
+              <SelectField
+                aria-labelledby={labelId}
+                aria-describedby={helpId}
+                value={settings.voiceLanguage ?? ''}
+                onChange={(val) =>
+                  void patchSettings({
+                    voiceLanguage: val || null,
+                  })
+                }
+                options={[
+                  { value: '', label: t('assistant.voiceLangAuto') },
+                  { value: 'zh', label: t('assistant.voiceLangZh') },
+                  { value: 'en', label: t('assistant.voiceLangEn') },
+                  { value: 'ru', label: t('assistant.voiceLangRu') },
+                  { value: 'ja', label: t('assistant.voiceLangJa') },
+                  { value: 'ko', label: t('assistant.voiceLangKo') },
+                  { value: 'fr', label: t('assistant.voiceLangFr') },
+                  { value: 'de', label: t('assistant.voiceLangDe') },
+                  { value: 'es', label: t('assistant.voiceLangEs') },
+                ]}
+              />
+            </div>
+          )}
+        />
+        <SettingRow
+          id="assistant-voice-auto-send"
+          title={t('assistant.voiceAutoSendTitle')}
+          help={t('assistant.voiceAutoSendHelp')}
+          control={({ labelId, helpId }) => (
+            <Switch
+              checked={settings.voiceAutoSend}
+              aria-labelledby={labelId}
+              aria-describedby={helpId}
+              onChange={(checked) =>
+                void patchSettings({ voiceAutoSend: checked })
+              }
+            />
+          )}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup
+        title={t('assistant.webSearchGroupTitle')}
+        help={t('assistant.webSearchGroupDesc')}
+      >
+        <SettingRow
+          id="assistant-web-search-provider"
+          title={t('assistant.webSearchProviderTitle')}
+          help={t('assistant.webSearchProviderHelp')}
+          control={({ labelId, helpId }) => (
+            <div className="w-[240px]">
+              <SelectField
+                value={settings.webSearchProvider}
+                aria-labelledby={labelId}
+                aria-describedby={helpId}
+                onChange={(val) =>
+                  void patchSettings({
+                    webSearchProvider: val as AssistantWebSearchProvider,
+                  })
+                }
+                options={[
+                  { value: 'builtin', label: t('assistant.webSearchProvider.builtin') },
+                  { value: 'tavily', label: t('assistant.webSearchProvider.tavily') },
+                  { value: 'bocha', label: t('assistant.webSearchProvider.bocha') },
+                  { value: 'brave', label: t('assistant.webSearchProvider.brave') },
+                  { value: 'exa', label: t('assistant.webSearchProvider.exa') },
+                  { value: 'custom', label: t('assistant.webSearchProvider.custom') },
+                ]}
+              />
+            </div>
+          )}
+        />
+        {settings.webSearchProvider !== 'builtin' && (
+          <SettingRow
+            id="assistant-web-search-key"
+            title={t('assistant.webSearchApiKeyTitle')}
+            help={
+              settings.hasWebSearchApiKey && settings.webSearchApiKeyMask
+                ? t('assistant.webSearchApiKeySaved', {
+                    mask: settings.webSearchApiKeyMask,
+                  })
+                : t('assistant.webSearchApiKeyHelp')
+            }
+            control={({ labelId, helpId }) => (
+              <div className="flex w-[260px] items-center gap-1.5">
+                <Input
+                  inputSize="small"
+                  type="password"
+                  aria-labelledby={labelId}
+                  aria-describedby={helpId}
+                  placeholder={t('assistant.webSearchApiKeyPlaceholder')}
+                  value={webApiKeyDraft}
+                  onChange={(e) => setWebApiKeyDraft(e.target.value)}
+                  onBlur={() => {
+                    const trimmed = webApiKeyDraft.trim()
+                    if (!trimmed) return
+                    setWebApiKeyDraft('')
+                    void patchSettings({ webSearchApiKey: trimmed })
+                  }}
+                />
+                {settings.hasWebSearchApiKey && (
+                  <Button
+                    size="small"
+                    mode="ghost"
+                    variant="error"
+                    onClick={() => void patchSettings({ clearWebSearchApiKey: true })}
+                  >
+                    {t('assistant.clearKey')}
+                  </Button>
+                )}
+              </div>
+            )}
+          />
+        )}
+        {settings.webSearchProvider !== 'builtin' && (
+          <SettingRow
+            id="assistant-web-search-base-url"
+            title={t('assistant.webSearchBaseUrlTitle')}
+            help={t('assistant.webSearchBaseUrlHelp')}
+            control={({ labelId, helpId }) => (
+              <div className="w-[260px]">
+                <Input
+                  inputSize="small"
+                  aria-labelledby={labelId}
+                  aria-describedby={helpId}
+                  placeholder="https://..."
+                  value={webBaseUrlDraft}
+                  onChange={(e) => setWebBaseUrlDraft(e.target.value)}
+                  onBlur={() => {
+                    const next = webBaseUrlDraft.trim() || null
+                    if (next !== (settings.webSearchBaseUrl ?? null)) {
+                      void patchSettings({ webSearchBaseUrl: next })
+                    }
+                  }}
+                />
+              </div>
+            )}
+          />
+        )}
+        <SettingRow
+          id="assistant-web-search-proxy"
+          title={t('assistant.webSearchProxyTitle')}
+          help={t('assistant.webSearchProxyHelp')}
+          control={({ labelId, helpId }) => (
+            <div className="w-[260px]">
+              <Input
+                inputSize="small"
+                aria-labelledby={labelId}
+                aria-describedby={helpId}
+                placeholder="socks5://127.0.0.1:7890"
+                value={webProxyDraft}
+                onChange={(e) => setWebProxyDraft(e.target.value)}
+                onBlur={() => {
+                  const next = webProxyDraft.trim() || null
+                  if (next !== (settings.webSearchProxyUrl ?? null)) {
+                    void patchSettings({ webSearchProxyUrl: next })
+                  }
+                }}
+              />
+            </div>
+          )}
+        />
+        <SettingRow
+          id="assistant-web-fetch-enabled"
+          title={t('assistant.webFetchEnabledTitle')}
+          help={t('assistant.webFetchEnabledHelp')}
+          control={({ labelId, helpId }) => (
+            <Switch
+              checked={settings.webFetchEnabled}
+              aria-labelledby={labelId}
+              aria-describedby={helpId}
+              onChange={(checked) =>
+                void patchSettings({ webFetchEnabled: checked })
+              }
+            />
+          )}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup
         title={t('assistant.policyGroupTitle')}
         help={t('assistant.policyGroupDesc')}
       >
@@ -691,6 +976,7 @@ export function AssistantSettingsTab() {
                   }
                 }}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
                   if (e.key === 'Enter') {
                     e.currentTarget.blur()
                   }
@@ -725,7 +1011,7 @@ export function AssistantSettingsTab() {
               {t('assistant.customPromptsEmpty')}
             </div>
           ) : (
-            <div className="flex flex-col divide-y divide-stroke-soft-200 rounded-control border border-stroke-soft-200 bg-bg-white-0">
+            <div className="flex flex-col divide-y divide-stroke-soft-200 rounded-control border border-stroke-soft-200 bg-bg-weak-50">
               {settings.customPrompts.map((item) => (
                 <div
                   key={item.id}
@@ -733,10 +1019,15 @@ export function AssistantSettingsTab() {
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <Badge size="small" color="primary" variant="soft">
+                      <Badge
+                        size="small"
+                        color="primary"
+                        variant="soft"
+                        className="shrink-0"
+                      >
                         /{item.command}
                       </Badge>
-                      <span className="truncate text-ui font-medium text-text-strong-950">
+                      <span className="min-w-0 truncate text-ui font-medium text-text-strong-950">
                         {item.title}
                       </span>
                     </div>
@@ -772,6 +1063,8 @@ export function AssistantSettingsTab() {
           )}
         </div>
       </SettingsGroup>
+
+      <AssistantAdvancedSections />
 
       <McpSettingsSection />
 

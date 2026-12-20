@@ -162,11 +162,33 @@ export function createSim8AccountBridge(call: AccountCall) {
 }
 
 export function createNativeSim8AccountBridge() {
-  return createSim8AccountBridge((id, _capability, method, payload, parse, deadlineMs) =>
-    import('../call.ts').then(({ callPlugin }) =>
-      callPlugin(id, 'account.pool', method, payload, parse, deadlineMs),
-    ),
-  )
+  return {
+    list: async (): Promise<Sim8AccountTarget[]> => {
+      const [{ workspace }, { listAccounts }] = await Promise.all([
+        import('../../store.ts'),
+        import('../../../pages/plugins/sales-agent/accounts-api.ts'),
+      ])
+      const connectionId = workspace.state.connectionId
+      if (!connectionId) return []
+      const items = await listAccounts(connectionId)
+      return items.map((item) => ({
+        id: item.id,
+        account: item.account,
+        phone: item.phone,
+        smsOtpUrl: '',
+      }))
+    },
+    attachTo: async (accountId: string, record: SmsRecord) => {
+      if (record.api === '') throw new Error('这个号码没有接码链接，无法写入账号')
+      const { setAccountPhone } = await import(
+        '../../../pages/plugins/sales-agent/accounts-api.ts'
+      )
+      const result = await setAccountPhone(accountId, record.tel, record.api)
+      if (result.phone !== record.tel || result.smsOtpUrl !== record.api)
+        throw new Error('账号写入未确认，请刷新后核对')
+      return { id: result.id, updatedAt: result.updatedAt }
+    },
+  }
 }
 
 export type { Account as Sim8Account }

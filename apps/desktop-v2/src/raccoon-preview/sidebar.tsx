@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -21,7 +20,6 @@ import {
   useRovingFocus,
   type MenuItem,
 } from '@proxyshard/shardx-ui-kit'
-import { FoldHeading } from '../shared/ui/FoldHeading'
 import { rowButtonHoverClass } from '../shared/ui/RowHoverActions'
 import { ViewIcon } from '../shared/ui/ViewIcon'
 import {
@@ -43,7 +41,12 @@ import { deleteView } from '../features/manage-views'
 import { LABEL_COLORS, labelColor, type LabelColorId } from '../shared/constants'
 import { titleBarOnMouseDown } from '../shared/lib/dragWindow'
 import { useNarrowWindow } from '../shared/hooks/useNarrowWindow'
-import { isContextMenuKey, openContextMenuFromKeys } from '../shared/lib/keyboard'
+import {
+  isContextMenuKey,
+  isMod,
+  openContextMenuFromKeys,
+  overlayHasKeyboard,
+} from '../shared/lib/keyboard'
 import { readDragIds } from '../shared/lib/profileDrag'
 import { useKeyPrefs } from '../shared/model/keyPrefs'
 import { useT } from '../shared/i18n'
@@ -54,11 +57,16 @@ import { command, findCommand } from '../shared/commands'
 import { useNav } from '../shared/model/navigation'
 import { toast } from '../shared/model/toast'
 import { confirmModal } from '../shared/lib/confirm'
-import { FOLDER_CAP, useSidebarPrefs } from '../widgets/Sidebar/prefs'
+import {
+  FOLDER_CAP,
+  useSidebarPrefs,
+  type SidebarDomain,
+} from '../widgets/Sidebar/prefs'
+import { DomainRail } from '../raccoon/DomainRail'
+import { PluginsDomainPanel } from '../raccoon/PluginsDomainPanel'
+import { pluginApi } from '../raccoon/plugins/api'
 import { PinnedGroup, SidebarGroup } from '../widgets/Sidebar/PinnedGroup'
 import { useRailKey } from '../widgets/Sidebar/useRailKey'
-import { usePluginSidebarBadge } from '../raccoon/plugins/sidebar-badge'
-import { PluginNavigationIcon } from '../raccoon/plugins/PluginNavigationIcon'
 import { APP_NAME, useAppVersion, useLabUnlock } from '../raccoon/app-meta'
 import { formatDownloadRate, useAppUpdate } from '../raccoon/update'
 import type { PluginView } from '../raccoon/plugins/types'
@@ -85,8 +93,6 @@ import {
   NavFingerprintsIcon,
   NavProxiesIcon,
   NavSettingsIcon,
-  NavShopIcon,
-  NavTrashIcon,
   PlayIcon,
   SearchIcon,
   SidebarIcon,
@@ -96,12 +102,7 @@ import {
 } from '../shared/icons'
 
 export type ProviderId =
-  | 'adspower'
-  | 'bitbrowser'
-  | 'shardbrowser'
-  | 'cloakbrowser'
-  | 'aliasmode'
-  | 'camoufox'
+  'adspower' | 'bitbrowser' | 'shardbrowser' | 'cloakbrowser' | 'aliasmode' | 'camoufox'
 export type Section = Exclude<AppSection, 'proxyshard'>
 export type ViewId = 'running' | 'direct' | 'recent'
 export type Folder = { id: string; providerId: ProviderId; name: string }
@@ -172,15 +173,15 @@ function useDropTarget(
   key: string,
   onDropProfiles: (ids: string[]) => void,
 ) {
-  const dropTarget = useProfileUi((s) => (enabled ? s.dropTarget : null))
+  const dropActive = useProfileUi((s) => enabled && s.dropTarget === key)
   const setDropTarget = useProfileUi((s) => s.setDropTarget)
   if (!enabled) return {}
   return {
-    dropActive: dropTarget === key,
+    dropActive,
     onDragOver: (e: React.DragEvent) => {
       e.preventDefault()
       e.dataTransfer.dropEffect = 'move'
-      if (dropTarget !== key) setDropTarget(key)
+      if (!dropActive) setDropTarget(key)
     },
     onDragLeave: (e: React.DragEvent) => {
       if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropTarget(null)
@@ -219,116 +220,25 @@ function countProfilesWords(t: ReturnType<typeof useT>, n: number): string {
 const currentItem = (items: HTMLElement[]) =>
   items.find((el) => el.getAttribute('aria-current') === 'page')
 
-function PreviewGroup({
-  title,
-  open,
-  onToggle,
-  action,
-  rail,
-  children,
-}: {
-  title: string
-  open: boolean
-  onToggle: () => void
-  action?: ReactNode
-  rail: boolean
-  children: ReactNode
-}) {
-  const labelId = useId()
-  const listId = useId()
-  return (
-    <div className="flex flex-col gap-0.5" role="group" aria-labelledby={labelId}>
-      {rail ? (
-        <>
-          <span id={labelId} className="sr-only">
-            {title}
-          </span>
-          <div
-            aria-hidden="true"
-            className="mx-2 my-1.5 border-t border-stroke-soft-200"
-          />
-          {children}
-        </>
-      ) : (
-        <>
-          <div className="flex h-[24px] items-center gap-1.5 pl-2.5">
-            <FoldHeading
-              label={title}
-              labelId={labelId}
-              open={open}
-              controls={listId}
-              onToggle={onToggle}
-            />
-            <span className="min-w-0 flex-1" />
-            {action}
-          </div>
-          {open && (
-            <div id={listId} className="flex flex-col gap-0.5">
-              {children}
-            </div>
-          )}
-        </>
-      )}
-    </div>
+function sectionToDomain(section: Section): SidebarDomain | null {
+  if (section === 'profiles') return 'profiles'
+  if (
+    section === 'proxies' ||
+    section === 'fingerprints' ||
+    section === 'extensions' ||
+    section === 'bookmarks'
   )
+    return 'resources'
+  if (section === 'plugins') return 'plugins'
+  if (section === 'automation') return 'automation'
+  return null
 }
 
-function ScrollArea({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const listRef = useRef<HTMLDivElement>(null)
-  const [more, setMore] = useState(false)
-  useLayoutEffect(() => {
-    const el = ref.current
-    const list = listRef.current
-    if (!el || !list) return
-    const read = () => setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 1)
-    read()
-    el.addEventListener('scroll', read, { passive: true })
-    const observer = new ResizeObserver(read)
-    observer.observe(el)
-    observer.observe(list)
-    return () => {
-      el.removeEventListener('scroll', read)
-      observer.disconnect()
-    }
-  }, [])
-  return (
-    <div
-      ref={ref}
-      data-sidebar-scroll
-      data-more-below={more || undefined}
-      className="-mt-[calc(var(--focus-width)*2)] min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pt-[calc(var(--focus-width)*2)] pb-2 [scrollbar-width:none] data-[more-below]:[mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)] [&::-webkit-scrollbar]:hidden"
-    >
-      <div ref={listRef} className="flex flex-col gap-3">
-        {children}
-      </div>
-    </div>
-  )
-}
-
-function PluginItem({
-  plugin,
-  rail,
-  active,
-  onClick,
-}: {
-  plugin: PluginView
-  rail: boolean
-  active: boolean
-  onClick: () => void
-}) {
-  const badge = usePluginSidebarBadge(plugin)
-  return (
-    <NavItem
-      size="small"
-      label={plugin.name}
-      icon={<PluginNavigationIcon plugin={plugin} className="size-3.5" />}
-      collapsed={rail}
-      active={active}
-      badge={badge}
-      onClick={onClick}
-    />
-  )
+const DOMAIN_KEYS: Record<string, SidebarDomain> = {
+  '1': 'profiles',
+  '2': 'resources',
+  '3': 'plugins',
+  '4': 'automation',
 }
 
 function FolderRowItem({
@@ -360,6 +270,7 @@ function FolderRowItem({
     <NavItem
       size="small"
       data-folder={folder.name}
+      title={rail ? undefined : folder.name}
       icon={
         <span
           data-folder-icon={look?.icon ?? 'folder'}
@@ -529,7 +440,7 @@ export function PreviewSidebar({
   useKeyPrefs((s) => s.singleKeys)
   const sidebarRef = useRef<HTMLElement>(null)
   useRovingFocus(sidebarRef, {
-    selector: 'nav button, [data-sidebar-footer] button',
+    selector: 'nav button:not([role="radio"]), [data-sidebar-footer] button',
     typeahead: true,
     initial: currentItem,
   })
@@ -548,12 +459,6 @@ export function PreviewSidebar({
       useSidebarPrefs.getState().setOverPeek(false)
   }, [byPeek])
 
-  const [previewPluginsOpen, setPreviewPluginsOpen] = useState(true)
-  const [previewFoldersOpen, setPreviewFoldersOpen] = useState(true)
-  const [previewViewsOpen, setPreviewViewsOpen] = useState(true)
-  const foldersExpanded = useSidebarPrefs((s) => s.foldersOpen)
-  const setFoldersExpanded = useSidebarPrefs((s) => s.setFoldersOpen)
-
   const folderMenu = useContextMenu()
   const workspaceMenu = useContextMenu()
   const spaceMenu = useContextMenu()
@@ -563,16 +468,13 @@ export function PreviewSidebar({
   const personalServerUnjoined =
     native &&
     spaceState?.personalSync?.admin === true &&
-    !spaceState.teams.some(
-      (team) => team.serverId === spaceState.personalSync?.serverId,
-    )
+    !spaceState.teams.some((team) => team.serverId === spaceState.personalSync?.serverId)
       ? spaceState.personalSync
       : null
   const visiblePlugins = useMemo(() => {
     if (!native || spaceState?.activeSpace.kind !== 'team') return plugins
     return plugins.filter(
-      (plugin) =>
-        resolvePluginGate(plugin.id, spaceState.pluginGates, true).visible,
+      (plugin) => resolvePluginGate(plugin.id, spaceState.pluginGates, true).visible,
     )
   }, [native, plugins, spaceState])
 
@@ -598,8 +500,6 @@ export function PreviewSidebar({
   const updateProgress = useAppUpdate((state) => state.progress)
   const updateSpeed = useAppUpdate((state) => state.speedBytesPerSecond)
   const updateError = useAppUpdate((state) => state.error)
-  const assistantOpen = useAssistant((s) => s.open)
-  const toggleAssistant = useAssistant((s) => s.toggleOpen)
   const assistantPending = useAssistant((s) =>
     s.sessions.reduce((sum, entry) => sum + entry.pendingApprovalCount, 0),
   )
@@ -643,7 +543,6 @@ export function PreviewSidebar({
         data-nav={id}
         icon={icon}
         label={label}
-        collapsed={rail}
         shortcut={go ? capOf(go) : undefined}
         aria-keyshortcuts={go ? ariaOf(go) : undefined}
         active={section === id}
@@ -697,12 +596,6 @@ export function PreviewSidebar({
     return m
   }, [profiles])
 
-  const capped = !foldersExpanded && folders.length > FOLDER_CAP
-  const shownFolders = capped
-    ? folders.filter((f, i) => i < FOLDER_CAP || f.id === currentFolder)
-    : folders
-  const hiddenFolders = folders.length - shownFolders.length
-
   const previewViews: { id: ViewId; name: string; icon: ReactNode; count: number }[] = [
     {
       id: 'running',
@@ -746,7 +639,114 @@ export function PreviewSidebar({
         onSelect: () => onProvider(provider.id),
       }))
 
-  const extRailBadge = rail && extensionUpdateCount > 0
+  const domain = useSidebarPrefs((s) => s.domain)
+  const setDomain = useSidebarPrefs((s) => s.setDomain)
+  const foldersOpen = useSidebarPrefs((s) => s.foldersOpen)
+  const setFoldersOpen = useSidebarPrefs((s) => s.setFoldersOpen)
+  const [pluginUpdates, setPluginUpdates] = useState<Record<string, string>>({})
+  const scrollRef = useRef<HTMLElement>(null)
+  const scrollOffsetsRef = useRef<Record<SidebarDomain, number>>({
+    profiles: 0,
+    resources: 0,
+    plugins: 0,
+    automation: 0,
+  })
+  const prevDomainRef = useRef<SidebarDomain>(domain)
+
+  useEffect(() => {
+    const mapped = sectionToDomain(section)
+    if (mapped) setDomain(mapped)
+  }, [section, setDomain])
+
+  // Check real store update versions gently in native mode (no mock fallbacks).
+  useEffect(() => {
+    if (!native) return
+    let active = true
+    pluginApi
+      .marketStatus()
+      .then((status) => {
+        if (!active) return
+        const next: Record<string, string> = {}
+        for (const entry of status.entries) {
+          if (entry.state === 'update') next[entry.id] = entry.version
+        }
+        setPluginUpdates(next)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [native, visiblePlugins.length])
+
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    if (prevDomainRef.current !== domain) {
+      prevDomainRef.current = domain
+      scroller.scrollTop = scrollOffsetsRef.current[domain] ?? 0
+    }
+  }, [domain])
+
+  const handleSelectDomain = (next: SidebarDomain) => {
+    if (scrollRef.current) {
+      scrollOffsetsRef.current[domain] = scrollRef.current.scrollTop
+    }
+    setDomain(next)
+    if (rail) toggleRail()
+  }
+
+  // Mod+1..4 quick domain switching (mirrors useRailKey guards).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isMod(event) || event.shiftKey || event.altKey || event.defaultPrevented) return
+      const target = DOMAIN_KEYS[event.key]
+      if (!target) return
+      if (overlayHasKeyboard()) return
+      const el = event.target
+      if (
+        el instanceof HTMLElement &&
+        (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+      )
+        return
+      event.preventDefault()
+      handleSelectDomain(target)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  })
+
+  const extRailBadge = false
+
+  const pluginAlert = useMemo(
+    () =>
+      visiblePlugins.some(
+        (plugin) => plugin.state === 'retrying' || plugin.state === 'starting',
+      ),
+    [visiblePlugins],
+  )
+  const pluginUpdateCount = useMemo(
+    () => visiblePlugins.filter((plugin) => Boolean(pluginUpdates[plugin.id])).length,
+    [pluginUpdates, visiblePlugins],
+  )
+
+  const cappedFolders = !foldersOpen && folders.length > FOLDER_CAP
+  const shownFolders = cappedFolders
+    ? folders.filter((f, i) => i < FOLDER_CAP || f.id === currentFolder)
+    : folders
+  const hiddenFolderCount = folders.length - shownFolders.length
+
+  const runningRatio =
+    ready && total > 0 ? Math.min(100, Math.round((running / total) * 100)) : 0
+
+  const spaceLabel = activeTeam
+    ? `${teamDisplayLabel(activeTeam, spaceState!.teams)} (${t('raccoon.teamSync.spaceTeamBadge')})`
+    : t('raccoon.teamSync.personalSpaceSubtitle')
+
+  const versionText = `v${version}`
+  const versionTooltip =
+    updatePhase === 'ready'
+      ? t('sidebar.updateReadyLabel', { v: updateVersion ?? '' })
+      : `${APP_NAME} ${versionText}`
 
   const spaceMenuItems: MenuItem[] = native
     ? [
@@ -774,41 +774,37 @@ export function PreviewSidebar({
                 hint: serverHostOf(personalServerUnjoined.server),
                 checked: false,
                 onSelect: () => {
-                  void teamSyncApi
-                    .teamEnterPersonalServer()
-                    .catch((err) =>
-                      toast.fail({
-                        title: t('raccoon.teamSync.switchSpaceFailed'),
-                        detail: err,
-                      }),
-                    )
+                  void teamSyncApi.teamEnterPersonalServer().catch((err) =>
+                    toast.fail({
+                      title: t('raccoon.teamSync.switchSpaceFailed'),
+                      detail: err,
+                    }),
+                  )
                 },
               } as MenuItem,
             ]
           : []),
         ...(spaceState?.teams ?? [])
           .filter((team) => !team.revoked && !team.needsInvite)
-          .map(
-            (team): MenuItem => ({
-              type: 'radio',
-              label: teamDisplayLabel(team, spaceState!.teams),
-              hint: serverHostOf(team.server),
-              checked:
-                spaceState?.activeSpace.kind === 'team' &&
-                spaceState.activeSpace.id === team.id,
-              onSelect: () => {
-                void useRaccoonSpace
-                  .getState()
-                  .switchSpace({ kind: 'team', id: team.id })
-                  .catch((err) =>
-                    toast.fail({
-                      title: t('raccoon.teamSync.switchSpaceFailed'),
-                      detail: err,
-                    }),
-                  )
-              },
-            }),
-          ),
+          .map((team): MenuItem => ({
+            type: 'radio',
+            label: teamDisplayLabel(team, spaceState!.teams),
+            hint: serverHostOf(team.server),
+            checked:
+              spaceState?.activeSpace.kind === 'team' &&
+              spaceState.activeSpace.id === team.id,
+            onSelect: () => {
+              void useRaccoonSpace
+                .getState()
+                .switchSpace({ kind: 'team', id: team.id })
+                .catch((err) =>
+                  toast.fail({
+                    title: t('raccoon.teamSync.switchSpaceFailed'),
+                    detail: err,
+                  }),
+                )
+            },
+          })),
         { type: 'separator' },
         ...(activeTeam
           ? [
@@ -824,16 +820,12 @@ export function PreviewSidebar({
         {
           label: t('raccoon.teamSync.joinTeamButton'),
           onSelect: () =>
-            requestAnimationFrame(() =>
-              useRaccoonSpace.getState().setJoinModal(true),
-            ),
+            requestAnimationFrame(() => useRaccoonSpace.getState().setJoinModal(true)),
         },
         {
           label: t('sidebar.spaceCreate'),
           onSelect: () =>
-            requestAnimationFrame(() =>
-              useRaccoonSpace.getState().setGuideModal(true),
-            ),
+            requestAnimationFrame(() => useRaccoonSpace.getState().setGuideModal(true)),
         },
         {
           label: t('raccoon.teamSync.syncSettingsMenu'),
@@ -845,15 +837,25 @@ export function PreviewSidebar({
       ]
     : []
 
+  const domainTitle =
+    domain === 'profiles'
+      ? t('sidebar.domainProfiles')
+      : domain === 'resources'
+        ? t('sidebar.domainResources')
+        : domain === 'plugins'
+          ? t('sidebar.domainPlugins')
+          : t('sidebar.domainAutomation')
+
   return (
     <aside
       ref={sidebarRef}
       data-region="sidebar"
       data-tour="sidebar"
       data-rail={rail || undefined}
+      data-domain-active={domain}
       className={cn(
-        'white-surface flex min-h-0 flex-col rounded-panel bg-bg-white-0',
-        rail ? 'w-[56px]' : 'w-[232px]',
+        'white-surface flex min-h-0 flex-row rounded-panel bg-bg-white-0',
+        rail ? 'w-[52px]' : 'w-[280px]',
       )}
       onKeyDown={(e) => {
         const target =
@@ -865,24 +867,65 @@ export function PreviewSidebar({
         if (!e.repeat) openContextMenuFromKeys(target)
       }}
     >
-      <div
-        className={cn(
-          'flex h-[58px] shrink-0 items-center',
-          rail ? 'justify-center' : 'gap-1 px-2',
-        )}
-        onMouseDown={titleBarOnMouseDown}
-      >
-        {!rail &&
-          (native ? (
+      <DomainRail
+        native={native}
+        domain={domain}
+        panelOpen={!rail}
+        onSelectDomain={handleSelectDomain}
+        appName={APP_NAME}
+        spaceLabel={spaceLabel}
+        onOpenSpaceMenu={
+          native
+            ? (anchor) =>
+                spaceMenu.openFrom(anchor, spaceMenuItems, {
+                  heading: t('raccoon.teamSync.switchSpaceHeading'),
+                })
+            : undefined
+        }
+        section={section}
+        onSection={onSection}
+        runningCount={ready ? running : 0}
+        extensionUpdateCount={showShardLibraries ? extensionUpdateCount : 0}
+        pluginCount={visiblePlugins.length}
+        pluginAlert={pluginAlert}
+        pluginUpdateCount={pluginUpdateCount}
+        assistantPending={assistantPending}
+        assistantShortcut={assistantCmd ? capOf(assistantCmd) : undefined}
+        assistantAriaKey={assistantCmd ? ariaOf(assistantCmd) : undefined}
+        showTeam={!!activeTeam}
+        teamLabel={
+          activeTeam?.admin ? t('sidebar.spaceManage') : t('sidebar.spaceAccess')
+        }
+        hasConnection={!native || Boolean(connectionId)}
+        updateReady={updatePhase === 'ready'}
+        versionLabel={versionTooltip}
+        onVersionClick={() => {
+          if (updatePhase === 'ready') {
+            void upgrade()
+            return
+          }
+          if (tapVersion()) void useNav.getState().openSettings('laboratory')
+        }}
+      />
+
+      {!rail && (
+        <div
+          data-context-panel
+          className="flex min-h-0 min-w-0 flex-1 flex-col rounded-r-panel bg-bg-white-0"
+        >
+          <div
+            className="flex h-[52px] shrink-0 items-center gap-1 px-2"
+            onMouseDown={titleBarOnMouseDown}
+          >
             <Button
               variant="neutral"
               mode="ghost"
               contentAlign="start"
               static
-              data-brand
+              data-nav="workspace"
               aria-haspopup="menu"
-              aria-label={t('raccoon.teamSync.switchSpaceAria')}
-              className="h-[44px] min-w-0 flex-1 px-2 text-text-strong-950"
+              aria-description={t('sidebar.switchWorkspace')}
+              className="h-[34px] min-w-0 flex-1 px-2 text-text-strong-950"
               rightIcon={
                 <UnfoldMoreIcon
                   aria-hidden="true"
@@ -891,426 +934,336 @@ export function PreviewSidebar({
               }
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) =>
-                spaceMenu.openFrom(e.currentTarget, spaceMenuItems, {
-                  heading: t('raccoon.teamSync.switchSpaceHeading'),
+                workspaceMenu.openFrom(e.currentTarget, workspaceItems, {
+                  heading: t('sidebar.switchWorkspace'),
                 })
               }
             >
-              <span className="flex min-w-0 items-center gap-2.5 whitespace-normal">
-                <img
-                  src="/raccoon.png"
-                  alt=""
-                  className="size-[32px] shrink-0 rounded-control"
-                />
-                <span className="grid min-w-0 flex-1 text-left leading-tight">
-                  <span className="truncate text-ui font-semibold text-text-strong-950">
-                    {activeTeam
-                      ? teamDisplayLabel(activeTeam, spaceState!.teams)
-                      : APP_NAME}
-                  </span>
-                  <span className="truncate text-micro text-text-sub-600">
-                    {activeTeam
-                      ? `${APP_NAME} / ${t('raccoon.teamSync.spaceTeamBadge')}`
-                      : t('raccoon.teamSync.personalSpaceSubtitle')}
-                  </span>
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="grid size-[20px] shrink-0 place-items-center rounded-chip bg-bg-weak-50 text-micro font-semibold text-text-strong-950">
+                  {current.initial}
                 </span>
-              </span>
-            </Button>
-          ) : (
-            <span
-              data-brand
-              className="flex min-w-0 flex-1 items-center gap-2.5 px-2"
-            >
-              <img
-                src="/raccoon.png"
-                alt=""
-                className="size-[32px] shrink-0 rounded-control"
-              />
-              <span className="grid min-w-0 flex-1 text-left leading-tight">
                 <span className="truncate text-ui font-semibold text-text-strong-950">
-                  {APP_NAME}
-                </span>
-                <span className="truncate text-micro text-text-sub-600">
                   {current.name}
                 </span>
               </span>
-            </span>
-          ))}
-        <IconButton
-          size="3xsmall"
-          tabIndex={-1}
-          label={rail ? t('sidebar.expand') : t('sidebar.collapse')}
-          tooltipSide={rail ? 'right' : 'bottom'}
-          shortcut={capOf(command('app.toggleSidebar'))}
-          aria-keyshortcuts={ariaOf(command('app.toggleSidebar'))}
-          icon={<SidebarIcon className="size-3.5" />}
-          onClick={toggleRail}
-        />
-      </div>
-      <nav aria-label={t('sidebar.navLabel')} className="flex min-h-0 flex-1 flex-col">
-        <div data-sidebar-fixed className="flex shrink-0 flex-col gap-0.5 px-2 pb-3">
-          <NavItem
-            size="small"
-            data-nav="search"
-            data-tour="search"
-            icon={<SearchIcon className="size-3.5" />}
-            label={t('sidebar.search')}
-            collapsed={rail}
-            shortcut={capOf(command('app.palette'))}
-            aria-keyshortcuts={ariaOf(command('app.palette'))}
-            onClick={() => usePalette.getState().setOpen(true)}
-            badge={<Kbd aria-hidden="true">{capOf(command('app.palette'))}</Kbd>}
-          />
-          <NavItem
-            size="small"
-            data-nav="profiles"
-            icon={<NavBrowsersIcon className="size-3.5" />}
-            label={rail && ready && running > 0 ? countWords : t('sidebar.allProfiles')}
-            collapsed={rail}
-            shortcut={capOf(command('nav.profiles'))}
-            aria-keyshortcuts={ariaOf(command('nav.profiles'))}
-            active={
-              section === 'profiles' && folderId === null && !viewId && !customViewId
-            }
-            badge={
-              ready ? (
-                <>
-                  <Tooltip content={countWords}>
+            </Button>
+            <IconButton
+              size="3xsmall"
+              tabIndex={-1}
+              label={t('sidebar.collapse')}
+              tooltipSide="bottom"
+              shortcut={capOf(command('app.toggleSidebar'))}
+              aria-keyshortcuts={ariaOf(command('app.toggleSidebar'))}
+              icon={<SidebarIcon className="size-3.5" />}
+              onClick={toggleRail}
+            />
+          </div>
+
+          <div className="shrink-0 px-2 pb-2">
+            <NavItem
+              size="small"
+              data-nav="search"
+              data-tour="search"
+              className="h-[32px]! border border-stroke-soft-200 shadow-xs"
+              icon={<SearchIcon className="size-3.5" />}
+              label={t('palette.search')}
+              shortcut={capOf(command('app.palette'))}
+              aria-keyshortcuts={ariaOf(command('app.palette'))}
+              onClick={() => usePalette.getState().setOpen(true)}
+              badge={<Kbd aria-hidden="true">{capOf(command('app.palette'))}</Kbd>}
+            />
+          </div>
+
+          <nav
+            ref={scrollRef}
+            aria-label={t('sidebar.navLabel')}
+            data-sidebar-scroll
+            onScroll={(event) => {
+              scrollOffsetsRef.current[domain] = event.currentTarget.scrollTop
+            }}
+            className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2 pb-3 pt-1"
+          >
+            <div
+              key={domain}
+              className="flex flex-col gap-3 transition-opacity duration-(--motion-base) ease-out starting:opacity-0"
+            >
+            {domain === 'profiles' && (
+              <>
+                <div className="flex flex-col gap-0.5">
+                  <NavItem
+                    size="small"
+                    data-nav="profiles"
+                    icon={<NavBrowsersIcon className="size-3.5" />}
+                    label={t('sidebar.allProfiles')}
+                    shortcut={capOf(command('nav.profiles'))}
+                    aria-keyshortcuts={ariaOf(command('nav.profiles'))}
+                    active={
+                      section === 'profiles' &&
+                      folderId === null &&
+                      !viewId &&
+                      !customViewId
+                    }
+                    badge={
+                      ready ? (
+                        <>
+                          <Tooltip content={countWords}>
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-auto flex"
+                              data-running-of={running > 0 ? '' : undefined}
+                            >
+                              {running > 0 && (
+                                <span className="flex transition-opacity duration-(--motion-base) ease-out starting:opacity-0">
+                                  <span
+                                    data-running
+                                    data-slot={'0'.repeat(String(total).length)}
+                                    className="grid justify-items-end before:invisible before:content-[attr(data-slot)] before:[grid-area:1/1] *:[grid-area:1/1]"
+                                  >
+                                    <CountRoll value={running} />
+                                  </span>
+                                  /
+                                </span>
+                              )}
+                              <span data-total className="flex">
+                                <CountRoll value={total} />
+                              </span>
+                            </span>
+                          </Tooltip>
+                          <span className="sr-only">{countWords}</span>
+                        </>
+                      ) : undefined
+                    }
+                    onClick={() => onFolder(null)}
+                    {...allDrop}
+                  />
+                </div>
+                {native && <PinnedGroup compact={false} />}
+                <div data-tour="views-folders" className="flex flex-col gap-3">
+                  <SidebarGroup
+                    id="folders"
+                    label={t('sidebar.groupFolders')}
+                    compact={false}
+                    persist={native}
+                    count={folders.length}
+                    action={
+                      <IconButton
+                        label={t('sidebar.newFolder')}
+                        size="3xsmall"
+                        className={rowButtonHoverClass}
+                        disabled={native && !connectionId}
+                        data-new-folder=""
+                        icon={<FolderAddIconApp className="size-3.5" />}
+                        onClick={onNewFolder}
+                      />
+                    }
+                  >
+                    {shownFolders.map((folder) => (
+                      <FolderRowItem
+                        key={folder.id}
+                        folder={folder}
+                        native={native}
+                        rail={false}
+                        active={currentFolder === folder.id}
+                        countValue={ready ? (folderCounts.get(folder.id) ?? 0) : undefined}
+                        onOpen={() => onFolder(folder.id)}
+                        onContextMenu={
+                          native
+                            ? (event) =>
+                                folderMenu.open(
+                                  event,
+                                  menuItemsFor('rowMenu', 'folders', {
+                                    ids: [folder.name],
+                                  }),
+                                  { heading: folder.name },
+                                )
+                            : undefined
+                        }
+                      />
+                    ))}
+                    {(foldersOpen
+                      ? folders.length > FOLDER_CAP
+                      : hiddenFolderCount > 0) && (
+                      <NavItem
+                        size="small"
+                        {...(foldersOpen
+                          ? { 'data-show-less': '' }
+                          : { 'data-show-more': '' })}
+                        aria-expanded={foldersOpen}
+                        icon={<MoreIcon className="size-3.5" />}
+                        label={
+                          foldersOpen
+                            ? t('sidebar.showLess')
+                            : t('sidebar.showMore', { n: hiddenFolderCount })
+                        }
+                        onClick={() => setFoldersOpen(!foldersOpen)}
+                      />
+                    )}
+                    {folders.length === 0 && (
+                      <span className="px-2 py-1.5 text-secondary text-text-soft-400">
+                        {t('sidebar.noFolders')}
+                      </span>
+                    )}
+                  </SidebarGroup>
+                  {native ? (
+                    <NativeViewsGroup
+                      rail={false}
+                      section={section}
+                      viewId={viewId}
+                      customViewId={customViewId}
+                      onSection={onSection}
+                      onView={onView}
+                      onCustomView={onCustomView}
+                    />
+                  ) : (
+                    <SidebarGroup
+                      id="views"
+                      label={t('sidebar.groupViews')}
+                      compact={false}
+                      persist={false}
+                    >
+                      {previewViews.map((view) => (
+                        <NavItem
+                          key={view.id}
+                          size="small"
+                          icon={view.icon}
+                          label={view.name}
+                          active={section === 'profiles' && viewId === view.id}
+                          badge={count(view.count)}
+                          onClick={() => onView(view.id)}
+                        />
+                      ))}
+                      {customViews.map((view) => (
+                        <NavItem
+                          key={view.id}
+                          size="small"
+                          icon={<NavBookmarksIcon className="size-3.5" />}
+                          label={view.name}
+                          active={section === 'profiles' && customViewId === view.id}
+                          onClick={() => onCustomView(view.id)}
+                        />
+                      ))}
+                    </SidebarGroup>
+                  )}
+                </div>
+              </>
+            )}
+
+            {domain === 'resources' && (
+              <div className="flex flex-col gap-1">
+                <div className="px-2.5 pb-1 text-micro font-medium text-text-soft-400">
+                  {domainTitle}
+                </div>
+                {item(
+                  'proxies',
+                  t('sidebar.navProxies'),
+                  <NavProxiesIcon className="size-3.5" />,
+                )}
+                {providerId === 'shardbrowser' &&
+                  item(
+                    'fingerprints',
+                    t('sidebar.navFingerprints'),
+                    <NavFingerprintsIcon className="size-3.5" />,
+                  )}
+                {showShardLibraries &&
+                  item(
+                    'extensions',
+                    extRailBadge
+                      ? extensionUpdateCount === 1
+                        ? t('sidebar.extensionsRailOne', { n: extensionUpdateCount })
+                        : t('sidebar.extensionsRailMany', { n: extensionUpdateCount })
+                      : t('sidebar.navExtensions'),
+                    <NavExtensionsIcon className="size-3.5" />,
+                    extensionUpdateCount > 0 ? (
+                      <Badge data-update-count color="warning" size="small">
+                        {extensionUpdateCount}
+                      </Badge>
+                    ) : undefined,
+                    extensionUpdateCount > 0
+                      ? extensionUpdateCount === 1
+                        ? t('sidebar.extensionUpdatesOne', { n: extensionUpdateCount })
+                        : t('sidebar.extensionUpdatesMany', { n: extensionUpdateCount })
+                      : undefined,
+                  )}
+                {showShardLibraries &&
+                  item(
+                    'bookmarks',
+                    t('sidebar.navBookmarks'),
+                    <NavBookmarksIcon className="size-3.5" />,
+                  )}
+              </div>
+            )}
+
+            {domain === 'plugins' && (
+              <PluginsDomainPanel
+                native={native}
+                plugins={visiblePlugins}
+                activePluginId={section === 'plugins' ? activePluginId : null}
+                centerActive={section === 'plugins' && !activePluginId}
+                updateVersions={pluginUpdates}
+                onOpenCenter={() => onSection('plugins')}
+                onOpenPlugin={(id) => onPlugin?.(id)}
+              />
+            )}
+
+            {domain === 'automation' && (
+              <div className="flex flex-col gap-1">
+                <div className="px-2.5 pb-1 text-micro font-medium text-text-soft-400">
+                  {domainTitle}
+                </div>
+                {item(
+                  'automation',
+                  t('sidebar.navProjects'),
+                  <NavAutomationIcon className="size-3.5" />,
+                )}
+                <NavItem
+                  size="small"
+                  icon={<AssistantIcon className="size-3.5" />}
+                  label={t('assistant.sidebarLabel')}
+                  active={section === 'assistant'}
+                  shortcut={assistantCmd ? capOf(assistantCmd) : undefined}
+                  aria-keyshortcuts={assistantCmd ? ariaOf(assistantCmd) : undefined}
+                  badge={
+                    assistantPending > 0 ? (
+                      <Badge size="small" color="warning" variant="soft">
+                        {String(assistantPending)}
+                      </Badge>
+                    ) : assistantCmd ? (
+                      <Kbd aria-hidden="true">{capOf(assistantCmd)}</Kbd>
+                    ) : undefined
+                  }
+                  onClick={() => onSection('assistant')}
+                />
+              </div>
+            )}
+            </div>
+          </nav>
+
+          <div
+            data-context-footer
+            className="mx-2 flex shrink-0 flex-col gap-2 border-t border-stroke-soft-200 py-2"
+          >
+            {domain === 'profiles' && ready && total > 0 && (
+              <div className="flex flex-col gap-1 px-2" data-profile-ratio>
+                <div className="flex items-center justify-between text-micro text-text-soft-400">
+                  <span>{t('sidebar.profileRatioLabel')}</span>
+                  <span className="tabular-nums text-text-sub-600">
+                    {running} / {total}
+                  </span>
+                </div>
+                <div className="flex h-[4px] overflow-hidden rounded-full bg-bg-weak-50">
+                  {runningRatio > 0 && (
                     <span
                       aria-hidden="true"
-                      className="pointer-events-auto flex"
-                      data-running-of={running > 0 ? '' : undefined}
-                    >
-                      {running > 0 && (
-                        <span className="flex transition-opacity duration-(--motion-base) ease-out starting:opacity-0">
-                          <span
-                            data-running
-                            data-slot={'0'.repeat(String(total).length)}
-                            className="grid justify-items-end before:invisible before:content-[attr(data-slot)] before:[grid-area:1/1] *:[grid-area:1/1]"
-                          >
-                            <CountRoll value={running} />
-                          </span>
-                          /
-                        </span>
-                      )}
-                      <span data-total className="flex">
-                        <CountRoll value={total} />
-                      </span>
-                    </span>
-                  </Tooltip>
-                  <span className="sr-only">{countWords}</span>
-                </>
-              ) : undefined
-            }
-            onClick={() => onFolder(null)}
-            {...allDrop}
-          />
-          {item(
-            'proxies',
-            t('sidebar.navProxies'),
-            <NavProxiesIcon className="size-3.5" />,
-          )}
-          {providerId === 'shardbrowser' &&
-            item(
-              'fingerprints',
-              t('sidebar.navFingerprints'),
-              <NavFingerprintsIcon className="size-3.5" />,
+                      className="h-full rounded-full bg-success-base transition-transform duration-(--motion-base) ease-out"
+                      style={{ width: `${runningRatio}%` }}
+                    />
+                  )}
+                </div>
+              </div>
             )}
-          {showShardLibraries &&
-            item(
-              'extensions',
-              extRailBadge
-                ? extensionUpdateCount === 1
-                  ? t('sidebar.extensionsRailOne', { n: extensionUpdateCount })
-                  : t('sidebar.extensionsRailMany', { n: extensionUpdateCount })
-                : t('sidebar.navExtensions'),
-              extRailBadge ? (
-                <span className="relative flex">
-                  <NavExtensionsIcon className="size-3.5" />
-                  <Badge
-                    data-update-count
-                    aria-hidden="true"
-                    color="warning"
-                    size="small"
-                    shape="pill"
-                    className="absolute -top-2 left-2 min-w-[14px] px-[3px]! leading-none"
-                  >
-                    {extensionUpdateCount}
-                  </Badge>
-                </span>
-              ) : (
-                <NavExtensionsIcon className="size-3.5" />
-              ),
-              extensionUpdateCount > 0 ? (
-                <Badge data-update-count color="warning" size="small">
-                  {extensionUpdateCount}
-                </Badge>
-              ) : undefined,
-              extensionUpdateCount > 0
-                ? extensionUpdateCount === 1
-                  ? t('sidebar.extensionUpdatesOne', { n: extensionUpdateCount })
-                  : t('sidebar.extensionUpdatesMany', { n: extensionUpdateCount })
-                : undefined,
-            )}
-          {showShardLibraries &&
-            item(
-              'bookmarks',
-              t('sidebar.navBookmarks'),
-              <NavBookmarksIcon className="size-3.5" />,
-            )}
-          {item(
-            'automation',
-            t('sidebar.navProjects'),
-            <NavAutomationIcon className="size-3.5" />,
-          )}
-          <NavItem
-            size="small"
-            data-nav="plugins"
-            icon={<NavShopIcon className="size-3.5" />}
-            label={t('sidebar.navPlugins')}
-            collapsed={rail}
-            active={section === 'plugins' && !activePluginId}
-            onClick={() => onSection('plugins')}
-          />
-        </div>
-        <ScrollArea>
-          {visiblePlugins.length > 0 &&
-            (native ? (
-              <SidebarGroup id="plugins" label={t('sidebar.groupPlugins')} compact={rail}>
-                {visiblePlugins.map((plugin) => (
-                  <PluginItem
-                    key={plugin.id}
-                    plugin={plugin}
-                    rail={rail}
-                    active={section === 'plugins' && activePluginId === plugin.id}
-                    onClick={() => onPlugin?.(plugin.id)}
-                  />
-                ))}
-              </SidebarGroup>
-            ) : (
-              <PreviewGroup
-                title={t('sidebar.groupPlugins')}
-                open={previewPluginsOpen}
-                onToggle={() => setPreviewPluginsOpen(!previewPluginsOpen)}
-                rail={rail}
-              >
-                {visiblePlugins.map((plugin) => (
-                  <PluginItem
-                    key={plugin.id}
-                    plugin={plugin}
-                    rail={rail}
-                    active={section === 'plugins' && activePluginId === plugin.id}
-                    onClick={() => onPlugin?.(plugin.id)}
-                  />
-                ))}
-              </PreviewGroup>
-            ))}
-          {native && <PinnedGroup compact={rail} />}
-          <div data-tour="views-folders" className="flex flex-col gap-3">
-            {native ? (
-              <SidebarGroup
-                id="folders"
-                label={t('sidebar.groupFolders')}
-                compact={rail}
-                action={
-                  <IconButton
-                    label={t('sidebar.newFolder')}
-                    size="3xsmall"
-                    className={rowButtonHoverClass}
-                    disabled={!connectionId}
-                    data-new-folder=""
-                    icon={<FolderAddIconApp className="size-3.5" />}
-                    onClick={onNewFolder}
-                  />
-                }
-              >
-                {shownFolders.map((folder) => (
-                  <FolderRowItem
-                    key={folder.id}
-                    folder={folder}
-                    native
-                    rail={rail}
-                    active={currentFolder === folder.id}
-                    countValue={ready ? (folderCounts.get(folder.id) ?? 0) : undefined}
-                    onOpen={() => onFolder(folder.id)}
-                    onContextMenu={(event) =>
-                      folderMenu.open(
-                        event,
-                        menuItemsFor('rowMenu', 'folders', { ids: [folder.name] }),
-                        { heading: folder.name },
-                      )
-                    }
-                  />
-                ))}
-                {(foldersExpanded ? folders.length > FOLDER_CAP : hiddenFolders > 0) && (
-                  <NavItem
-                    size="small"
-                    {...(foldersExpanded
-                      ? { 'data-show-less': '' }
-                      : { 'data-show-more': '' })}
-                    aria-expanded={foldersExpanded}
-                    icon={<MoreIcon className="size-3.5" />}
-                    label={
-                      foldersExpanded
-                        ? t('sidebar.showLess')
-                        : t('sidebar.showMore', { n: hiddenFolders })
-                    }
-                    collapsed={rail}
-                    onClick={() => setFoldersExpanded(!foldersExpanded)}
-                  />
-                )}
-                {rail && (
-                  <NavItem
-                    size="small"
-                    icon={<FolderAddIconApp className="size-3.5" />}
-                    label={t('sidebar.newFolder')}
-                    collapsed
-                    aria-disabled={!connectionId ? true : undefined}
-                    onClick={onNewFolder}
-                  />
-                )}
-              </SidebarGroup>
-            ) : (
-              <PreviewGroup
-                title={t('sidebar.groupFolders')}
-                open={previewFoldersOpen}
-                onToggle={() => setPreviewFoldersOpen(!previewFoldersOpen)}
-                rail={rail}
-                action={
-                  <IconButton
-                    label={t('sidebar.newFolder')}
-                    size="3xsmall"
-                    className={rowButtonHoverClass}
-                    icon={<FolderAddIconApp className="size-3.5" />}
-                    onClick={onNewFolder}
-                  />
-                }
-              >
-                {folders.map((folder) => (
-                  <FolderRowItem
-                    key={folder.id}
-                    folder={folder}
-                    native={false}
-                    rail={rail}
-                    active={currentFolder === folder.id}
-                    countValue={folderCounts.get(folder.id) ?? 0}
-                    onOpen={() => onFolder(folder.id)}
-                  />
-                ))}
-                {rail && (
-                  <NavItem
-                    size="small"
-                    icon={<FolderAddIconApp className="size-3.5" />}
-                    label={t('sidebar.newFolder')}
-                    collapsed
-                    onClick={onNewFolder}
-                  />
-                )}
-              </PreviewGroup>
-            )}
-            {native ? (
-              <NativeViewsGroup
-                rail={rail}
-                section={section}
-                viewId={viewId}
-                customViewId={customViewId}
-                onSection={onSection}
-                onView={onView}
-                onCustomView={onCustomView}
-              />
-            ) : (
-              <PreviewGroup
-                title={t('sidebar.groupViews')}
-                open={previewViewsOpen}
-                onToggle={() => setPreviewViewsOpen(!previewViewsOpen)}
-                rail={rail}
-              >
-                {previewViews.map((view) => (
-                  <NavItem
-                    key={view.id}
-                    size="small"
-                    icon={view.icon}
-                    label={view.name}
-                    collapsed={rail}
-                    active={section === 'profiles' && viewId === view.id}
-                    badge={count(view.count)}
-                    onClick={() => onView(view.id)}
-                  />
-                ))}
-                {customViews.map((view) => (
-                  <NavItem
-                    key={view.id}
-                    size="small"
-                    icon={<NavBookmarksIcon className="size-3.5" />}
-                    label={view.name}
-                    collapsed={rail}
-                    active={section === 'profiles' && customViewId === view.id}
-                    onClick={() => onCustomView(view.id)}
-                  />
-                ))}
-              </PreviewGroup>
-            )}
-          </div>
-        </ScrollArea>
-      </nav>
-      <div data-sidebar-footer className="flex shrink-0 flex-col gap-0.5 p-2">
-        <NavItem
-          size="small"
-          data-nav="workspace"
-          icon={<span className="text-micro font-semibold">{current.initial}</span>}
-          label={current.name}
-          collapsed={rail}
-          badge={
-            <UnfoldMoreIcon aria-hidden="true" className="size-3.5 text-icon-soft-400" />
-          }
-          aria-haspopup="menu"
-          aria-description={t('sidebar.switchWorkspace')}
-          onClick={(e) =>
-            workspaceMenu.openFrom(e.currentTarget, workspaceItems, {
-              heading: t('sidebar.switchWorkspace'),
-            })
-          }
-        />
-        {activeTeam &&
-          item(
-            'team',
-            activeTeam.admin ? t('sidebar.spaceManage') : t('sidebar.spaceAccess'),
-            <SpaceTeamIcon className="size-3.5" />,
-          )}
-        {item('trash', t('sidebar.navTrash'), <NavTrashIcon className="size-3.5" />)}
-        <NavItem
-          size="small"
-          data-nav="assistant"
-          icon={<AssistantIcon className="size-3.5" />}
-          label={t('assistant.sidebarLabel')}
-          collapsed={rail}
-          active={assistantOpen}
-          shortcut={assistantCmd ? capOf(assistantCmd) : undefined}
-          aria-keyshortcuts={assistantCmd ? ariaOf(assistantCmd) : undefined}
-          badge={
-            assistantPending > 0 ? (
-              <Badge size="small" color="warning" variant="soft">
-                {String(assistantPending)}
-              </Badge>
-            ) : assistantCmd ? (
-              <Kbd aria-hidden="true">{capOf(assistantCmd)}</Kbd>
-            ) : undefined
-          }
-          onClick={toggleAssistant}
-        />
-        {item(
-          'settings',
-          t('sidebar.navSettings'),
-          <NavSettingsIcon className="size-3.5" />,
-        )}
-        {!rail && (
-          <>
-            <div
-              aria-hidden="true"
-              className="mx-2 my-1.5 border-t border-stroke-soft-200"
-            />
             {updatePhase === 'checking' || updatePhase === 'downloading' ? (
-              <div className="flex h-[36px] min-w-0 items-center justify-center">
+              <div className="flex h-[32px] min-w-0 items-center justify-center">
                 <span
                   role="status"
                   aria-label={
@@ -1321,7 +1274,7 @@ export function PreviewSidebar({
                           detail: `${updateProgress === null ? '' : `${Math.round(updateProgress * 100)}%, `}${formatDownloadRate(updateSpeed)}`,
                         })
                   }
-                  className="flex h-[32px] max-w-full items-center gap-1.5 rounded-full border border-primary-base/20 bg-primary-tint px-2.5 text-ui text-primary-text"
+                  className="flex h-[28px] max-w-full items-center gap-1.5 rounded-full border border-primary-base/20 bg-primary-tint px-2.5 text-ui text-primary-text"
                 >
                   <UploadIcon className="size-3.5 shrink-0" />
                   <span className="min-w-0 truncate whitespace-nowrap">
@@ -1334,10 +1287,9 @@ export function PreviewSidebar({
                 </span>
               </div>
             ) : (
-              <div className="flex h-[32px] min-w-0 items-center justify-between gap-1.5 px-2 text-secondary text-text-sub-600">
+              <div className="flex min-h-[20px] min-w-0 items-center justify-between gap-1.5 px-2 text-micro text-text-soft-400">
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="size-[7px] shrink-0 rounded-full bg-success-base" />
-                  <span className="truncate">{APP_NAME}</span>
+                  <span className="truncate">{activeTeam ? spaceLabel : APP_NAME}</span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
                   <Tooltip content={t('sidebar.labUnlockTip')} side="top">
@@ -1349,7 +1301,7 @@ export function PreviewSidebar({
                           void useNav.getState().openSettings('laboratory')
                       }}
                     >
-                      {`v${version}`}
+                      {versionText}
                     </span>
                   </Tooltip>
                   {(updatePhase === 'ready' || updatePhase === 'installing') && (
@@ -1389,9 +1341,9 @@ export function PreviewSidebar({
                 </span>
               </div>
             )}
-          </>
-        )}
-      </div>
+          </div>
+        </div>
+      )}
       {folderMenu.node}
       {workspaceMenu.node}
       {spaceMenu.node}

@@ -25,7 +25,6 @@ pub const FIRST_PARTY_PLUGIN_IDS: &[&str] = &[
     "studio.sales-agent",
     "studio.shared-supply",
     "studio.sim8",
-    "studio.vinted-accounts",
     "studio.vinted-monitor",
     "studio.virtual-cards",
     "studio.window-sync",

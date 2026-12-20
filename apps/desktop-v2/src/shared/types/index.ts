@@ -6,6 +6,7 @@ export const SECTIONS = [
   "extensions",
   "bookmarks",
   "automation",
+  "assistant",
   "plugins",
   "trash",
   "settings",

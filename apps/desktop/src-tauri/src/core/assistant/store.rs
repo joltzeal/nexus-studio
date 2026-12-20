@@ -10,12 +10,14 @@ const MAX_AUDIT_LOG_ROWS: i64 = 2_000;
 const AUDIT_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
 use super::dto::*;
+use super::scheduler::compute_next_run_at;
 use super::schema::{connect_assistant_database, open_assistant_database};
 
 #[derive(Clone)]
 pub struct AssistantStore {
     db_path: PathBuf,
     attachments_dir: PathBuf,
+    exports_dir: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -48,16 +50,35 @@ fn dir_size_bytes(path: &Path) -> u64 {
 
 impl AssistantStore {
     pub fn open(db_path: PathBuf, attachments_dir: PathBuf) -> AssistantResult<Self> {
+        let exports_dir = db_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("assistant-exports");
+        Self::open_with_exports(db_path, attachments_dir, exports_dir)
+    }
+
+    pub fn open_with_exports(
+        db_path: PathBuf,
+        attachments_dir: PathBuf,
+        exports_dir: PathBuf,
+    ) -> AssistantResult<Self> {
         fs::create_dir_all(&attachments_dir)
             .map_err(|_| AssistantError::new("storage_io", "无法创建助手附件目录"))?;
+        fs::create_dir_all(&exports_dir)
+            .map_err(|_| AssistantError::new("storage_io", "无法创建助手导出目录"))?;
         let _ = open_assistant_database(&db_path)?;
         let store = Self {
             db_path,
             attachments_dir,
+            exports_dir,
         };
         store.recover_interrupted_state()?;
         store.prune_retention()?;
         Ok(store)
+    }
+
+    pub fn exports_dir(&self) -> &Path {
+        &self.exports_dir
     }
 
     fn connect(&self) -> AssistantResult<Connection> {
@@ -159,6 +180,18 @@ impl AssistantStore {
             params![now],
         )
         .map_err(db_err("收敛未决审批失败"))?;
+        let _ = tx.execute(
+            "UPDATE assistant_schedules
+             SET last_status = 'error', last_summary = COALESCE(last_summary, '应用重启导致后台巡检中断')
+             WHERE last_status = 'running'",
+            [],
+        );
+        let _ = tx.execute(
+            "UPDATE assistant_schedule_runs
+             SET status = 'error', error_message = COALESCE(error_message, '应用重启导致后台巡检中断'), finished_at = COALESCE(finished_at, ?1)
+             WHERE status = 'running'",
+            params![now],
+        );
         tx.commit().map_err(db_err("提交恢复事务失败"))?;
         Ok(())
     }
@@ -529,6 +562,8 @@ impl AssistantStore {
                  primary_model_id = CASE WHEN primary_provider_id = ?1 THEN NULL ELSE primary_model_id END,
                  aux_provider_id = CASE WHEN aux_provider_id = ?1 THEN NULL ELSE aux_provider_id END,
                  aux_model_id = CASE WHEN aux_provider_id = ?1 THEN NULL ELSE aux_model_id END,
+                 voice_provider_id = CASE WHEN voice_provider_id = ?1 THEN NULL ELSE voice_provider_id END,
+                 voice_model_id = CASE WHEN voice_provider_id = ?1 THEN NULL ELSE voice_model_id END,
                  updated_at = ?2
              WHERE id = 1",
             params![provider_id, now_ms()],
@@ -547,33 +582,85 @@ impl AssistantStore {
         let db = self.connect()?;
         db.query_row(
             "SELECT primary_provider_id, primary_model_id, aux_provider_id, aux_model_id,
+                    voice_provider_id, voice_model_id, voice_language, voice_auto_send,
+                    web_search_provider, web_search_api_key, web_search_base_url,
+                    web_search_proxy_url, web_fetch_enabled,
                     approval_mode, show_floating_button, shortcut, max_steps_per_run,
                     compaction_threshold_ratio, reasoning_effort, custom_prompts_json, updated_at
              FROM assistant_settings WHERE id = 1",
             [],
             |row| {
-                let approval_raw: String = row.get(4)?;
-                let reasoning_raw: String = row.get(9)?;
-                let prompts_json: String = row.get(10)?;
+                let web_provider_raw: String = row.get(8)?;
+                let web_api_key: Option<String> = row.get(9)?;
+                let web_proxy_raw: Option<String> = row.get(11)?;
+                let approval_raw: String = row.get(13)?;
+                let reasoning_raw: String = row.get(18)?;
+                let prompts_json: String = row.get(19)?;
                 let custom_prompts: Vec<AssistantCustomPrompt> =
                     serde_json::from_str(&prompts_json).unwrap_or_default();
+                let has_web_search_api_key =
+                    web_api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+                let web_search_api_key_mask = web_api_key
+                    .as_deref()
+                    .filter(|k| !k.trim().is_empty())
+                    .map(mask_secret);
+                let (web_search_proxy_url, has_web_search_proxy_auth) =
+                    match web_proxy_raw.as_deref().filter(|p| !p.trim().is_empty()) {
+                        Some(raw) => {
+                            let (scrubbed, has_auth) = scrub_proxy_url_for_display(raw);
+                            (Some(scrubbed), has_auth)
+                        }
+                        None => (None, false),
+                    };
                 Ok(AssistantSettings {
                     primary_provider_id: row.get(0)?,
                     primary_model_id: row.get(1)?,
                     aux_provider_id: row.get(2)?,
                     aux_model_id: row.get(3)?,
+                    voice_provider_id: row.get(4)?,
+                    voice_model_id: row.get(5)?,
+                    voice_language: row.get(6)?,
+                    voice_auto_send: row.get::<_, i64>(7)? != 0,
+                    web_search_provider: AssistantWebSearchProvider::parse(&web_provider_raw),
+                    has_web_search_api_key,
+                    web_search_api_key_mask,
+                    web_search_base_url: row.get(10)?,
+                    web_search_proxy_url,
+                    has_web_search_proxy_auth,
+                    web_fetch_enabled: row.get::<_, i64>(12)? != 0,
                     approval_mode: AssistantApprovalMode::parse(&approval_raw),
-                    show_floating_button: row.get::<_, i64>(5)? != 0,
-                    shortcut: row.get(6)?,
-                    max_steps_per_run: row.get::<_, i64>(7)?.clamp(1, 100) as u32,
-                    compaction_threshold_ratio: row.get::<_, f64>(8)?.clamp(0.4, 0.95),
+                    show_floating_button: row.get::<_, i64>(14)? != 0,
+                    shortcut: row.get(15)?,
+                    max_steps_per_run: row.get::<_, i64>(16)?.clamp(1, 100) as u32,
+                    compaction_threshold_ratio: row.get::<_, f64>(17)?.clamp(0.4, 0.95),
                     reasoning_effort: AssistantReasoningEffort::parse(&reasoning_raw),
                     custom_prompts,
-                    updated_at: row.get(11)?,
+                    updated_at: row.get(20)?,
                 })
             },
         )
         .map_err(db_err("读取助手设置失败"))
+    }
+
+    pub fn get_web_search_credentials(&self) -> AssistantResult<WebSearchCredentials> {
+        let db = self.connect()?;
+        db.query_row(
+            "SELECT web_search_provider, web_search_api_key, web_search_base_url,
+                    web_search_proxy_url, web_fetch_enabled
+             FROM assistant_settings WHERE id = 1",
+            [],
+            |row| {
+                let provider_raw: String = row.get(0)?;
+                Ok(WebSearchCredentials {
+                    provider: AssistantWebSearchProvider::parse(&provider_raw),
+                    api_key: row.get(1)?,
+                    base_url: row.get(2)?,
+                    proxy_url: row.get(3)?,
+                    web_fetch_enabled: row.get::<_, i64>(4)? != 0,
+                })
+            },
+        )
+        .map_err(db_err("读取联网搜索凭据失败"))
     }
 
     pub fn save_settings(
@@ -586,6 +673,67 @@ impl AssistantStore {
         }
         let max_steps = input.max_steps_per_run.clamp(1, 100);
         let compaction_ratio = input.compaction_threshold_ratio.clamp(0.4, 0.95);
+        let voice_provider_id = input
+            .voice_provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .map(str::to_string);
+        let voice_model_id = input
+            .voice_model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 160)
+            .map(str::to_string);
+        let voice_language = input
+            .voice_language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 16)
+            .map(str::to_string);
+        let prev_web = self.get_web_search_credentials()?;
+        let next_web_provider = input.web_search_provider.unwrap_or(prev_web.provider);
+        let next_web_api_key = if input.clear_web_search_api_key {
+            None
+        } else {
+            match input
+                .web_search_api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(key) => Some(key.to_string()),
+                None => prev_web.api_key,
+            }
+        };
+        let next_web_base_url = match input.web_search_base_url {
+            Some(ref raw) if !raw.trim().is_empty() => {
+                Some(validate_http_url(raw, "联网搜索 Base URL")?)
+            }
+            Some(_) => None,
+            None => prev_web.base_url,
+        };
+        let next_web_proxy_url = match input.web_search_proxy_url {
+            Some(ref raw) if !raw.trim().is_empty() => {
+                let incoming = validate_proxy_url(raw)?;
+                let (incoming_scrubbed, incoming_has_auth) = scrub_proxy_url_for_display(&incoming);
+                if input.clear_web_search_proxy_auth {
+                    Some(incoming_scrubbed)
+                } else if !incoming_has_auth
+                    && let Some(prev_raw) = prev_web.proxy_url.as_deref()
+                    && scrub_proxy_url_for_display(prev_raw).0 == incoming_scrubbed
+                {
+                    Some(prev_raw.to_string())
+                } else {
+                    Some(incoming)
+                }
+            }
+            Some(_) => None,
+            None => prev_web.proxy_url,
+        };
+        let next_web_fetch_enabled = input
+            .web_fetch_enabled
+            .unwrap_or(prev_web.web_fetch_enabled);
         let prompts_json = serde_json::to_string(&input.custom_prompts)
             .map_err(|_| AssistantError::new("serialize_error", "序列化自定义指令失败"))?;
         let now = now_ms();
@@ -596,20 +744,38 @@ impl AssistantStore {
                  primary_model_id = ?2,
                  aux_provider_id = ?3,
                  aux_model_id = ?4,
-                 approval_mode = ?5,
-                 show_floating_button = ?6,
-                 shortcut = ?7,
-                 max_steps_per_run = ?8,
-                 compaction_threshold_ratio = ?9,
-                 reasoning_effort = ?10,
-                 custom_prompts_json = ?11,
-                 updated_at = ?12
+                 voice_provider_id = ?5,
+                 voice_model_id = ?6,
+                 voice_language = ?7,
+                 voice_auto_send = ?8,
+                 web_search_provider = ?9,
+                 web_search_api_key = ?10,
+                 web_search_base_url = ?11,
+                 web_search_proxy_url = ?12,
+                 web_fetch_enabled = ?13,
+                 approval_mode = ?14,
+                 show_floating_button = ?15,
+                 shortcut = ?16,
+                 max_steps_per_run = ?17,
+                 compaction_threshold_ratio = ?18,
+                 reasoning_effort = ?19,
+                 custom_prompts_json = ?20,
+                 updated_at = ?21
              WHERE id = 1",
             params![
                 input.primary_provider_id,
                 input.primary_model_id,
                 input.aux_provider_id,
                 input.aux_model_id,
+                voice_provider_id,
+                voice_model_id,
+                voice_language,
+                if input.voice_auto_send { 1 } else { 0 },
+                next_web_provider.as_str(),
+                next_web_api_key,
+                next_web_base_url,
+                next_web_proxy_url,
+                if next_web_fetch_enabled { 1 } else { 0 },
                 input.approval_mode.as_str(),
                 if input.show_floating_button { 1 } else { 0 },
                 shortcut,
@@ -637,16 +803,27 @@ impl AssistantStore {
                 r.get(0)
             })
             .map_err(db_err("统计审计日志失败"))?;
+        let memory_count: i64 = db
+            .query_row("SELECT COUNT(*) FROM assistant_memories", [], |r| r.get(0))
+            .unwrap_or(0);
+        let schedule_count: i64 = db
+            .query_row("SELECT COUNT(*) FROM assistant_schedules", [], |r| r.get(0))
+            .unwrap_or(0);
         let db_bytes = fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
         let attachments_bytes = dir_size_bytes(&self.attachments_dir);
+        let exports_bytes = dir_size_bytes(&self.exports_dir);
         Ok(AssistantStorageStats {
             db_path: self.db_path.to_string_lossy().into_owned(),
             db_bytes,
             attachments_dir: self.attachments_dir.to_string_lossy().into_owned(),
             attachments_bytes,
+            exports_dir: self.exports_dir.to_string_lossy().into_owned(),
+            exports_bytes,
             session_count: session_count.max(0) as u64,
             message_count: message_count.max(0) as u64,
             audit_log_count: audit_log_count.max(0) as u64,
+            memory_count: memory_count.max(0) as u64,
+            schedule_count: schedule_count.max(0) as u64,
         })
     }
 
@@ -966,14 +1143,48 @@ impl AssistantStore {
         Ok(out)
     }
 
+    pub fn get_session_plan(&self, session_id: &str) -> AssistantResult<Vec<AssistantPlanStep>> {
+        let db = self.connect()?;
+        let plan_json: Option<String> = db
+            .query_row(
+                "SELECT plan_json FROM assistant_sessions WHERE id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err("读取任务清单失败"))?;
+        Ok(plan_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Vec<AssistantPlanStep>>(raw).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn set_session_plan(
+        &self,
+        session_id: &str,
+        steps: &[AssistantPlanStep],
+    ) -> AssistantResult<()> {
+        let json = serde_json::to_string(steps)
+            .map_err(|_| AssistantError::new("serialize_error", "序列化任务清单失败"))?;
+        let db = self.connect()?;
+        db.execute(
+            "UPDATE assistant_sessions SET plan_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![json, now_ms(), session_id],
+        )
+        .map_err(db_err("更新任务清单失败"))?;
+        Ok(())
+    }
+
     pub fn get_session_detail(&self, session_id: &str) -> AssistantResult<AssistantSessionDetail> {
         let session = self.get_session_summary(session_id)?;
         let messages = self.list_session_messages(session_id)?;
         let pending_approvals = self.list_pending_approvals(session_id)?;
+        let plan = self.get_session_plan(session_id)?;
         Ok(AssistantSessionDetail {
             session,
             messages,
             pending_approvals,
+            plan,
         })
     }
 
@@ -1253,24 +1464,33 @@ impl AssistantStore {
         &self,
         input: AssistantAttachmentSaveInput,
     ) -> AssistantResult<AssistantAttachmentMeta> {
-        let ext = match input.mime_type.as_str() {
-            "image/png" => "png",
-            "image/jpeg" => "jpg",
-            "image/webp" => "webp",
+        let (ext, resolved_kind) = match input.mime_type.as_str() {
+            "image/png" => ("png", "image"),
+            "image/jpeg" => ("jpg", "image"),
+            "image/webp" => ("webp", "image"),
+            "text/csv" => ("csv", "file"),
+            "text/tab-separated-values" => ("tsv", "file"),
+            "application/json" => ("json", "file"),
+            "text/plain" => ("txt", "file"),
+            "text/markdown" => ("md", "file"),
+            "application/pdf" => ("pdf", "file"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => ("xlsx", "file"),
             other => {
                 return Err(AssistantError::new(
                     "invalid_attachment_mime",
-                    format!("仅支持 PNG / JPEG / WebP 图片，不支持: {other}"),
+                    format!(
+                        "暂不支持该附件类型（支持图片 PNG/JPEG/WebP 与文档 CSV/TSV/XLSX/JSON/MD/TXT/PDF）：{other}"
+                    ),
                 ));
             }
         };
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(input.data_base64.trim())
-            .map_err(|_| AssistantError::new("invalid_base64", "图片数据编码无效"))?;
+            .map_err(|_| AssistantError::new("invalid_base64", "附件数据编码无效"))?;
         if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
             return Err(AssistantError::new(
                 "attachment_too_large",
-                "单张图片大小需在 1B – 10MB 之间",
+                "单个附件大小需在 1B – 10MB 之间",
             ));
         }
 
@@ -1284,7 +1504,7 @@ impl AssistantStore {
                 .map_err(|_| AssistantError::new("storage_io", "无法创建会话附件目录"))?;
         }
         fs::write(&full_path, &bytes)
-            .map_err(|_| AssistantError::new("storage_io", "写入附件图片失败"))?;
+            .map_err(|_| AssistantError::new("storage_io", "写入附件文件失败"))?;
 
         let clean_name = input
             .name
@@ -1298,10 +1518,11 @@ impl AssistantStore {
             "INSERT INTO assistant_attachments (
                 id, session_id, message_id, kind, mime_type, rel_path,
                 byte_size, width, height, name, created_at
-             ) VALUES (?1, ?2, NULL, 'user_image', ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             ) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 &id,
                 &input.session_id,
+                resolved_kind,
                 &input.mime_type,
                 &rel_path,
                 bytes.len() as i64,
@@ -1316,6 +1537,7 @@ impl AssistantStore {
         Ok(AssistantAttachmentMeta {
             id,
             session_id: input.session_id,
+            kind: resolved_kind.into(),
             mime_type: input.mime_type,
             byte_size: bytes.len() as u64,
             width: input.width,
@@ -1332,7 +1554,7 @@ impl AssistantStore {
         let db = self.connect()?;
         let row = db
             .query_row(
-                "SELECT id, session_id, mime_type, byte_size, width, height, name, created_at
+                "SELECT id, session_id, kind, mime_type, byte_size, width, height, name, created_at
                  FROM assistant_attachments WHERE id = ?1",
                 params![attachment_id],
                 |r| {
@@ -1340,21 +1562,28 @@ impl AssistantStore {
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, Option<i64>>(4)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
                         r.get::<_, Option<i64>>(5)?,
-                        r.get::<_, Option<String>>(6)?,
-                        r.get::<_, i64>(7)?,
+                        r.get::<_, Option<i64>>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, i64>(8)?,
                     ))
                 },
             )
             .optional()
             .map_err(db_err("查询附件元数据失败"))?
             .ok_or_else(|| AssistantError::new("attachment_not_found", "未找到指定附件"))?;
-        let (id, session_id, mime_type, byte_size, width, height, name, created_at) = row;
+        let (id, session_id, raw_kind, mime_type, byte_size, width, height, name, created_at) = row;
+        let kind = if raw_kind == "file" || !mime_type.starts_with("image/") {
+            "file".to_string()
+        } else {
+            "image".to_string()
+        };
         Ok(AssistantAttachmentMeta {
             id,
             session_id,
+            kind,
             mime_type,
             byte_size: byte_size.max(0) as u64,
             width: width.map(|v| v.max(0) as u32),
@@ -1390,7 +1619,7 @@ impl AssistantStore {
         let db = self.connect()?;
         let row = db
             .query_row(
-                "SELECT id, session_id, mime_type, rel_path, byte_size, width, height, name, created_at
+                "SELECT id, session_id, kind, mime_type, rel_path, byte_size, width, height, name, created_at
                  FROM assistant_attachments WHERE id = ?1",
                 params![attachment_id],
                 |r| {
@@ -1399,11 +1628,12 @@ impl AssistantStore {
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, String>(3)?,
-                        r.get::<_, i64>(4)?,
-                        r.get::<_, Option<i64>>(5)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)?,
                         r.get::<_, Option<i64>>(6)?,
-                        r.get::<_, Option<String>>(7)?,
-                        r.get::<_, i64>(8)?,
+                        r.get::<_, Option<i64>>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, i64>(9)?,
                     ))
                 },
             )
@@ -1411,7 +1641,18 @@ impl AssistantStore {
             .map_err(db_err("查询附件失败"))?
             .ok_or_else(|| AssistantError::new("attachment_not_found", "未找到指定附件"))?;
 
-        let (id, session_id, mime_type, rel_path, byte_size, width, height, name, created_at) = row;
+        let (
+            id,
+            session_id,
+            raw_kind,
+            mime_type,
+            rel_path,
+            byte_size,
+            width,
+            height,
+            name,
+            created_at,
+        ) = row;
         if rel_path.starts_with('/') || rel_path.contains("..") || rel_path.contains('\\') {
             return Err(AssistantError::new(
                 "invalid_attachment_path",
@@ -1422,10 +1663,16 @@ impl AssistantStore {
         let bytes = fs::read(&full_path)
             .map_err(|_| AssistantError::new("storage_io", "读取附件文件失败"))?;
         let data_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let kind = if raw_kind == "file" || !mime_type.starts_with("image/") {
+            "file".to_string()
+        } else {
+            "image".to_string()
+        };
         Ok(AssistantAttachmentData {
             meta: AssistantAttachmentMeta {
                 id,
                 session_id,
+                kind,
                 mime_type,
                 byte_size: byte_size.max(0) as u64,
                 width: width.map(|v| v.max(0) as u32),
@@ -1435,6 +1682,982 @@ impl AssistantStore {
             },
             data_base64,
         })
+    }
+
+    pub fn save_export_artifact(
+        &self,
+        raw_file_name: &str,
+        bytes: &[u8],
+    ) -> AssistantResult<(String, PathBuf, u64)> {
+        if bytes.is_empty() || bytes.len() > 25 * 1024 * 1024 {
+            return Err(AssistantError::new(
+                "export_too_large",
+                "导出文件大小需在 1B – 25MB 之间",
+            ));
+        }
+        let clean_name: String = raw_file_name
+            .trim()
+            .chars()
+            .map(|c| {
+                if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                    || c.is_control()
+                {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let clean_name = clean_name.trim_matches('.').to_string();
+        if clean_name.is_empty() || clean_name.contains("..") {
+            return Err(AssistantError::new("invalid_filename", "导出文件名无效"));
+        }
+        fs::create_dir_all(&self.exports_dir)
+            .map_err(|_| AssistantError::new("storage_io", "无法创建助手导出目录"))?;
+        let stamped = format!("{}-{clean_name}", now_ms());
+        let full_path = self.exports_dir.join(&stamped);
+        fs::write(&full_path, bytes)
+            .map_err(|_| AssistantError::new("storage_io", "写入导出文件失败"))?;
+        Ok((stamped, full_path, bytes.len() as u64))
+    }
+
+    pub fn resolve_export_path(&self, rel_path: &str) -> AssistantResult<PathBuf> {
+        let trimmed = rel_path.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('/')
+            || trimmed.starts_with('\\')
+            || trimmed.contains("..")
+            || trimmed.contains('\\')
+            || trimmed.contains('/')
+        {
+            return Err(AssistantError::new(
+                "invalid_export_path",
+                "导出文件路径非法",
+            ));
+        }
+        let target = self.exports_dir.join(trimmed);
+        if !target.is_file() {
+            return Err(AssistantError::new(
+                "export_not_found",
+                "导出文件不存在或已被移除",
+            ));
+        }
+        Ok(target)
+    }
+
+    pub fn list_export_artifacts(&self) -> AssistantResult<Vec<AssistantExportFileItem>> {
+        if !self.exports_dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let entries = fs::read_dir(&self.exports_dir)
+            .map_err(|_| AssistantError::new("storage_io", "无法读取导出目录"))?;
+        let mut items = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let rel_path = entry.file_name().to_string_lossy().into_owned();
+            if rel_path.starts_with('.') {
+                continue;
+            }
+            // Strip leading `{timestamp}-` prefix for clean display name when present.
+            let display_name = rel_path
+                .split_once('-')
+                .filter(|(ts, rest)| {
+                    !rest.is_empty() && ts.len() >= 10 && ts.bytes().all(|b| b.is_ascii_digit())
+                })
+                .map(|(_, rest)| rest.to_string())
+                .unwrap_or_else(|| rel_path.clone());
+            let lower = rel_path.to_ascii_lowercase();
+            let format = if lower.ends_with(".md") || lower.ends_with(".markdown") {
+                "markdown"
+            } else if lower.ends_with(".csv") || lower.ends_with(".tsv") {
+                "csv"
+            } else if lower.ends_with(".json") {
+                "json"
+            } else if lower.ends_with(".xlsx") {
+                "xlsx"
+            } else {
+                "other"
+            };
+            let modified_at = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            items.push(AssistantExportFileItem {
+                file_name: display_name,
+                rel_path,
+                format: format.into(),
+                byte_size: meta.len(),
+                modified_at,
+            });
+        }
+        items.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+        Ok(items)
+    }
+
+    pub fn delete_export_artifact(&self, rel_path: &str) -> AssistantResult<()> {
+        let target = self.resolve_export_path(rel_path)?;
+        fs::remove_file(target)
+            .map_err(|_| AssistantError::new("storage_io", "删除导出文件失败"))?;
+        Ok(())
+    }
+
+    pub fn list_audit_logs(
+        &self,
+        query: Option<&str>,
+        outcome: Option<&str>,
+        session_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> AssistantResult<AssistantAuditLogPage> {
+        let db = self.connect()?;
+        let q_pattern = query
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{}%", s.to_lowercase()));
+        let outcome_filter = outcome.map(str::trim).filter(|s| !s.is_empty());
+        let session_filter = session_id.map(str::trim).filter(|s| !s.is_empty());
+        let limit_i64 = limit.clamp(1, 200) as i64;
+        let offset_i64 = offset as i64;
+
+        let total: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM assistant_audit_logs
+                 WHERE (?1 IS NULL OR LOWER(tool_name) LIKE ?1 OR LOWER(redacted_args_json) LIKE ?1)
+                   AND (?2 IS NULL OR outcome = ?2)
+                   AND (?3 IS NULL OR session_id = ?3)",
+                params![q_pattern, outcome_filter, session_filter],
+                |r| r.get(0),
+            )
+            .map_err(db_err("统计审计日志失败"))?;
+
+        let mut stmt = db
+            .prepare(
+                "SELECT id, session_id, run_id, tool_name, source, connection_id,
+                        operation_id, approval_id, redacted_args_json, outcome, duration_ms, created_at
+                 FROM assistant_audit_logs
+                 WHERE (?1 IS NULL OR LOWER(tool_name) LIKE ?1 OR LOWER(redacted_args_json) LIKE ?1)
+                   AND (?2 IS NULL OR outcome = ?2)
+                   AND (?3 IS NULL OR session_id = ?3)
+                 ORDER BY created_at DESC
+                 LIMIT ?4 OFFSET ?5",
+            )
+            .map_err(db_err("查询审计日志失败"))?;
+        let rows = stmt
+            .query_map(
+                params![
+                    q_pattern,
+                    outcome_filter,
+                    session_filter,
+                    limit_i64,
+                    offset_i64
+                ],
+                |r| {
+                    let args_raw: String = r.get(8)?;
+                    Ok(AssistantAuditLogRecord {
+                        id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        run_id: r.get(2)?,
+                        tool_name: r.get(3)?,
+                        source: r.get(4)?,
+                        connection_id: r.get(5)?,
+                        operation_id: r.get(6)?,
+                        approval_id: r.get(7)?,
+                        redacted_args: serde_json::from_str(&args_raw).unwrap_or(Value::Null),
+                        outcome: r.get(9)?,
+                        duration_ms: r.get::<_, i64>(10)?.max(0) as u64,
+                        created_at: r.get(11)?,
+                    })
+                },
+            )
+            .map_err(db_err("读取审计日志失败"))?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row.map_err(db_err("解析审计日志失败"))?);
+        }
+        Ok(AssistantAuditLogPage {
+            items,
+            total: total.max(0) as u64,
+        })
+    }
+
+    // ── P1: Cross-Session Business Memory ────────────────────────────────────
+
+    pub fn list_memories(
+        &self,
+        query: Option<&str>,
+        category: Option<&str>,
+        connection_id: Option<&str>,
+    ) -> AssistantResult<Vec<AssistantMemoryRecord>> {
+        let db = self.connect()?;
+        let mut stmt = db
+            .prepare(
+                "SELECT id, title, content, category, tags_json, scope_connection_id,
+                        pinned, source, created_at, updated_at
+                 FROM assistant_memories
+                 WHERE (?1 IS NULL OR category = ?1)
+                   AND (?2 IS NULL OR scope_connection_id IS NULL OR scope_connection_id = ?2)
+                 ORDER BY pinned DESC, updated_at DESC",
+            )
+            .map_err(db_err("查询业务记忆失败"))?;
+        let rows = stmt
+            .query_map(params![category, connection_id], |r| {
+                let tags_json: String = r.get(4)?;
+                Ok(AssistantMemoryRecord {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    content: r.get(2)?,
+                    category: r.get(3)?,
+                    tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+                    scope_connection_id: r.get(5)?,
+                    pinned: r.get::<_, i64>(6)? != 0,
+                    source: r.get(7)?,
+                    created_at: r.get(8)?,
+                    updated_at: r.get(9)?,
+                })
+            })
+            .map_err(db_err("读取业务记忆失败"))?;
+        let needle = query
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+        let mut out = Vec::new();
+        for row in rows {
+            let item = row.map_err(db_err("解析业务记忆失败"))?;
+            if let Some(ref q) = needle {
+                let hay = format!(
+                    "{} {} {} {}",
+                    item.title,
+                    item.content,
+                    item.category,
+                    item.tags.join(" ")
+                )
+                .to_lowercase();
+                if !hay.contains(q) {
+                    continue;
+                }
+            }
+            out.push(item);
+        }
+        Ok(out)
+    }
+
+    pub fn get_prompt_memories(
+        &self,
+        connection_id: Option<&str>,
+        limit: usize,
+    ) -> AssistantResult<Vec<AssistantMemoryRecord>> {
+        let all = self.list_memories(None, None, connection_id)?;
+        Ok(all.into_iter().take(limit).collect())
+    }
+
+    pub fn save_memory(
+        &self,
+        input: AssistantMemorySaveInput,
+    ) -> AssistantResult<AssistantMemoryRecord> {
+        let title = truncate_chars(input.title.trim(), 160);
+        let content = truncate_chars(input.content.trim(), 4000);
+        if title.is_empty() || content.is_empty() {
+            return Err(AssistantError::new(
+                "invalid_memory",
+                "业务记忆标题和内容不能为空",
+            ));
+        }
+        let category = match input.category.trim() {
+            "preference" | "sourcing" | "ecommerce" | "workflow" | "general" => {
+                input.category.trim().to_string()
+            }
+            _ => "general".to_string(),
+        };
+        let tags: Vec<String> = input
+            .tags
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| truncate_chars(t.trim(), 40))
+            .filter(|t| !t.is_empty())
+            .take(20)
+            .collect();
+        let tags_json = serde_json::to_string(&tags)
+            .map_err(|_| AssistantError::new("serialize_error", "序列化记忆标签失败"))?;
+        let source = match input.source.as_deref() {
+            Some("assistant") => "assistant",
+            _ => "user",
+        };
+        let scope_connection_id = input
+            .scope_connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let now = now_ms();
+        let id = input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let db = self.connect()?;
+        let existing: Option<(i64, i64)> = db
+            .query_row(
+                "SELECT created_at, pinned FROM assistant_memories WHERE id = ?1",
+                params![&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err("查询已有业务记忆失败"))?;
+        let created_at = existing.map(|(c, _)| c).unwrap_or(now);
+        let pinned = input
+            .pinned
+            .unwrap_or_else(|| existing.is_some_and(|(_, p)| p != 0));
+        db.execute(
+            "INSERT INTO assistant_memories (
+                id, title, content, category, tags_json, scope_connection_id,
+                pinned, source, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                content = excluded.content,
+                category = excluded.category,
+                tags_json = excluded.tags_json,
+                scope_connection_id = excluded.scope_connection_id,
+                pinned = excluded.pinned,
+                updated_at = excluded.updated_at",
+            params![
+                &id,
+                &title,
+                &content,
+                &category,
+                &tags_json,
+                &scope_connection_id,
+                if pinned { 1 } else { 0 },
+                source,
+                created_at,
+                now
+            ],
+        )
+        .map_err(db_err("保存业务记忆失败"))?;
+        Ok(AssistantMemoryRecord {
+            id,
+            title,
+            content,
+            category,
+            tags,
+            scope_connection_id,
+            pinned,
+            source: source.into(),
+            created_at,
+            updated_at: now,
+        })
+    }
+
+    pub fn delete_memory(&self, memory_id: &str) -> AssistantResult<()> {
+        let db = self.connect()?;
+        db.execute(
+            "DELETE FROM assistant_memories WHERE id = ?1",
+            params![memory_id],
+        )
+        .map_err(db_err("删除业务记忆失败"))?;
+        Ok(())
+    }
+
+    // ── P2: Webhook Notifications ────────────────────────────────────────────
+
+    pub fn list_webhooks(&self) -> AssistantResult<Vec<AssistantWebhookView>> {
+        let db = self.connect()?;
+        let mut stmt = db
+            .prepare(
+                "SELECT id, name, kind, url, secret, chat_id, enabled, created_at, updated_at
+                 FROM assistant_webhooks ORDER BY created_at ASC",
+            )
+            .map_err(db_err("查询 Webhook 列表失败"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let raw_url: String = r.get(3)?;
+                let raw_secret: Option<String> = r.get(4)?;
+                let has_url = !raw_url.trim().is_empty();
+                let url_mask = has_url.then(|| mask_secret(&raw_url));
+                let has_secret = raw_secret.as_deref().is_some_and(|s| !s.trim().is_empty());
+                let secret_mask = raw_secret
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(mask_secret);
+                Ok(AssistantWebhookView {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    kind: r.get(2)?,
+                    has_url,
+                    url_mask,
+                    has_secret,
+                    secret_mask,
+                    chat_id: r.get(5)?,
+                    enabled: r.get::<_, i64>(6)? != 0,
+                    created_at: r.get(7)?,
+                    updated_at: r.get(8)?,
+                })
+            })
+            .map_err(db_err("读取 Webhook 列表失败"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(db_err("解析 Webhook 记录失败"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_webhook_credentials(
+        &self,
+        webhook_id: &str,
+    ) -> AssistantResult<AssistantWebhookCredentials> {
+        let db = self.connect()?;
+        db.query_row(
+            "SELECT id, name, kind, url, secret, chat_id, enabled
+             FROM assistant_webhooks WHERE id = ?1",
+            params![webhook_id],
+            |r| {
+                Ok(AssistantWebhookCredentials {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    kind: r.get(2)?,
+                    url: r.get(3)?,
+                    secret: r.get(4)?,
+                    chat_id: r.get(5)?,
+                    enabled: r.get::<_, i64>(6)? != 0,
+                })
+            },
+        )
+        .optional()
+        .map_err(db_err("查询 Webhook 凭据失败"))?
+        .ok_or_else(|| AssistantError::new("webhook_not_found", "未找到指定的通知通道"))
+    }
+
+    pub fn save_webhook(
+        &self,
+        input: AssistantWebhookSaveInput,
+    ) -> AssistantResult<AssistantWebhookView> {
+        let name = truncate_chars(input.name.trim(), 160);
+        if name.is_empty() {
+            return Err(AssistantError::new(
+                "invalid_webhook",
+                "通知通道名称不能为空",
+            ));
+        }
+        let kind = match input.kind.trim() {
+            "feishu" | "wecom" | "dingtalk" | "telegram" | "slack" | "generic" => {
+                input.kind.trim().to_string()
+            }
+            other => {
+                return Err(AssistantError::new(
+                    "invalid_webhook",
+                    format!("不支持的 Webhook 类型: {other}"),
+                ));
+            }
+        };
+        let now = now_ms();
+        let id = input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        let db = self.connect()?;
+        let existing: Option<(String, Option<String>, i64)> = db
+            .query_row(
+                "SELECT url, secret, created_at FROM assistant_webhooks WHERE id = ?1",
+                params![&id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(db_err("查询已有 Webhook 失败"))?;
+
+        let next_url = match input
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                let valid = validate_http_url(raw, "Webhook 地址")?;
+                if !valid.starts_with("https://") {
+                    return Err(AssistantError::new(
+                        "invalid_url",
+                        "出于安全限制，Webhook 地址必须使用 https://",
+                    ));
+                }
+                valid
+            }
+            None => existing
+                .as_ref()
+                .map(|(u, _, _)| u.clone())
+                .ok_or_else(|| AssistantError::new("invalid_url", "请填写 Webhook HTTPS 地址"))?,
+        };
+        let next_secret = if input.clear_secret {
+            None
+        } else {
+            match input
+                .secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(s) => Some(s.to_string()),
+                None => existing.as_ref().and_then(|(_, sec, _)| sec.clone()),
+            }
+        };
+        let chat_id = input
+            .chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, 128));
+        if kind == "telegram" && chat_id.is_none() {
+            return Err(AssistantError::new(
+                "invalid_webhook",
+                "Telegram 通知通道必须填写 Chat ID",
+            ));
+        }
+        let created_at = existing.map(|(_, _, c)| c).unwrap_or(now);
+
+        db.execute(
+            "INSERT INTO assistant_webhooks (
+                id, name, kind, url, secret, chat_id, enabled, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                kind = excluded.kind,
+                url = excluded.url,
+                secret = excluded.secret,
+                chat_id = excluded.chat_id,
+                enabled = excluded.enabled,
+                updated_at = excluded.updated_at",
+            params![
+                &id,
+                &name,
+                &kind,
+                &next_url,
+                &next_secret,
+                &chat_id,
+                if input.enabled { 1 } else { 0 },
+                created_at,
+                now
+            ],
+        )
+        .map_err(db_err("保存 Webhook 失败"))?;
+
+        self.list_webhooks()?
+            .into_iter()
+            .find(|w| w.id == id)
+            .ok_or_else(|| AssistantError::new("storage_error", "保存后无法读回 Webhook"))
+    }
+
+    pub fn delete_webhook(&self, webhook_id: &str) -> AssistantResult<()> {
+        let mut db = self.connect()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err("开启删除 Webhook 事务失败"))?;
+        tx.execute(
+            "UPDATE assistant_schedules SET webhook_id = NULL WHERE webhook_id = ?1",
+            params![webhook_id],
+        )
+        .map_err(db_err("解绑定时任务 Webhook 失败"))?;
+        tx.execute(
+            "DELETE FROM assistant_webhooks WHERE id = ?1",
+            params![webhook_id],
+        )
+        .map_err(db_err("删除 Webhook 失败"))?;
+        tx.commit().map_err(db_err("提交删除 Webhook 事务失败"))?;
+        Ok(())
+    }
+
+    // ── P2: Scheduled Automations ────────────────────────────────────────────
+
+    fn row_to_schedule(r: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantScheduleRecord> {
+        Ok(AssistantScheduleRecord {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            prompt: r.get(2)?,
+            connection_id: r.get(3)?,
+            schedule_kind: r.get(4)?,
+            interval_minutes: r.get::<_, Option<i64>>(5)?.map(|v| v.max(5) as u32),
+            daily_time: r.get(6)?,
+            cron_expr: r.get(7)?,
+            timezone: r.get(8)?,
+            webhook_id: r.get(9)?,
+            notify_condition: r.get(10)?,
+            enabled: r.get::<_, i64>(11)? != 0,
+            last_run_at: r.get(12)?,
+            next_run_at: r.get(13)?,
+            last_status: r.get(14)?,
+            last_summary: r.get(15)?,
+            last_session_id: r.get(16)?,
+            created_at: r.get(17)?,
+            updated_at: r.get(18)?,
+        })
+    }
+
+    pub fn list_schedules(&self) -> AssistantResult<Vec<AssistantScheduleRecord>> {
+        let db = self.connect()?;
+        let mut stmt = db
+            .prepare(
+                "SELECT id, name, prompt, connection_id, schedule_kind, interval_minutes,
+                        daily_time, cron_expr, timezone, webhook_id, notify_condition,
+                        enabled, last_run_at, next_run_at, last_status, last_summary,
+                        last_session_id, created_at, updated_at
+                 FROM assistant_schedules ORDER BY created_at DESC",
+            )
+            .map_err(db_err("查询定时任务列表失败"))?;
+        let rows = stmt
+            .query_map([], Self::row_to_schedule)
+            .map_err(db_err("读取定时任务列表失败"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(db_err("解析定时任务失败"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_schedule(&self, schedule_id: &str) -> AssistantResult<AssistantScheduleRecord> {
+        let db = self.connect()?;
+        db.query_row(
+            "SELECT id, name, prompt, connection_id, schedule_kind, interval_minutes,
+                    daily_time, cron_expr, timezone, webhook_id, notify_condition,
+                    enabled, last_run_at, next_run_at, last_status, last_summary,
+                    last_session_id, created_at, updated_at
+             FROM assistant_schedules WHERE id = ?1",
+            params![schedule_id],
+            Self::row_to_schedule,
+        )
+        .optional()
+        .map_err(db_err("查询定时任务失败"))?
+        .ok_or_else(|| AssistantError::new("schedule_not_found", "未找到指定的定时任务"))
+    }
+
+    pub fn save_schedule(
+        &self,
+        input: AssistantScheduleSaveInput,
+    ) -> AssistantResult<AssistantScheduleRecord> {
+        let name = truncate_chars(input.name.trim(), 160);
+        let prompt = truncate_chars(input.prompt.trim(), 8000);
+        if name.is_empty() || prompt.is_empty() {
+            return Err(AssistantError::new(
+                "invalid_schedule",
+                "定时任务名称与执行指令不能为空",
+            ));
+        }
+        let notify_condition = match input.notify_condition.trim() {
+            "always" | "on_error" | "never" => input.notify_condition.trim().to_string(),
+            _ => "always".to_string(),
+        };
+        let now = now_ms();
+        let next_run = compute_next_run_at(
+            &input.schedule_kind,
+            input.interval_minutes,
+            input.daily_time.as_deref(),
+            input.cron_expr.as_deref(),
+            input.timezone.as_deref(),
+            now,
+        )?;
+        let next_run_at = if input.enabled { Some(next_run) } else { None };
+        let id = input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let db = self.connect()?;
+        let existing = db
+            .query_row(
+                "SELECT created_at, last_run_at, last_status, last_summary, last_session_id
+                 FROM assistant_schedules WHERE id = ?1",
+                params![&id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<i64>>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db_err("查询已有定时任务失败"))?;
+        let (created_at, last_run_at, last_status, last_summary, last_session_id) =
+            existing.unwrap_or((now, None, "idle".to_string(), None, None));
+        let connection_id = input
+            .connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let webhook_id = input
+            .webhook_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let timezone = input
+            .timezone
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, 64));
+
+        db.execute(
+            "INSERT INTO assistant_schedules (
+                id, name, prompt, connection_id, schedule_kind, interval_minutes,
+                daily_time, cron_expr, timezone, webhook_id, notify_condition,
+                enabled, last_run_at, next_run_at, last_status, last_summary,
+                last_session_id, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                prompt = excluded.prompt,
+                connection_id = excluded.connection_id,
+                schedule_kind = excluded.schedule_kind,
+                interval_minutes = excluded.interval_minutes,
+                daily_time = excluded.daily_time,
+                cron_expr = excluded.cron_expr,
+                timezone = excluded.timezone,
+                webhook_id = excluded.webhook_id,
+                notify_condition = excluded.notify_condition,
+                enabled = excluded.enabled,
+                next_run_at = excluded.next_run_at,
+                updated_at = excluded.updated_at",
+            params![
+                &id,
+                &name,
+                &prompt,
+                &connection_id,
+                &input.schedule_kind,
+                input.interval_minutes.map(|v| v as i64),
+                input.daily_time.as_deref().map(str::trim),
+                input.cron_expr.as_deref().map(str::trim),
+                &timezone,
+                &webhook_id,
+                &notify_condition,
+                if input.enabled { 1 } else { 0 },
+                last_run_at,
+                next_run_at,
+                &last_status,
+                &last_summary,
+                &last_session_id,
+                created_at,
+                now
+            ],
+        )
+        .map_err(db_err("保存定时任务失败"))?;
+        self.get_schedule(&id)
+    }
+
+    pub fn toggle_schedule(
+        &self,
+        schedule_id: &str,
+        enabled: bool,
+    ) -> AssistantResult<AssistantScheduleRecord> {
+        let sched = self.get_schedule(schedule_id)?;
+        let now = now_ms();
+        let next_run_at = if enabled {
+            Some(compute_next_run_at(
+                &sched.schedule_kind,
+                sched.interval_minutes,
+                sched.daily_time.as_deref(),
+                sched.cron_expr.as_deref(),
+                sched.timezone.as_deref(),
+                now,
+            )?)
+        } else {
+            None
+        };
+        let db = self.connect()?;
+        db.execute(
+            "UPDATE assistant_schedules SET enabled = ?1, next_run_at = ?2, updated_at = ?3 WHERE id = ?4",
+            params![if enabled { 1 } else { 0 }, next_run_at, now, schedule_id],
+        )
+        .map_err(db_err("切换定时任务开关失败"))?;
+        self.get_schedule(schedule_id)
+    }
+
+    pub fn delete_schedule(&self, schedule_id: &str) -> AssistantResult<()> {
+        let db = self.connect()?;
+        db.execute(
+            "DELETE FROM assistant_schedules WHERE id = ?1",
+            params![schedule_id],
+        )
+        .map_err(db_err("删除定时任务失败"))?;
+        Ok(())
+    }
+
+    pub fn claim_due_schedules(&self, now: i64) -> AssistantResult<Vec<AssistantScheduleRecord>> {
+        let mut db = self.connect()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err("开启定时任务认领事务失败"))?;
+        let mut due = Vec::new();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, name, prompt, connection_id, schedule_kind, interval_minutes,
+                            daily_time, cron_expr, timezone, webhook_id, notify_condition,
+                            enabled, last_run_at, next_run_at, last_status, last_summary,
+                            last_session_id, created_at, updated_at
+                     FROM assistant_schedules
+                     WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1 AND last_status != 'running'
+                     ORDER BY next_run_at ASC",
+                )
+                .map_err(db_err("查询到期定时任务失败"))?;
+            let rows = stmt
+                .query_map(params![now], Self::row_to_schedule)
+                .map_err(db_err("读取到期定时任务失败"))?;
+            for row in rows {
+                due.push(row.map_err(db_err("解析到期定时任务失败"))?);
+            }
+        }
+        for sched in &due {
+            let next_run = compute_next_run_at(
+                &sched.schedule_kind,
+                sched.interval_minutes,
+                sched.daily_time.as_deref(),
+                sched.cron_expr.as_deref(),
+                sched.timezone.as_deref(),
+                now,
+            )
+            .ok();
+            tx.execute(
+                "UPDATE assistant_schedules
+                 SET last_status = 'running', next_run_at = ?1, updated_at = ?2
+                 WHERE id = ?3",
+                params![next_run, now, &sched.id],
+            )
+            .map_err(db_err("推进定时任务下一次运行时间失败"))?;
+        }
+        tx.commit().map_err(db_err("提交定时任务认领事务失败"))?;
+        Ok(due)
+    }
+
+    pub fn record_schedule_run_start(
+        &self,
+        schedule_id: &str,
+        session_id: Option<&str>,
+    ) -> AssistantResult<String> {
+        let id = Uuid::new_v4().to_string();
+        let now = now_ms();
+        let db = self.connect()?;
+        db.execute(
+            "INSERT INTO assistant_schedule_runs (
+                id, schedule_id, session_id, status, started_at
+             ) VALUES (?1, ?2, ?3, 'running', ?4)",
+            params![&id, schedule_id, session_id, now],
+        )
+        .map_err(db_err("记录定时任务开始失败"))?;
+        db.execute(
+            "UPDATE assistant_schedules
+             SET last_status = 'running', last_run_at = ?1, last_session_id = COALESCE(?2, last_session_id), updated_at = ?1
+             WHERE id = ?3",
+            params![now, session_id, schedule_id],
+        )
+        .map_err(db_err("更新定时任务运行态失败"))?;
+        Ok(id)
+    }
+
+    pub fn finish_schedule_run(
+        &self,
+        run_record_id: &str,
+        schedule_id: &str,
+        status: &str,
+        summary: Option<&str>,
+        error_message: Option<&str>,
+        notified: bool,
+    ) -> AssistantResult<()> {
+        let now = now_ms();
+        let bounded_summary = summary.map(|s| truncate_chars(s, 3900));
+        let bounded_short = summary.map(|s| truncate_chars(s, 950));
+        let bounded_err = error_message.map(|s| truncate_chars(s, 1900));
+        let db = self.connect()?;
+        db.execute(
+            "UPDATE assistant_schedule_runs
+             SET status = ?1, summary = ?2, error_message = ?3, notified = ?4, finished_at = ?5
+             WHERE id = ?6",
+            params![
+                status,
+                bounded_summary.as_deref(),
+                bounded_err.as_deref(),
+                if notified { 1 } else { 0 },
+                now,
+                run_record_id
+            ],
+        )
+        .map_err(db_err("更新定时任务运行记录失败"))?;
+        db.execute(
+            "UPDATE assistant_schedules
+             SET last_status = ?1,
+                 last_summary = COALESCE(?2, ?3, last_summary),
+                 updated_at = ?4
+             WHERE id = ?5",
+            params![
+                status,
+                bounded_short.as_deref(),
+                bounded_err.as_deref(),
+                now,
+                schedule_id
+            ],
+        )
+        .map_err(db_err("回写定时任务最新状态失败"))?;
+        // Keep latest 100 runs per schedule
+        let _ = db.execute(
+            "DELETE FROM assistant_schedule_runs
+             WHERE schedule_id = ?1 AND id NOT IN (
+                SELECT id FROM assistant_schedule_runs WHERE schedule_id = ?1 ORDER BY started_at DESC LIMIT 100
+             )",
+            params![schedule_id],
+        );
+        Ok(())
+    }
+
+    pub fn list_schedule_runs(
+        &self,
+        schedule_id: &str,
+        limit: usize,
+    ) -> AssistantResult<Vec<AssistantScheduleRunRecord>> {
+        let db = self.connect()?;
+        let mut stmt = db
+            .prepare(
+                "SELECT id, schedule_id, session_id, status, summary, error_message,
+                        notified, started_at, finished_at
+                 FROM assistant_schedule_runs
+                 WHERE schedule_id = ?1
+                 ORDER BY started_at DESC
+                 LIMIT ?2",
+            )
+            .map_err(db_err("查询定时任务历史失败"))?;
+        let rows = stmt
+            .query_map(params![schedule_id, limit.clamp(1, 100) as i64], |r| {
+                Ok(AssistantScheduleRunRecord {
+                    id: r.get(0)?,
+                    schedule_id: r.get(1)?,
+                    session_id: r.get(2)?,
+                    status: r.get(3)?,
+                    summary: r.get(4)?,
+                    error_message: r.get(5)?,
+                    notified: r.get::<_, i64>(6)? != 0,
+                    started_at: r.get(7)?,
+                    finished_at: r.get(8)?,
+                })
+            })
+            .map_err(db_err("读取定时任务历史失败"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(db_err("解析定时任务历史失败"))?);
+        }
+        Ok(out)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2218,5 +3441,73 @@ mod tests {
         assert_eq!(detail.messages[0].parts[1]["state"], "cancelled");
         assert!(!orphan_file.exists());
         assert!(!orphan_dir.exists());
+    }
+
+    #[test]
+    fn voice_settings_roundtrip_and_provider_delete_clears_voice_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("assistant.sqlite");
+        let att_dir = dir.path().join("attachments");
+        let store = AssistantStore::open(db_path.clone(), att_dir.clone()).unwrap();
+
+        let provider = store
+            .save_provider(AssistantProviderSaveInput {
+                id: None,
+                name: "SiliconFlow STT".into(),
+                driver: AssistantProviderDriver::OpenaiCompatible,
+                base_url: Some("https://api.siliconflow.cn/v1".into()),
+                api_key: Some("sk-voice-test".into()),
+                clear_api_key: false,
+                custom_headers: None,
+                proxy_url: None,
+                clear_proxy_auth: false,
+                models: vec![],
+                enabled: true,
+            })
+            .unwrap();
+
+        let saved = store
+            .save_settings(AssistantSettingsSaveInput {
+                primary_provider_id: None,
+                primary_model_id: None,
+                aux_provider_id: None,
+                aux_model_id: None,
+                voice_provider_id: Some(provider.id.clone()),
+                voice_model_id: Some("FunAudioLLM/SenseVoiceSmall".into()),
+                voice_language: Some("zh".into()),
+                voice_auto_send: true,
+                web_search_provider: Some(AssistantWebSearchProvider::Builtin),
+                web_search_api_key: None,
+                clear_web_search_api_key: false,
+                web_search_base_url: None,
+                web_search_proxy_url: None,
+                clear_web_search_proxy_auth: false,
+                web_fetch_enabled: Some(true),
+                approval_mode: AssistantApprovalMode::Strict,
+                show_floating_button: true,
+                shortcut: ASSISTANT_DEFAULT_SHORTCUT.into(),
+                max_steps_per_run: ASSISTANT_DEFAULT_MAX_STEPS,
+                compaction_threshold_ratio: ASSISTANT_DEFAULT_COMPACTION_RATIO,
+                reasoning_effort: AssistantReasoningEffort::Medium,
+                custom_prompts: vec![],
+            })
+            .unwrap();
+        assert_eq!(
+            saved.voice_provider_id.as_deref(),
+            Some(provider.id.as_str())
+        );
+        assert_eq!(
+            saved.voice_model_id.as_deref(),
+            Some("FunAudioLLM/SenseVoiceSmall")
+        );
+        assert_eq!(saved.voice_language.as_deref(), Some("zh"));
+        assert!(saved.voice_auto_send);
+
+        store.delete_provider(&provider.id).unwrap();
+        let after_delete = store.get_settings().unwrap();
+        assert!(after_delete.voice_provider_id.is_none());
+        assert!(after_delete.voice_model_id.is_none());
+        assert_eq!(after_delete.voice_language.as_deref(), Some("zh"));
+        assert!(after_delete.voice_auto_send);
     }
 }

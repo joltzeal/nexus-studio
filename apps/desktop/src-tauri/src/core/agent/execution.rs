@@ -304,10 +304,12 @@ impl super::store::AgentStore {
                 account["platformOrigin"] = serde_json::json!(origin);
             }
             let (account, checked_origin) = super::service::validate_account(&account)?;
-            if job.snapshot.account["accountId"] != account["accountId"]
-                || job.snapshot.account["platformUserId"] != account["platformUserId"]
-                || job.snapshot.platform_origin != origin
-                || checked_origin != origin
+            if !super::service::account_identity_compatible(
+                &job.snapshot.account,
+                &account,
+                &job.snapshot.platform_origin,
+                origin,
+            ) || checked_origin != origin
             {
                 return Err(denied(
                     "Migrated task must retain its independently confirmed account and market",

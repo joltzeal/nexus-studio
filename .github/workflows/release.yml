@@ -10,11 +10,9 @@ permissions:
 
 env:
   RELEASE_NOTES: |
-    - 工作台 AI 助手：新增全局浮动抽屉与侧栏页脚入口，内置独立 `@nexus/assistant-runtime` 运行时（支持多模型 Provider 配置、流式对话、上下文压缩、`@` 实体引用与多模态附件）；支持挂载外部自定义 MCP Server、直接操控浏览器页面、与脚本任务及自动化共享 Profile 独占租约（`ProfileAutomationLeaseRegistry`）、人类接管卡片与设置内「常规自动执行 / 仅高风险与批量确认」审批策略切换。
-    - Companion 扩展升级：内置 Who 浏览器指纹/网络/追踪器探测面板与支付环境检测面板（`companion.who.networkProbe` / `companion.who.trackerProbe` / `companion.payment.verify`），并扩展至所有 Chromium 兼容 Provider。
-    - Chromium 扩展/书签库与多 Provider 表单增强：统一 Chromium 扩展库与书签库适配，补齐 Profile 批量创建、复制与各内核字段表单一致性。
-    - Sales Agent 预热与执行汇报增强：新增基于已安装 `raccoon.script.json` 清单的通用零暴露 CDP 预热桥接（`agent.warmup.run`，不硬编码私有脚本包），补齐无 PII 结构化回执（`receipt`）、批次汇总报告（`report`）与结束通知摘要。
-    - 虚拟卡契约与工程收口：完善虚拟卡契约解析与表单校验，清理文档及工具中的个人邮箱与本机路径占位符，修复 ESLint / Prettier / Rust Clippy 门禁。
+    - 邮箱工作台重构：新增默认三栏式「收件箱」（宽栏二级下钻、多维度筛选、列表「全部已读」、Outlook Graph 本地已读水位线）与万级虚拟化「邮箱管理」双模式切换；重写无脚本沙箱 `iframe` 邮件渲染器（支持原生划选复制、外部链接打开、远程追踪图拦截与主题/纸面切换，更新 WebView `frame-src` CSP），扩展 Gmail OAuth / Outlook / 通用 IMAP+SMTP 界面适配。
+    - 工作台 AI 助手增强：新增全屏独立工作台页面与检视面板、子代理编排（`subagents`）、定时任务调度器（`scheduler`）、Webhook 触发器、联网搜索/抓取与表格计算工具集（`@nexus/assistant-runtime` 同步升级）。
+    - Sales Agent 与侧边栏导航升级：补齐原生账号管理、站点市场、排程调度与店铺/商品/消息面板；新增左侧全域导航栏（`DomainRail`）、插件侧边栏快捷项面板及 Profile 缓存数据清理能力；同步完善虚拟卡契约字段。
     - 插件包独立发布至 R2，应用安装包不内置插件。
 
     安装包包含 macOS（Apple Silicon / Intel）与 Windows x64，尚未公证或代码签名；更新包继续使用固定签名公钥校验。

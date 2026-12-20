@@ -3,6 +3,47 @@ use serde_json::{Value, json};
 use super::dto::text;
 use super::{AgentResult, invalid};
 
+pub(crate) const PATROL_NO_LLM_KEY: &str = "__patrol_no_llm__";
+
+pub(crate) fn patrol_fallback_endpoints() -> (Value, Value) {
+    (
+        json!({
+            "driver": "openai_compatible",
+            "baseUrl": "https://patrol.unconfigured.invalid",
+            "apiKey": PATROL_NO_LLM_KEY,
+            "model": "patrol-only",
+            "protocol": "openai"
+        }),
+        json!({
+            "driver": "openai_compatible",
+            "baseUrl": "https://patrol.unconfigured.invalid",
+            "apiKey": PATROL_NO_LLM_KEY,
+            "model": "patrol-only"
+        }),
+    )
+}
+
+/// Build Sales Agent runtime settings directly from the main project's AI
+/// endpoints resolved by `AssistantService`, with zero plugin-side settings layer.
+pub(crate) fn build_runtime_settings(
+    project_ai: Option<(Value, Value)>,
+    is_patrol_preset: bool,
+) -> AgentResult<Value> {
+    let (decision, generation) = match project_ai {
+        Some(endpoints) => endpoints,
+        None if is_patrol_preset => patrol_fallback_endpoints(),
+        None => {
+            return Err(invalid(
+                "请先在「设置 → AI 助手」配置并选择主项目默认 AI 供应商与模型",
+            ));
+        }
+    };
+    validate_settings(&json!({
+        "decision": decision,
+        "generation": generation,
+    }))
+}
+
 pub(crate) fn validate_settings(value: &Value) -> AgentResult<Value> {
     let fields = [
         "decision",
@@ -16,10 +57,10 @@ pub(crate) fn validate_settings(value: &Value) -> AgentResult<Value> {
         "notifications",
         "retention",
     ];
-    let object = value
+    let root = value
         .as_object()
         .ok_or_else(|| invalid("Ecom Agent model settings are not configured"))?;
-    if object.keys().any(|key| !fields.contains(&key.as_str())) {
+    if root.keys().any(|key| !fields.contains(&key.as_str())) {
         return Err(invalid("Unknown Agent settings field"));
     }
     let mut settings = value.clone();
@@ -28,12 +69,28 @@ pub(crate) fn validate_settings(value: &Value) -> AgentResult<Value> {
             .as_object()
             .ok_or_else(|| invalid("Both decision and generation models must be configured"))?;
         if endpoint.keys().any(|field| {
-            !(["baseUrl", "apiKey", "model"].contains(&field.as_str())
+            !([
+                "driver",
+                "baseUrl",
+                "apiKey",
+                "model",
+                "customHeaders",
+                "proxyUrl",
+            ]
+            .contains(&field.as_str())
                 || key == "decision" && field == "protocol")
         }) {
             return Err(invalid("Unknown model endpoint field"));
         }
-        for (field, min, max) in [("baseUrl", 1, 2048), ("apiKey", 1, 4096), ("model", 1, 200)] {
+        if let Some(driver) = endpoint.get("driver")
+            && !matches!(
+                driver.as_str(),
+                Some("openai" | "openai_compatible" | "anthropic" | "google")
+            )
+        {
+            return Err(invalid("Unknown model endpoint driver"));
+        }
+        for (field, min, max) in [("baseUrl", 1, 2048), ("model", 1, 200)] {
             text(
                 endpoint
                     .get(field)
@@ -43,20 +100,62 @@ pub(crate) fn validate_settings(value: &Value) -> AgentResult<Value> {
                 max,
             )?;
         }
-        let endpoint = url::Url::parse(settings[key]["baseUrl"].as_str().unwrap_or(""))
+        let api_key = endpoint
+            .get("apiKey")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("Incomplete model settings"))?;
+        text(api_key, 0, 4096)?;
+        let parsed_url = url::Url::parse(settings[key]["baseUrl"].as_str().unwrap_or(""))
             .map_err(|_| invalid("Invalid model endpoint URL"))?;
-        if !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-            || endpoint.query().is_some()
-            || endpoint.fragment().is_some()
-            || !(endpoint.scheme() == "https"
-                || (endpoint.scheme() == "http"
-                    && matches!(
-                        endpoint.host_str(),
-                        Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
-                    )))
+        let is_loopback_http = parsed_url.scheme() == "http"
+            && matches!(
+                parsed_url.host_str(),
+                Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+            );
+        if !parsed_url.username().is_empty()
+            || parsed_url.password().is_some()
+            || parsed_url.query().is_some()
+            || parsed_url.fragment().is_some()
+            || !(parsed_url.scheme() == "https" || is_loopback_http)
         {
             return Err(invalid("Model endpoints require HTTPS or loopback HTTP"));
+        }
+        if api_key.trim().is_empty() && !is_loopback_http {
+            return Err(invalid("Incomplete model settings"));
+        }
+        if let Some(headers) = endpoint.get("customHeaders") {
+            let items = headers
+                .as_array()
+                .ok_or_else(|| invalid("Invalid model customHeaders"))?;
+            if items.len() > 32 {
+                return Err(invalid("Too many model customHeaders"));
+            }
+            for item in items {
+                object(item, &["name", "value"])?;
+                text(
+                    item["name"]
+                        .as_str()
+                        .ok_or_else(|| invalid("Invalid model header name"))?,
+                    1,
+                    128,
+                )?;
+                text(
+                    item["value"]
+                        .as_str()
+                        .ok_or_else(|| invalid("Invalid model header value"))?,
+                    0,
+                    4096,
+                )?;
+            }
+        }
+        if let Some(proxy) = endpoint.get("proxyUrl").filter(|v| !v.is_null()) {
+            text(
+                proxy
+                    .as_str()
+                    .ok_or_else(|| invalid("Invalid model proxyUrl"))?,
+                0,
+                2048,
+            )?;
         }
     }
     if settings["decision"].get("protocol").is_none() {
@@ -144,6 +243,8 @@ fn complete(settings: &mut Value) -> AgentResult<()> {
             "platformCooldownMs",
             "maxBatchModelRequests",
             "maxBatchCostUsd",
+            "circuitBreakerThreshold",
+            "circuitBreakerCooldownMs",
         ],
     )?;
     for (key, default, min, max) in [
@@ -153,6 +254,8 @@ fn complete(settings: &mut Value) -> AgentResult<()> {
         ("retryBaseMs", 2000, 500, 30_000),
         ("platformCooldownMs", 30_000, 1000, 300_000),
         ("maxBatchModelRequests", 10_000, 1, 100_000),
+        ("circuitBreakerThreshold", 3, 0, 20),
+        ("circuitBreakerCooldownMs", 3_600_000, 60_000, 86_400_000),
     ] {
         integer(execution, key, default, min, max)?;
     }
@@ -223,6 +326,7 @@ fn complete(settings: &mut Value) -> AgentResult<()> {
             "deviceKey",
             "onCompleted",
             "onAttention",
+            "webhook",
         ],
     )?;
     boolean(notifications, "enabled", false)?;
@@ -266,6 +370,71 @@ fn complete(settings: &mut Value) -> AgentResult<()> {
     )?;
     if notifications["enabled"] == true && device.trim().is_empty() {
         return Err(invalid("Enabled notifications require a device key"));
+    }
+    if notifications.get("webhook").is_none() {
+        notifications["webhook"] = json!({});
+    }
+    let webhook = &mut notifications["webhook"];
+    object(
+        webhook,
+        &[
+            "enabled",
+            "kind",
+            "url",
+            "chatId",
+            "onCompleted",
+            "onAttention",
+        ],
+    )?;
+    boolean(webhook, "enabled", false)?;
+    boolean(webhook, "onCompleted", true)?;
+    boolean(webhook, "onAttention", true)?;
+    if webhook.get("kind").is_none() {
+        webhook["kind"] = json!("feishu");
+    }
+    if !matches!(
+        webhook["kind"].as_str(),
+        Some("feishu" | "dingtalk" | "wecom" | "telegram" | "generic")
+    ) {
+        return Err(invalid("Unknown webhook channel kind"));
+    }
+    if webhook.get("url").is_none() {
+        webhook["url"] = json!("");
+    }
+    if webhook.get("chatId").is_none() {
+        webhook["chatId"] = json!("");
+    }
+    let webhook_url = webhook["url"]
+        .as_str()
+        .ok_or_else(|| invalid("Invalid webhook URL"))?;
+    text(webhook_url, 0, 2048)?;
+    let webhook_chat = webhook["chatId"]
+        .as_str()
+        .ok_or_else(|| invalid("Invalid webhook chatId"))?;
+    text(webhook_chat, 0, 128)?;
+    if !webhook_url.trim().is_empty() {
+        let parsed =
+            url::Url::parse(webhook_url.trim()).map_err(|_| invalid("Invalid webhook URL"))?;
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.fragment().is_some()
+            || !(parsed.scheme() == "https"
+                || (parsed.scheme() == "http"
+                    && matches!(
+                        parsed.host_str(),
+                        Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+                    )))
+        {
+            return Err(invalid("Webhook URL requires HTTPS or loopback HTTP"));
+        }
+    }
+    if webhook["enabled"] == true {
+        if webhook_url.trim().is_empty() {
+            return Err(invalid("Enabled webhook requires a webhook URL"));
+        }
+        if webhook["kind"] == "telegram" && webhook_chat.trim().is_empty() {
+            return Err(invalid("Telegram webhook requires a chatId"));
+        }
     }
     let retention = &mut settings["retention"];
     object(retention, &["enabled", "days"])?;

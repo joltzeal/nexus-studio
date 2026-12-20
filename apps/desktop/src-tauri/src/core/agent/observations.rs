@@ -159,7 +159,16 @@ fn domains(value: &Value) -> AgentResult<Vec<String>> {
     Ok(result)
 }
 
+#[allow(dead_code)]
 pub(super) fn validate_record(job: &Job, input: &Value) -> AgentResult<Vec<String>> {
+    validate_record_with_identity(job, input, None)
+}
+
+pub(super) fn validate_record_with_identity(
+    job: &Job,
+    input: &Value,
+    live_identity: Option<&str>,
+) -> AgentResult<Vec<String>> {
     fields(
         input,
         &[
@@ -191,9 +200,11 @@ pub(super) fn validate_record(job: &Job, input: &Value) -> AgentResult<Vec<Strin
     ) {
         return Err(invalid("Invalid observation source"));
     }
-    let identity = job.snapshot.account["platformUserId"]
+    let expected_identity = job.snapshot.account["platformUserId"]
         .as_str()
-        .ok_or_else(|| invalid("Bound identity is missing"))?;
+        .filter(|s| !s.is_empty())
+        .or_else(|| live_identity.filter(|s| !s.is_empty()));
+    let mut resolved_identity = expected_identity;
     let mut touched = Vec::new();
     if let Some(current) = input.get("current") {
         match current["status"].as_str() {
@@ -208,8 +219,14 @@ pub(super) fn validate_record(job: &Job, input: &Value) -> AgentResult<Vec<Strin
                         "profileUrl",
                     ],
                 )?;
+                let observed_id = current["platformUserId"]
+                    .as_str()
+                    .filter(|s| super::service::valid_platform_user_id(s))
+                    .ok_or_else(|| {
+                        denied("Current evidence does not match the bound platform identity")
+                    })?;
                 if current["reason"] != "current_user"
-                    || current["platformUserId"].as_str() != Some(identity)
+                    || expected_identity.is_some_and(|expected| observed_id != expected)
                     || current
                         .get("isAccountBanned")
                         .is_some_and(|v| !v.is_boolean())
@@ -218,6 +235,7 @@ pub(super) fn validate_record(job: &Job, input: &Value) -> AgentResult<Vec<Strin
                         "Current evidence does not match the bound platform identity",
                     ));
                 }
+                resolved_identity = Some(observed_id);
                 if let Some(url) = current.get("profileUrl").filter(|v| !v.is_null()) {
                     text(
                         url.as_str()
@@ -250,6 +268,7 @@ pub(super) fn validate_record(job: &Job, input: &Value) -> AgentResult<Vec<Strin
         let Some(finance) = input.get(key) else {
             continue;
         };
+        let identity = resolved_identity.ok_or_else(|| invalid("Bound identity is missing"))?;
         if finance["beforePlatformUserId"].as_str() != Some(identity)
             || finance["afterPlatformUserId"].as_str() != Some(identity)
         {
@@ -502,11 +521,22 @@ impl AgentStore {
         tx.commit().map_err(storage_error)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn observation_record_intent(
         &self,
         scope: &AgentScope,
         generation: &str,
         input: &Value,
+    ) -> Result<(), ObservationIntentError> {
+        self.observation_record_intent_with_identity(scope, generation, input, None)
+    }
+
+    pub(super) fn observation_record_intent_with_identity(
+        &self,
+        scope: &AgentScope,
+        generation: &str,
+        input: &Value,
+        live_identity: Option<&str>,
     ) -> Result<(), ObservationIntentError> {
         let mut db = self.open()?;
         let tx = db
@@ -515,7 +545,7 @@ impl AgentStore {
         validate_lease(&tx, scope, generation)?;
         let job = read_job(&tx, &scope.job_id)?;
         super::execution::require_browser(&job)?;
-        let touched = validate_record(&job, input)?;
+        let touched = validate_record_with_identity(&job, input, live_identity)?;
         if super::schema::millis(&tx, string(input, "observedAt")?)? > now_ms() + 5000 {
             return Err(invalid("Observation time is in the future").into());
         }
@@ -682,16 +712,17 @@ fn halt(db: &Connection, job: &Job, input: &Value, reason: &str) -> AgentResult<
         return Ok(());
     }
     let keys = if reason == "blocked" {
-        vec![
-            format!("account:{}", job.snapshot.account_id()?),
-            format!(
-                "vinted-identity:{}",
-                job.snapshot.account["platformUserId"]
-                    .as_str()
-                    .unwrap_or("")
-                    .trim_start_matches('0')
-            ),
-        ]
+        let mut blocked_keys = vec![format!("account:{}", job.snapshot.account_id()?)];
+        if let Some(uid) = job.snapshot.platform_user_id().or_else(|| {
+            input
+                .get("current")
+                .and_then(|c| c.get("platformUserId"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        }) {
+            blocked_keys.push(format!("vinted-identity:{}", uid.trim_start_matches('0')));
+        }
+        blocked_keys
     } else {
         vec![format!("window:{}", job.snapshot.window_id)]
     };

@@ -289,7 +289,7 @@ export function McpSettingsSection() {
             hint={t('assistant.mcpEmptyHint')}
           />
         ) : (
-          <div className="flex flex-col divide-y divide-stroke-soft-200 rounded-control border border-stroke-soft-200 bg-bg-white-0">
+          <div className="flex flex-col divide-y divide-stroke-soft-200 rounded-control border border-stroke-soft-200 bg-bg-weak-50">
             {mcpServers.map((server) => {
               const tools = mcpToolsByServer[server.id] ?? []
               const expanded = Boolean(expandedIds[server.id])

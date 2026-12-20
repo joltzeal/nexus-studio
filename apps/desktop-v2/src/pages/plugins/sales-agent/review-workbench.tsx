@@ -30,6 +30,7 @@ import {
   PropertySheet,
 } from '../../../shared/ui/peek'
 import { PluginFilterRow, PluginSearch } from '../PluginFilterRow'
+import { FIELD_CONTROL_CLASS, OUTLINE_BUTTON_CLASS } from './controls'
 import {
   PluginBulkAction,
   PluginBulkBar,
@@ -222,6 +223,7 @@ export function ReviewWorkbench({
       <div className="mb-2.5">
         <PluginFilterRow label="待处理筛选">
           <PluginSearch
+            className={FIELD_CONTROL_CLASS}
             aria-label="搜索待处理任务"
             placeholder="搜索 Profile、账号、阶段或原因"
             value={keyword}
@@ -251,6 +253,7 @@ export function ReviewWorkbench({
             size="xsmall"
             mode="stroke"
             variant="neutral"
+            className={OUTLINE_BUTTON_CLASS}
             leftIcon={<RefreshIcon className="size-3.5" />}
             disabled={result.loading || bulkBusy}
             onClick={() => setAttempt((value) => value + 1)}
@@ -339,16 +342,9 @@ export function ReviewWorkbench({
                 title={
                   allRows.length === 0
                     ? related
-                      ? '没有关联运行记录'
+                      ? '暂无关联记录'
                       : '暂无待处理任务'
                     : '没有匹配的记录'
-                }
-                hint={
-                  allRows.length === 0
-                    ? related
-                      ? `此${RELATION_LABELS[related.kind]}尚无关联运行记录。这里展示全部状态的任务，包括进行中、已完成和已取消的记录。`
-                      : '结果不明、记录待同步及需要人工检查的 Profile 会集中显示在这里。'
-                    : '请调整搜索关键词后重试。'
                 }
               />
             </div>
@@ -358,6 +354,7 @@ export function ReviewWorkbench({
               items={filteredRows}
               columns={columns}
               rowHeight={60}
+              actionsWidth="72px"
               getId={(row) => row.jobId}
               getName={(row) => row.windowName}
               labels={{

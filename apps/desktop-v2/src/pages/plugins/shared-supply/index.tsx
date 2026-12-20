@@ -678,12 +678,13 @@ export function SharedSupplyPage({ onManage }: { onManage: () => void }) {
             </PluginBulkBar>
 
             {section === 'browse' && (
-              <div className="grid min-h-0 flex-1 grid-cols-[minmax(176px,224px)_minmax(0,1fr)] rounded-panel bg-bg-raised p-3 shadow-(--shadow-xs)">
+              <div className="tile grid min-h-0 flex-1 grid-cols-[minmax(176px,224px)_minmax(0,1fr)] p-3">
                 <section
                   aria-label="商户列表"
                   className="flex min-h-0 min-w-0 flex-col gap-2 border-r border-stroke-soft-200 pr-3"
                 >
                   <Select
+                    className="[&>[role=combobox]]:border [&>[role=combobox]]:border-stroke-soft-200 [&>[role=combobox]:not([aria-disabled=true])]:hover:border-stroke-sub-300"
                     size="xsmall"
                     label="商品分类"
                     value={category}

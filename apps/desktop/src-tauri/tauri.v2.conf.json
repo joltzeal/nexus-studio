@@ -1,6 +1,6 @@
 {
   "identifier": "com.raccoon.desktop",
-  "version": "0.2.32",
+  "version": "0.2.33",
   "build": {
     "beforeDevCommand": "pnpm --filter @raccoon/desktop-v2 exec node scripts/ensure-vite.mjs",
     "devUrl": "http://127.0.0.1:1422",
@@ -23,8 +23,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' https://maps.googleapis.com https://maps.gstatic.com; connect-src 'self' ipc: http://ipc.localhost https://*.googleapis.com https://*.gstatic.com https://*.google.com; img-src 'self' asset: http://asset.localhost data: blob: https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.googleusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-src 'none'",
-      "devCsp": "default-src 'self'; script-src 'self' https://maps.googleapis.com https://maps.gstatic.com; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:1422 ws://127.0.0.1:1422 https://*.googleapis.com https://*.gstatic.com https://*.google.com; img-src 'self' asset: http://asset.localhost data: blob: https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.googleusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-src 'none'"
+      "csp": "default-src 'self'; script-src 'self' https://maps.googleapis.com https://maps.gstatic.com; connect-src 'self' ipc: http://ipc.localhost https://*.googleapis.com https://*.gstatic.com https://*.google.com; img-src 'self' asset: http://asset.localhost data: blob: https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.googleusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-src 'self' blob: data:",
+      "devCsp": "default-src 'self'; script-src 'self' https://maps.googleapis.com https://maps.gstatic.com; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:1422 ws://127.0.0.1:1422 https://*.googleapis.com https://*.gstatic.com https://*.google.com; img-src 'self' asset: http://asset.localhost data: blob: https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.googleusercontent.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-src 'self' blob: data:"
     }
   },
   "bundle": {

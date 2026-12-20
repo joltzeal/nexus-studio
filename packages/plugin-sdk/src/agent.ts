@@ -3,15 +3,9 @@ import { z } from 'zod'
 export const SALES_AGENT_PLUGIN_ID = 'studio.sales-agent'
 export const SALES_AGENT_CAPABILITY = 'sales.agent'
 export const AGENT_METHODS = [
-  'salesAgent.settings.get',
-  'salesAgent.settings.save',
-  'salesAgent.models.test',
   'salesAgent.catalog.search',
   'salesAgent.notifications.send',
   'salesAgent.jobs.step',
-  'configuration.export',
-  'configuration.validate',
-  'configuration.import',
 ] as const
 
 const shortText = z.string().trim().max(200)
@@ -161,28 +155,64 @@ export const AgentBatchCreateSchema = z
       })
   })
 
-const ModelEndpointSchema = z.strictObject({
-  baseUrl: z
-    .string()
-    .trim()
-    .url()
-    .max(2048)
-    .refine((value) => {
-      if (!URL.canParse(value)) return false
-      const url = new URL(value)
-      return (
-        !url.username &&
-        !url.password &&
-        !url.search &&
-        !url.hash &&
-        (url.protocol === 'https:' ||
-          (url.protocol === 'http:' &&
-            ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
-      )
-    }, '模型服务需要 HTTPS 或本机地址'),
-  apiKey: z.string().trim().min(1).max(4096),
-  model: z.string().trim().min(1).max(200),
+const ModelDriverSchema = z.enum(['openai', 'openai_compatible', 'anthropic', 'google'])
+const ModelHeaderSchema = z.strictObject({
+  name: z.string().trim().min(1).max(128),
+  value: z.string().max(4096),
 })
+const SafeEndpointUrlSchema = z
+  .string()
+  .trim()
+  .url()
+  .max(2048)
+  .refine((value) => {
+    if (!URL.canParse(value)) return false
+    const url = new URL(value)
+    return (
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      (url.protocol === 'https:' ||
+        (url.protocol === 'http:' &&
+          ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+    )
+  }, '模型服务需要 HTTPS 或本机地址')
+
+const ModelEndpointFields = {
+  driver: ModelDriverSchema.optional(),
+  baseUrl: SafeEndpointUrlSchema,
+  apiKey: z.string().trim().max(4096),
+  model: z.string().trim().min(1).max(200),
+  customHeaders: z.array(ModelHeaderSchema).max(32).optional(),
+  proxyUrl: z.string().trim().max(2048).nullable().optional(),
+}
+function checkEndpointApiKey(
+  value: { baseUrl: string; apiKey: string },
+  ctx: z.RefinementCtx,
+): void {
+  if (value.apiKey.length > 0) return
+  try {
+    const parsed = new URL(value.baseUrl)
+    if (
+      parsed.protocol === 'http:' &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)
+    )
+      return
+  } catch {
+    // Handled by baseUrl validator.
+  }
+  ctx.addIssue({ code: 'custom', path: ['apiKey'], message: '远程模型端点需要 API Key' })
+}
+const ModelEndpointSchema = z
+  .strictObject(ModelEndpointFields)
+  .superRefine(checkEndpointApiKey)
+const DecisionEndpointSchema = z
+  .strictObject({
+    ...ModelEndpointFields,
+    protocol: z.enum(['typesafe', 'openai']).default('typesafe'),
+  })
+  .superRefine(checkEndpointApiKey)
 export const AgentExecutionSettingsSchema = z.strictObject({
   modelConcurrency: z.number().int().min(1).max(10).default(3),
   modelRequestsPerMinute: z.number().int().min(1).max(600).default(60),
@@ -200,6 +230,13 @@ export const AgentExecutionSettingsSchema = z.strictObject({
   platformCooldownMs: z.number().int().min(1000).max(300_000).default(30_000),
   maxBatchModelRequests: z.number().int().min(1).max(100_000).default(10_000),
   maxBatchCostUsd: z.number().finite().positive().max(1_000_000).nullable().default(null),
+  circuitBreakerThreshold: z.number().int().min(0).max(20).default(3),
+  circuitBreakerCooldownMs: z
+    .number()
+    .int()
+    .min(60_000)
+    .max(86_400_000)
+    .default(3_600_000),
 })
 const ModelPricingSchema = z
   .strictObject({
@@ -207,53 +244,103 @@ const ModelPricingSchema = z
     outputPerMillionUsd: z.number().finite().min(0).max(100_000).nullable().default(null),
   })
   .prefault({})
+const WebhookUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine((value) => {
+    if (!value) return true
+    if (!URL.canParse(value)) return false
+    const url = new URL(value)
+    return (
+      !url.username &&
+      !url.password &&
+      !url.hash &&
+      (url.protocol === 'https:' ||
+        (url.protocol === 'http:' &&
+          ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+    )
+  }, 'Webhook 地址需要 HTTPS 或本机 HTTP 地址')
+export const AgentWebhookChannelSchema = z.enum([
+  'feishu',
+  'dingtalk',
+  'wecom',
+  'telegram',
+  'generic',
+])
+export const AgentWebhookSettingsSchema = z
+  .strictObject({
+    enabled: z.boolean().default(false),
+    kind: AgentWebhookChannelSchema.default('feishu'),
+    url: WebhookUrlSchema.default(''),
+    chatId: z.string().trim().max(128).default(''),
+    onCompleted: z.boolean().default(true),
+    onAttention: z.boolean().default(true),
+  })
+  .superRefine((value, ctx) => {
+    if (value.enabled && !value.url)
+      ctx.addIssue({ code: 'custom', message: '开启 Webhook 推送前请填写 Webhook 地址' })
+    if (value.enabled && value.kind === 'telegram' && !value.chatId)
+      ctx.addIssue({ code: 'custom', message: 'Telegram Webhook 需要填写 Chat ID' })
+  })
 export const AgentNotificationsSchema = z
   .strictObject({
     enabled: z.boolean().default(false),
-    baseUrl: ModelEndpointSchema.shape.baseUrl.default('https://api.day.app'),
+    baseUrl: SafeEndpointUrlSchema.default('https://api.day.app'),
     deviceKey: z.string().trim().max(4096).default(''),
     onCompleted: z.boolean().default(true),
     onAttention: z.boolean().default(true),
+    webhook: AgentWebhookSettingsSchema.prefault({}),
   })
   .superRefine((value, ctx) => {
     if (value.enabled && !value.deviceKey)
       ctx.addIssue({ code: 'custom', message: '开启通知前请填写 Bark 设备 Key' })
   })
+const SettingsBaseFields = {
+  requestTimeoutMs: z.number().int().min(5000).max(90_000).default(60_000),
+  maxStepsPerItem: z.number().int().min(5).max(60).default(30),
+  maxCopyRewrites: z.number().int().min(0).max(2).default(2),
+  reviewThreshold: z.number().min(0.5).max(1).default(0.8),
+  execution: AgentExecutionSettingsSchema.prefault({}),
+  pricing: z
+    .strictObject({ decision: ModelPricingSchema, generation: ModelPricingSchema })
+    .prefault({}),
+  notifications: AgentNotificationsSchema.prefault({}),
+  retention: z
+    .strictObject({
+      enabled: z.boolean().default(false),
+      days: z.number().int().min(1).max(3650).default(30),
+    })
+    .prefault({}),
+}
+function checkBudgetPricing(
+  value: {
+    execution: { maxBatchCostUsd: number | null }
+    pricing: Record<
+      string,
+      { inputPerMillionUsd: number | null; outputPerMillionUsd: number | null }
+    >
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    value.execution.maxBatchCostUsd !== null &&
+    Object.values(value.pricing).some(
+      (price) => price.inputPerMillionUsd === null || price.outputPerMillionUsd === null,
+    )
+  )
+    ctx.addIssue({
+      code: 'custom',
+      message: '设置费用预算前，请完整填写两个模型的价格',
+    })
+}
 export const AgentSettingsSchema = z
   .strictObject({
-    decision: ModelEndpointSchema.extend({
-      protocol: z.enum(['typesafe', 'openai']).default('typesafe'),
-    }),
+    decision: DecisionEndpointSchema,
     generation: ModelEndpointSchema,
-    requestTimeoutMs: z.number().int().min(5000).max(90_000).default(60_000),
-    maxStepsPerItem: z.number().int().min(5).max(60).default(30),
-    maxCopyRewrites: z.number().int().min(0).max(2).default(2),
-    reviewThreshold: z.number().min(0.5).max(1).default(0.8),
-    execution: AgentExecutionSettingsSchema.prefault({}),
-    pricing: z
-      .strictObject({ decision: ModelPricingSchema, generation: ModelPricingSchema })
-      .prefault({}),
-    notifications: AgentNotificationsSchema.prefault({}),
-    retention: z
-      .strictObject({
-        enabled: z.boolean().default(false),
-        days: z.number().int().min(1).max(3650).default(30),
-      })
-      .prefault({}),
+    ...SettingsBaseFields,
   })
-  .superRefine((value, ctx) => {
-    if (
-      value.execution.maxBatchCostUsd !== null &&
-      Object.values(value.pricing).some(
-        (price) =>
-          price.inputPerMillionUsd === null || price.outputPerMillionUsd === null,
-      )
-    )
-      ctx.addIssue({
-        code: 'custom',
-        message: '设置费用预算前，请完整填写两个模型的价格',
-      })
-  })
+  .superRefine(checkBudgetPricing)
 export const AgentImageSchema = z.strictObject({
   id: uuid,
   artifactId: uuid,
@@ -369,7 +456,10 @@ export const AgentAccountSnapshotSchema = z.object({
   account: z.string().max(320),
   status: z.enum(['unknown', 'active', 'pending', 'limited', 'blocked']),
   homepageUrl: z.string().max(2048),
-  platformUserId: z.string().regex(/^\d{1,32}$/),
+  platformUserId: z
+    .string()
+    .regex(/^\d{1,32}$/)
+    .nullable(),
 })
 export const AgentJobSnapshotSchema = z.object({
   windowId: uuid,
@@ -404,8 +494,20 @@ export const AgentMoneySchema = z.strictObject({
     .regex(/^-?(?:0|[1-9]\d{0,11})(?:\.\d{1,4})?$/),
   currency: z.string().regex(/^[A-Z]{3}$/),
 })
+export const AgentFailureKindSchema = z.enum([
+  'none',
+  'blocked',
+  'login_required',
+  'challenge',
+  'proxy_error',
+  'schema_drift',
+  'timeout',
+  'unknown',
+])
 export const AgentJobReceiptSchema = z.strictObject({
+  platform: z.string().trim().min(1).max(64).optional(),
   accountStatus: z.enum(['active', 'blocked', 'logged_out', 'unknown']),
+  failureKind: AgentFailureKindSchema.optional(),
   isAccountBanned: z.boolean().optional(),
   platformUserId: z
     .string()
@@ -444,6 +546,13 @@ export const AgentJobReceiptSchema = z.strictObject({
       conversationCount: z.number().int().min(0).max(10_000).nullable().default(null),
     })
     .optional(),
+  orders: z
+    .strictObject({
+      status: z.enum(['observed', 'unavailable', 'skipped']),
+      pendingShipment: z.number().int().min(0).max(10_000).nullable().default(null),
+      awaitingAction: z.number().int().min(0).max(10_000).nullable().default(null),
+    })
+    .optional(),
   wardrobe: z
     .strictObject({
       status: z.enum(['observed', 'unavailable', 'skipped']),
@@ -466,6 +575,13 @@ export const AgentJobReceiptSchema = z.strictObject({
       bankAccounts: z.boolean().default(false),
     })
     .optional(),
+  syncedToAccountPool: z
+    .strictObject({
+      identity: z.boolean().default(false),
+      wallet: z.boolean().default(false),
+      bankAccounts: z.boolean().default(false),
+    })
+    .optional(),
   observedAt: timestamp.optional(),
 })
 export const AgentStepResultSchema = z.strictObject({
@@ -478,6 +594,7 @@ export const AgentStepResultSchema = z.strictObject({
     'review_required',
     'result_unknown',
     'sync_pending',
+    'failed',
     'skipped',
   ]),
   phase: z.string().min(1).max(100),
@@ -548,11 +665,15 @@ export const AgentBatchReportRowSchema = z.strictObject({
   accountId: uuid,
   account: z.string().max(320),
   accountStatus: z.enum(['active', 'blocked', 'logged_out', 'unknown']),
+  failureKind: AgentFailureKindSchema.optional(),
+  newlyBlocked: z.boolean().optional(),
   walletStatus: z.enum(['observed', 'not_activated', 'unavailable', 'skipped']),
   available: AgentMoneySchema.nullable().default(null),
   pending: AgentMoneySchema.nullable().default(null),
+  availableDelta: AgentMoneySchema.nullable().optional(),
   bankAccountCount: z.number().int().min(0).max(20).nullable().default(null),
   unreadMessages: z.number().int().min(0).max(1_000_000).nullable().default(null),
+  pendingShipmentOrders: z.number().int().min(0).max(10_000).nullable().optional(),
   synced: z.boolean().default(false),
 })
 export const AgentBatchCurrencyTotalSchema = z.strictObject({
@@ -562,6 +683,11 @@ export const AgentBatchCurrencyTotalSchema = z.strictObject({
   availableAccounts: z.number().int().nonnegative(),
   pendingAccounts: z.number().int().nonnegative(),
 })
+export const AgentBatchCurrencyDeltaSchema = z.strictObject({
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  availableDelta: z.string().max(32),
+  pendingDelta: z.string().max(32),
+})
 export const AgentBatchReportSchema = z.strictObject({
   totalWindows: z.number().int().nonnegative(),
   completedWindows: z.number().int().nonnegative(),
@@ -570,9 +696,18 @@ export const AgentBatchReportSchema = z.strictObject({
   attentionWindows: z.number().int().nonnegative(),
   runningWindows: z.number().int().nonnegative(),
   queuedWindows: z.number().int().nonnegative(),
+  challengeWindows: z.number().int().nonnegative().optional(),
+  proxyErrorWindows: z.number().int().nonnegative().optional(),
+  schemaDriftWindows: z.number().int().nonnegative().optional(),
+  pendingShipmentTotal: z.number().int().nonnegative().optional(),
+  circuitBreakerTripped: z.boolean().optional(),
+  circuitBreakerReason: z.string().max(400).nullable().optional(),
   blockedAccounts: z.array(AgentBatchReportRowSchema).max(100),
+  newlyBlockedAccounts: z.array(AgentBatchReportRowSchema).max(100).optional(),
+  unreadHighlights: z.array(AgentBatchReportRowSchema).max(100).optional(),
   balances: z.array(AgentBatchReportRowSchema).max(100),
   currencyTotals: z.array(AgentBatchCurrencyTotalSchema).max(20),
+  currencyDeltas: z.array(AgentBatchCurrencyDeltaSchema).max(20).optional(),
   unreadMessagesTotal: z.number().int().nonnegative(),
   syncedCount: z.number().int().nonnegative(),
 })
@@ -889,7 +1024,102 @@ export const AgentNotificationSchema = z.strictObject({
   settings: AgentNotificationsSchema,
   title: z.string().trim().min(1).max(200),
   body: z.string().trim().min(1).max(4000),
+  report: AgentBatchReportSchema.optional(),
 })
+
+export const AgentScheduleTargetSchema = z.strictObject({
+  folderIds: z.array(z.string().trim().min(1).max(128)).max(50).default([]),
+  windowIds: z.array(uuid).max(100).default([]),
+  includeBlocked: z.boolean().default(true),
+  minIntervalHours: z.number().int().min(0).max(168).default(18),
+  skipRunning: z.boolean().default(true),
+  maxWindows: z.number().int().min(1).max(100).default(50),
+})
+export const AgentScheduleSaveSchema = z
+  .strictObject({
+    id: uuid.optional(),
+    connectionId: z.string().trim().min(1).max(128),
+    name: z.string().trim().min(1).max(120),
+    enabled: z.boolean().default(true),
+    preset: z.enum(['warmup', 'inspect_accounts']).default('warmup'),
+    instruction: z.string().trim().max(4000).default(''),
+    concurrency: z.number().int().min(1).max(10).default(2),
+    confirmDirect: z.boolean().default(false),
+    windowStartMinute: z.number().int().min(0).max(1439).default(540),
+    windowEndMinute: z.number().int().min(0).max(1439).default(690),
+    weekdays: z
+      .array(z.number().int().min(0).max(6))
+      .min(1)
+      .max(7)
+      .default([0, 1, 2, 3, 4, 5, 6]),
+    shuffleOrder: z.boolean().default(true),
+    missedPolicy: z.enum(['skip', 'run_once']).default('skip'),
+    target: AgentScheduleTargetSchema.prefault({}),
+  })
+  .superRefine((value, ctx) => {
+    if (value.windowEndMinute < value.windowStartMinute)
+      ctx.addIssue({ code: 'custom', message: '时间窗结束时间不能早于开始时间' })
+    if (new Set(value.weekdays).size !== value.weekdays.length)
+      ctx.addIssue({ code: 'custom', message: '重复的星期配置无效' })
+  })
+export const AgentScheduleSchema = z.strictObject({
+  id: uuid,
+  connectionId: z.string().trim().min(1).max(128),
+  name: z.string().trim().min(1).max(120),
+  enabled: z.boolean(),
+  preset: z.enum(['warmup', 'inspect_accounts']),
+  instruction: z.string().max(4000),
+  concurrency: z.number().int().min(1).max(10),
+  confirmDirect: z.boolean(),
+  windowStartMinute: z.number().int().min(0).max(1439),
+  windowEndMinute: z.number().int().min(0).max(1439),
+  weekdays: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+  shuffleOrder: z.boolean(),
+  missedPolicy: z.enum(['skip', 'run_once']),
+  target: AgentScheduleTargetSchema,
+  nextRunAt: timestamp.nullable().default(null),
+  lastRunAt: timestamp.nullable().default(null),
+  lastBatchId: uuid.nullable().default(null),
+  lastStatus: z.string().max(400).default(''),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+})
+export const AgentScheduleListSchema = z.object({
+  items: z.array(AgentScheduleSchema).max(100),
+})
+export const AgentScriptExecuteInputSchema = z.strictObject({
+  packId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .regex(/^[a-z0-9][a-z0-9._-]*$/),
+  taskId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .regex(/^[a-z0-9][a-z0-9._-]*$/),
+  platformOrigin: origin,
+  expectedUserId: z.string().regex(/^[1-9]\d{0,31}$/),
+  instruction: z.string().max(4000).default(''),
+  fields: z
+    .record(
+      z.string().min(1).max(64),
+      z.union([z.string().max(1000), z.number().finite(), z.boolean()]),
+    )
+    .optional(),
+})
+
+export type AgentFailureKind = z.infer<typeof AgentFailureKindSchema>
+export type AgentWebhookChannel = z.infer<typeof AgentWebhookChannelSchema>
+export type AgentWebhookSettings = z.infer<typeof AgentWebhookSettingsSchema>
+export type AgentBatchCurrencyDelta = z.infer<typeof AgentBatchCurrencyDeltaSchema>
+export type AgentScheduleTarget = z.infer<typeof AgentScheduleTargetSchema>
+export type AgentScheduleSave = z.infer<typeof AgentScheduleSaveSchema>
+export type AgentSchedule = z.infer<typeof AgentScheduleSchema>
+export type AgentScheduleList = z.infer<typeof AgentScheduleListSchema>
+export type AgentScriptExecuteInput = z.infer<typeof AgentScriptExecuteInputSchema>
 export type AgentItemControl = z.infer<typeof AgentItemControlSchema>
 export type AgentControls = z.infer<typeof AgentControlsSchema>
 export type AgentSavedPlan = z.infer<typeof AgentSavedPlanSchema>

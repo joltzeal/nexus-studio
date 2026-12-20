@@ -80,6 +80,23 @@ describe('retained agent run controls', () => {
     expect(controlAgentBatch).toHaveBeenCalledTimes(2)
     expect(changed).toHaveBeenCalledTimes(2)
   })
+
+  it('wraps batch control buttons cleanly without flex-shrink overlap or manual takeover button', () => {
+    const raw = render()
+    const tree = raw as { props: { children: [{ props: { className?: string } }] } }
+    const actionBar = tree.props.children[0]
+    expect(actionBar.props.className).toContain('flex-wrap')
+    expect(actionBar.props.className).not.toContain('overflow-x-auto')
+    expect(text(raw)).not.toContain('人工接管')
+
+    const hintedButton = Button({
+      variant: 'outline',
+      size: 'sm',
+      hint: '暂停当前批次',
+      children: '暂停',
+    }) as { props: { children: { props: { className?: string } } } }
+    expect(hintedButton.props.children.props.className).toContain('shrink-0')
+  })
 })
 
 vi.mock('./scope', async () => {

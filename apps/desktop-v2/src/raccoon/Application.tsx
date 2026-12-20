@@ -23,6 +23,8 @@ import { confirmModal } from '../shared/lib/confirm'
 import { NativeFolderDialog } from './FolderDialog'
 import './payment-verify/command'
 import './profile-copy/command'
+import './profile-clear-data/command'
+import './plugins/sidebar-adapters'
 import { BitBrowserGuide } from './BitBrowserGuide'
 import { nativeFingerprintApi } from './fingerprint-api'
 import {
@@ -89,6 +91,9 @@ const ProxiesPage = lazy(() =>
 const AutomationPage = lazy(() =>
   import('../pages/automation').then((m) => ({ default: m.AutomationPage })),
 )
+const AssistantPage = lazy(() =>
+  import('../pages/assistant').then((m) => ({ default: m.AssistantPage })),
+)
 const PluginsPage = lazy(() =>
   import('../pages/plugins').then((m) => ({ default: m.PluginsPage })),
 )
@@ -112,6 +117,11 @@ const NativePaymentVerifyDialog = lazy(() =>
 const NativeProfileCopyDialog = lazy(() =>
   import('./profile-copy/ProfileCopyDialog').then((m) => ({
     default: m.NativeProfileCopyDialog,
+  })),
+)
+const NativeClearLocalDataDialog = lazy(() =>
+  import('./profile-clear-data/ClearLocalDataDialog').then((m) => ({
+    default: m.NativeClearLocalDataDialog,
   })),
 )
 const NativeAttachProfileDialog = lazy(() =>
@@ -161,6 +171,8 @@ function sectionLabel(t: T, section: Section): string {
       return t('sidebar.navBookmarks')
     case 'automation':
       return t('sidebar.navProjects')
+    case 'assistant':
+      return t('assistant.page.title')
     case 'plugins':
       return t('sidebar.navPlugins')
     case 'team':
@@ -263,13 +275,11 @@ export function NativeApplication() {
         if (navigatingDetail.current === intentId) return
         const current = () => pendingDetailNavigation()?.intentId === intentId
         const pluginId =
-          request.kind === 'agent'
+          request.kind === 'agent' || request.kind === 'account'
             ? 'studio.sales-agent'
             : request.kind === 'product'
               ? 'studio.products'
-              : request.kind === 'account'
-                ? 'studio.vinted-accounts'
-                : null
+              : null
         if (pluginId && section === 'plugins' && activePluginId === pluginId) return
         if (
           pluginId &&
@@ -671,11 +681,15 @@ export function NativeApplication() {
               </PageBody>
             </>
           )
+        ) : section === 'assistant' ? (
+          <Suspense fallback={null}>
+            <AssistantPage />
+          </Suspense>
         ) : section === 'plugins' ? (
           <Suspense fallback={null}>
             {activePluginId ? (
               <PluginPage
-                key={`${activePluginId}:${activePluginId === 'studio.vinted-accounts' ? (state.connectionId ?? 'none') : 'global'}`}
+                key={`${activePluginId}:${activePluginId === 'studio.sales-agent' ? (state.connectionId ?? 'none') : 'global'}`}
                 id={activePluginId}
                 connectionId={state.connectionId}
                 onManage={() => {
@@ -852,6 +866,9 @@ export function NativeApplication() {
       </Suspense>
       <Suspense fallback={null}>
         <NativeProfileCopyDialog />
+      </Suspense>
+      <Suspense fallback={null}>
+        <NativeClearLocalDataDialog />
       </Suspense>
       <Suspense fallback={null}>
         <NativeAttachProfileDialog />

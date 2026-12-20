@@ -35,7 +35,9 @@
 
 ## 工作台与插件页面统一布局
 
-- **侧栏与多 Workspace**：侧栏支持展开与图标栏折叠，顶部为搜索（`Mod+K` 命令面板）与主业务导航，中部独立滚动展示当前 `connectionId` 的 Folders、自定义 Views 与可折叠 `Plugins` 分组（使用插件 manifest 校验后的 24×24 单色 `currentColor` SVG 路径或默认图标），底部固定回收站、设置与 Workspace 切换器。
+- **侧栏与多 Workspace**。顶部提供命令搜索（`Mod+K`）与主业务导航，底部固定 AI 助手、团队入口（按权限显示）、回收站、设置与 Workspace 切换器。中部通过 ShardX `SegmentControl` 切换「全部」「文件夹」「插件」，列表独立滚动。切换 Workspace 后回到「全部」，清空临时筛选和滚动位置。
+  - 「全部」保留置顶 Profile、当前连接的文件夹与视图、可见插件的可折叠分组。文件夹与插件各显示最多 5 项，当前项超出前 5 项时占最后一位。「再显示」打开对应完整列表。图标栏也能通过省略号展开完整列表。
+  - 「文件夹」按名称筛选，提供新建入口。「插件」按名称或 ID 筛选，沿用宿主目录、团队可见性、插件图标与徽标。筛选框中按 `↓` 聚焦首项、`Enter` 打开首项、`Esc` 清空。原生侧栏接受 Profile 拖放，拖到「文件夹」切换到完整列表后可继续拖到目标行。
 - **主列表与相邻 Peek 面板**：全部配置、全局代理以及所有内置插件业务页（`src/pages/plugins/PluginLayout.tsx` 的 `PluginPageLayout`）共享一致骨架：`PageHeader` + `PageBody scroll={false}` + `ListColumn`（单行自适应搜索与紧凑筛选条，空间不足时局部横向滚动而不整行折行） + 浮动多选栏 `BulkBarFrame`（`ProfileBulkBar` / `ProxyBulkBar` / `PluginBulkBar`） + 右侧同级推挤式 `PeekPanel`（详情、属性编辑或通用 `@nexus/plugin-sdk/ui` 插件面板）。
 - **渐进加载与反馈**：本地有界库存通过受控分页循环聚合成统一 `DataList`，远程或追加型数据流（邮箱、SIM8、共享货源、Vinted 监控）使用 `LoadMoreSentinel` 触底加载；瞬时复制/保存结果统一经 `ToastHost` 提示，需要持久核对的信息（如验证码常驻可复制通知、导出完整路径、逐行导入报告）保留在面板或通知区。
 

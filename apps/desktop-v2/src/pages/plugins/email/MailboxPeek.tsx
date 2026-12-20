@@ -27,9 +27,9 @@ import {
   PeekSection,
   PropertySheet,
 } from '../../../shared/ui/peek'
-import { mailboxUnread } from '../../../raccoon/plugins/email/graph-read-state'
 import {
   STATUS_LABELS,
+  TRANSPORT_LABELS,
   formatMailTime,
   type MailboxView,
 } from '../../../raccoon/plugins/email/model'
@@ -126,8 +126,8 @@ export function MailboxPeek({
     },
   ]
 
-  const inboxUnread = mailboxUnread(shown, 'inbox')
-  const junkUnread = mailboxUnread(shown, 'junkemail')
+  const inboxUnread = shown.reception.inbox?.unread
+  const junkUnread = shown.reception.junkemail?.unread
   const lastErr = shown.lastError ?? shown.reception.lastError
 
   return (
@@ -198,9 +198,7 @@ export function MailboxPeek({
               <PluginPropertyRow
                 id="transport"
                 label="收信方式"
-                value={
-                  shown.transport === 'graph' ? 'Microsoft Graph' : 'OAuth IMAP'
-                }
+                value={TRANSPORT_LABELS[shown.transport]}
               />
               <PluginPropertyRow
                 id="group"

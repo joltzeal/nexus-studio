@@ -47,7 +47,7 @@ export function TakeoverCard({ part, busy = false, onResume }: TakeoverCardProps
   return (
     <div
       data-takeover-card={part.takeoverId}
-      className="my-2 rounded-control border border-stroke-soft-200 bg-bg-white-0 p-3"
+      className="my-2 rounded-control border border-stroke-soft-200 bg-bg-weak-50 p-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">

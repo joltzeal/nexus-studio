@@ -58,6 +58,9 @@ const TrashPage = lazy(() =>
 const AutomationPage = lazy(() =>
   import('../pages/automation').then((m) => ({ default: m.AutomationPage })),
 )
+const AssistantPage = lazy(() =>
+  import('../pages/assistant').then((m) => ({ default: m.AssistantPage })),
+)
 
 /** What each lazy page shows while its code loads. */
 const PAGE_TITLE: Partial<Record<Section, (t: ReturnType<typeof useT>) => string>> = {
@@ -66,6 +69,7 @@ const PAGE_TITLE: Partial<Record<Section, (t: ReturnType<typeof useT>) => string
   extensions: (t) => t('extensions.title'),
   bookmarks: (t) => t('bookmarks.heading'),
   automation: (t) => t('automation.title'),
+  assistant: (t) => t('assistant.page.title'),
   trash: (t) => t('trash.title'),
 }
 
@@ -88,6 +92,7 @@ function LazyPreviewPage({ section }: { section: Section }) {
   else if (section === 'extensions') page = <ExtensionsPage />
   else if (section === 'bookmarks') page = <BookmarksPage />
   else if (section === 'automation') page = <AutomationPage />
+  else if (section === 'assistant') page = <AssistantPage />
   else if (section === 'trash') page = <TrashPage />
   if (!page) return null
   return (
@@ -170,7 +175,8 @@ export function RaccoonPreview() {
     switchPreviewWorkspace(id)
     useProfileUi.getState().setFolder('all')
     useProfileUi.getState().setSearch('')
-    useProfile.setState({ running: previewRunning() })
+    // The sidebar reads this projection while the next mock Workspace loads.
+    useProfile.setState({ running: previewRunning(), profiles: [], folderRegistry: [] })
     setProviderId(id)
     setSection('profiles')
     await Promise.all([

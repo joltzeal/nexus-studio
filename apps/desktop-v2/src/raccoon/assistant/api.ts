@@ -3,15 +3,25 @@ import {
   AssistantApprovalRecordSchema,
   AssistantAttachmentDataSchema,
   AssistantAttachmentMetaSchema,
+  AssistantAudioTranscribeResultSchema,
+  AssistantAuditLogPageSchema,
   AssistantEntityMentionSchema,
   AssistantEventSchema,
+  AssistantExportFileItemSchema,
+  AssistantExportPreviewSchema,
   AssistantMcpProbeResultSchema,
   AssistantMcpServerViewSchema,
   AssistantMcpToolDescriptorSchema,
+  AssistantMemoryRecordSchema,
   AssistantModelDescriptorSchema,
   AssistantProviderTestResultSchema,
   AssistantRunStartResponseSchema,
+  AssistantScheduleRecordSchema,
+  AssistantScheduleRunRecordSchema,
+  AssistantSessionLeaseItemSchema,
   AssistantStorageStatsSchema,
+  AssistantWebhookTestResultSchema,
+  AssistantWebhookViewSchema,
   parseAssistantProviderView,
   parseAssistantSessionDetail,
   parseAssistantSessionSummary,
@@ -21,12 +31,19 @@ import {
   type AssistantAttachmentData,
   type AssistantAttachmentMeta,
   type AssistantAttachmentSaveInput,
+  type AssistantAudioTranscribeInput,
+  type AssistantAudioTranscribeResult,
+  type AssistantAuditLogPage,
   type AssistantEntityMention,
   type AssistantEvent,
+  type AssistantExportFileItem,
+  type AssistantExportPreview,
   type AssistantMcpProbeResult,
   type AssistantMcpServerSaveInput,
   type AssistantMcpServerView,
   type AssistantMcpToolDescriptor,
+  type AssistantMemoryRecord,
+  type AssistantMemorySaveInput,
   type AssistantModelDescriptor,
   type AssistantProviderSaveInput,
   type AssistantProviderTestResult,
@@ -34,12 +51,19 @@ import {
   type AssistantReasoningEffort,
   type AssistantRunStartInput,
   type AssistantRunStartResponse,
+  type AssistantScheduleRecord,
+  type AssistantScheduleRunRecord,
+  type AssistantScheduleSaveInput,
   type AssistantSessionDetail,
+  type AssistantSessionLeaseItem,
   type AssistantSessionSummary,
   type AssistantSettings,
   type AssistantSettingsSaveInput,
   type AssistantStorageStats,
   type AssistantTakeoverResumeInput,
+  type AssistantWebhookSaveInput,
+  type AssistantWebhookTestResult,
+  type AssistantWebhookView,
   type AssistantWorkspaceContextSnapshot,
 } from '@nexus/contracts/assistant'
 import { isNativeRaccoon } from '../runtime'
@@ -51,6 +75,9 @@ export interface AssistantApi {
   deleteProvider(providerId: string): Promise<void>
   testProvider(providerId: string): Promise<AssistantProviderTestResult>
   fetchProviderModels(providerId: string): Promise<AssistantModelDescriptor[]>
+  transcribeAudio(
+    input: AssistantAudioTranscribeInput,
+  ): Promise<AssistantAudioTranscribeResult>
   getSettings(): Promise<AssistantSettings>
   saveSettings(input: AssistantSettingsSaveInput): Promise<AssistantSettings>
   getStorageStats(): Promise<AssistantStorageStats>
@@ -97,6 +124,47 @@ export interface AssistantApi {
   toggleMcpServer(serverId: string, enabled: boolean): Promise<AssistantMcpServerView>
   probeMcpServer(serverId: string): Promise<AssistantMcpProbeResult>
   listMcpTools(serverId: string): Promise<AssistantMcpToolDescriptor[]>
+  openExport(relPath: string): Promise<void>
+  revealExport(relPath: string): Promise<void>
+  listExports(): Promise<AssistantExportFileItem[]>
+  previewExport(relPath: string): Promise<AssistantExportPreview>
+  deleteExport(relPath: string): Promise<void>
+  attachExportToSession(
+    relPath: string,
+    sessionId: string,
+  ): Promise<AssistantAttachmentMeta>
+  exportSessionMarkdown(sessionId: string): Promise<AssistantExportFileItem>
+  listAuditLogs(input?: {
+    query?: string | null
+    outcome?: string | null
+    sessionId?: string | null
+    limit?: number
+    offset?: number
+  }): Promise<AssistantAuditLogPage>
+  listSessionL1Allows(sessionId: string): Promise<string[]>
+  revokeSessionL1Allow(sessionId: string, toolName?: string | null): Promise<string[]>
+  listSessionLeases(sessionId: string): Promise<AssistantSessionLeaseItem[]>
+  releaseSessionLease(sessionId: string, profileId: string): Promise<boolean>
+  listMemories(input?: {
+    query?: string | null
+    category?: string | null
+    connectionId?: string | null
+  }): Promise<AssistantMemoryRecord[]>
+  saveMemory(input: AssistantMemorySaveInput): Promise<AssistantMemoryRecord>
+  deleteMemory(memoryId: string): Promise<void>
+  listWebhooks(): Promise<AssistantWebhookView[]>
+  saveWebhook(input: AssistantWebhookSaveInput): Promise<AssistantWebhookView>
+  deleteWebhook(webhookId: string): Promise<void>
+  testWebhook(webhookId: string): Promise<AssistantWebhookTestResult>
+  listSchedules(): Promise<AssistantScheduleRecord[]>
+  saveSchedule(input: AssistantScheduleSaveInput): Promise<AssistantScheduleRecord>
+  toggleSchedule(scheduleId: string, enabled: boolean): Promise<AssistantScheduleRecord>
+  deleteSchedule(scheduleId: string): Promise<void>
+  runScheduleNow(scheduleId: string): Promise<boolean>
+  listScheduleRuns(
+    scheduleId: string,
+    limit?: number,
+  ): Promise<AssistantScheduleRunRecord[]>
 }
 
 export function formatAssistantError(error: unknown): string {
@@ -200,6 +268,12 @@ export const assistantApi: AssistantApi = {
     assertNative()
     const raw = await invoke<unknown[]>('assistant_provider_models_fetch', { providerId })
     return raw.map((item) => AssistantModelDescriptorSchema.parse(item))
+  },
+
+  async transcribeAudio(input) {
+    assertNative()
+    const raw = await invoke<unknown>('assistant_audio_transcribe', { input })
+    return AssistantAudioTranscribeResultSchema.parse(raw)
   },
 
   async getSettings() {
@@ -365,5 +439,171 @@ export const assistantApi: AssistantApi = {
     assertNative()
     const raw = await invoke<unknown[]>('assistant_mcp_tools_list', { serverId })
     return raw.map((item) => AssistantMcpToolDescriptorSchema.parse(item))
+  },
+
+  async openExport(relPath) {
+    assertNative()
+    await invoke('assistant_export_open', { relPath })
+  },
+
+  async revealExport(relPath) {
+    assertNative()
+    await invoke('assistant_export_reveal', { relPath })
+  },
+
+  async listExports() {
+    assertNative()
+    const raw = await invoke<unknown[]>('assistant_export_list')
+    return raw.map((item) => AssistantExportFileItemSchema.parse(item))
+  },
+
+  async previewExport(relPath) {
+    assertNative()
+    const raw = await invoke<unknown>('assistant_export_preview', { relPath })
+    return AssistantExportPreviewSchema.parse(raw)
+  },
+
+  async deleteExport(relPath) {
+    assertNative()
+    await invoke('assistant_export_delete', { relPath })
+  },
+
+  async attachExportToSession(relPath, sessionId) {
+    assertNative()
+    const raw = await invoke<unknown>('assistant_export_attach_to_session', {
+      relPath,
+      sessionId,
+    })
+    return AssistantAttachmentMetaSchema.parse(raw)
+  },
+
+  async exportSessionMarkdown(sessionId) {
+    assertNative()
+    const raw = await invoke<unknown>('assistant_session_export_markdown', { sessionId })
+    return AssistantExportFileItemSchema.parse(raw)
+  },
+
+  async listAuditLogs(input) {
+    assertNative()
+    const raw = await invoke<unknown>('assistant_audit_list', {
+      query: input?.query ?? null,
+      outcome: input?.outcome ?? null,
+      sessionId: input?.sessionId ?? null,
+      limit: input?.limit ?? 50,
+      offset: input?.offset ?? 0,
+    })
+    return AssistantAuditLogPageSchema.parse(raw)
+  },
+
+  async listSessionL1Allows(sessionId) {
+    assertNative()
+    const raw = await invoke<unknown[]>('assistant_session_l1_allows_list', {
+      sessionId,
+    })
+    return raw.filter((v): v is string => typeof v === 'string')
+  },
+
+  async revokeSessionL1Allow(sessionId, toolName) {
+    assertNative()
+    const raw = await invoke<unknown[]>('assistant_session_l1_allows_revoke', {
+      sessionId,
+      toolName: toolName ?? null,
+    })
+    return raw.filter((v): v is string => typeof v === 'string')
+  },
+
+  async listSessionLeases(sessionId) {
+    assertNative()
+    const raw = await invoke<unknown[]>('assistant_session_leases_list', { sessionId })
+    return raw.map((item) => AssistantSessionLeaseItemSchema.parse(item))
+  },
+
+  async releaseSessionLease(sessionId, profileId) {
+    assertNative()
+    return invoke<boolean>('assistant_session_lease_release', {
+      sessionId,
+      profileId,
+    })
+  },
+
+  async listMemories(input) {
+    assertNative()
+    const raw = await invoke<unknown[]>('assistant_memory_list', {
+      query: input?.query ?? null,
+      category: input?.category ?? null,
+      connectionId: input?.connectionId ?? null,
+    })
+    return raw.map((item) => AssistantMemoryRecordSchema.parse(item))
+  },
+
+  async saveMemory(input) {
+    assertNative()
+    const raw = await invoke<unknown>('assistant_memory_save', { input })
+    return AssistantMemoryRecordSchema.parse(raw)
+  },
+
+  async deleteMemory(memoryId) {
+    assertNative()
+    await invoke('assistant_memory_delete', { memoryId })
+  },
+
+  async listWebhooks() {
+    assertNative()
+    const raw = await invoke<unknown[]>('assistant_webhook_list')
+    return raw.map((item) => AssistantWebhookViewSchema.parse(item))
+  },
+
+  async saveWebhook(input) {
+    assertNative()
+    const raw = await invoke<unknown>('assistant_webhook_save', { input })
+    return AssistantWebhookViewSchema.parse(raw)
+  },
+
+  async deleteWebhook(webhookId) {
+    assertNative()
+    await invoke('assistant_webhook_delete', { webhookId })
+  },
+
+  async testWebhook(webhookId) {
+    assertNative()
+    const raw = await invoke<unknown>('assistant_webhook_test', { webhookId })
+    return AssistantWebhookTestResultSchema.parse(raw)
+  },
+
+  async listSchedules() {
+    assertNative()
+    const raw = await invoke<unknown[]>('assistant_schedule_list')
+    return raw.map((item) => AssistantScheduleRecordSchema.parse(item))
+  },
+
+  async saveSchedule(input) {
+    assertNative()
+    const raw = await invoke<unknown>('assistant_schedule_save', { input })
+    return AssistantScheduleRecordSchema.parse(raw)
+  },
+
+  async toggleSchedule(scheduleId, enabled) {
+    assertNative()
+    const raw = await invoke<unknown>('assistant_schedule_toggle', { scheduleId, enabled })
+    return AssistantScheduleRecordSchema.parse(raw)
+  },
+
+  async deleteSchedule(scheduleId) {
+    assertNative()
+    await invoke('assistant_schedule_delete', { scheduleId })
+  },
+
+  async runScheduleNow(scheduleId) {
+    assertNative()
+    return invoke<boolean>('assistant_schedule_run_now', { scheduleId })
+  },
+
+  async listScheduleRuns(scheduleId, limit) {
+    assertNative()
+    const raw = await invoke<unknown[]>('assistant_schedule_runs_list', {
+      scheduleId,
+      limit: limit ?? 20,
+    })
+    return raw.map((item) => AssistantScheduleRunRecordSchema.parse(item))
   },
 }

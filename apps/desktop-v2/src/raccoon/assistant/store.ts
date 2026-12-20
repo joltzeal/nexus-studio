@@ -6,21 +6,27 @@ import {
   ASSISTANT_MAX_SELECTED_PROFILES_IN_CONTEXT,
   type AssistantApprovalDecisionInput,
   type AssistantApprovalRecord,
+  type AssistantAttachmentKind,
   type AssistantAttachmentMeta,
+  type AssistantAttachmentMimeType,
   type AssistantEntityMention,
   type AssistantEvent,
+  type AssistantFileMimeType,
+  type AssistantImageMimeType,
   type AssistantMcpProbeResult,
   type AssistantMcpServerSaveInput,
   type AssistantMcpServerView,
   type AssistantMcpToolDescriptor,
   type AssistantMessagePart,
   type AssistantMessageRecord,
+  type AssistantPlanStep,
   type AssistantProviderSaveInput,
   type AssistantProviderView,
   type AssistantReasoningEffort,
   type AssistantSessionSummary,
   type AssistantSettings,
   type AssistantSettingsSaveInput,
+  type AssistantSubagentTaskProgress,
   type AssistantTakeoverResumeInput,
   type AssistantUiIntent,
   type AssistantWorkspaceContextSnapshot,
@@ -78,6 +84,17 @@ export function defaultAssistantSettings(): AssistantSettings {
     primaryModelId: null,
     auxProviderId: null,
     auxModelId: null,
+    voiceProviderId: null,
+    voiceModelId: null,
+    voiceLanguage: null,
+    voiceAutoSend: false,
+    webSearchProvider: 'builtin',
+    hasWebSearchApiKey: false,
+    webSearchApiKeyMask: null,
+    webSearchBaseUrl: null,
+    webSearchProxyUrl: null,
+    hasWebSearchProxyAuth: false,
+    webFetchEnabled: true,
     approvalMode: 'strict',
     showFloatingButton: true,
     shortcut: ASSISTANT_DEFAULT_SHORTCUT,
@@ -207,8 +224,9 @@ export function executeUiIntent(intent: AssistantUiIntent): void {
 
 export interface StagedAssistantImage {
   attachmentId: string
-  mimeType: 'image/png' | 'image/jpeg' | 'image/webp'
-  previewUrl: string
+  kind: AssistantAttachmentKind
+  mimeType: AssistantAttachmentMimeType
+  previewUrl?: string
   name?: string
   byteSize: number
 }
@@ -230,6 +248,8 @@ export interface AssistantStoreState {
   messagesBySession: Record<string, AssistantMessageRecord[]>
   activeLeafBySession: Record<string, string | null>
   pendingApprovalsBySession: Record<string, AssistantApprovalRecord[]>
+  planBySession: Record<string, AssistantPlanStep[]>
+  subagentTasksByToolCall: Record<string, AssistantSubagentTaskProgress[]>
   activeRunId: string | null
   startingRun: boolean
   streamingSessionId: string | null
@@ -258,7 +278,8 @@ export interface AssistantStoreState {
   clearStagedAttachments(): void
   attachImageFile(
     input: {
-      mimeType: 'image/png' | 'image/jpeg' | 'image/webp'
+      kind?: AssistantAttachmentKind
+      mimeType: AssistantAttachmentMimeType
       dataBase64: string
       name?: string
       width?: number
@@ -302,6 +323,17 @@ export interface AssistantStoreState {
     opts?: { title?: string; scopeConnectionId?: string | null },
     api?: AssistantApi,
   ): Promise<AssistantSessionSummary | null>
+  startSessionWithExport(
+    relPath: string,
+    fileName: string,
+    prompt?: string,
+    api?: AssistantApi,
+  ): Promise<boolean>
+  launchPlaybookPrompt(
+    prompt: string,
+    opts?: { title?: string; sendImmediately?: boolean },
+    api?: AssistantApi,
+  ): Promise<boolean>
   selectSession(sessionId: string, api?: AssistantApi): Promise<void>
   renameSession(sessionId: string, title: string, api?: AssistantApi): Promise<void>
   pinSession(sessionId: string, pinned: boolean, api?: AssistantApi): Promise<void>
@@ -336,6 +368,8 @@ export const useAssistant = create<AssistantStoreState>((set, get) => ({
   messagesBySession: {},
   activeLeafBySession: {},
   pendingApprovalsBySession: {},
+  planBySession: {},
+  subagentTasksByToolCall: {},
   activeRunId: null,
   startingRun: false,
   streamingSessionId: null,
@@ -374,7 +408,11 @@ export const useAssistant = create<AssistantStoreState>((set, get) => ({
   },
 
   openWithPrompt(prompt) {
-    set({ open: true, pendingPromptText: prompt })
+    const onAgentPage = useNav.getState().section === 'assistant'
+    set({
+      ...(onAgentPage ? {} : { open: true }),
+      pendingPromptText: prompt,
+    })
     if (!get().initialized) {
       void get().bootstrap()
     }
@@ -435,20 +473,22 @@ export const useAssistant = create<AssistantStoreState>((set, get) => ({
     try {
       const meta = await api.saveAttachment({
         sessionId,
+        ...(input.kind ? { kind: input.kind } : {}),
         mimeType: input.mimeType,
         dataBase64: input.dataBase64,
         ...(input.name ? { name: input.name } : {}),
         ...(input.width ? { width: input.width } : {}),
         ...(input.height ? { height: input.height } : {}),
       })
-      const previewUrl = `data:${meta.mimeType};base64,${input.dataBase64}`
+      const isImage = meta.kind === 'image' && meta.mimeType.startsWith('image/')
       set((state) => ({
         stagedImages: [
           ...state.stagedImages,
           {
             attachmentId: meta.id,
+            kind: meta.kind,
             mimeType: meta.mimeType,
-            previewUrl,
+            ...(isImage ? { previewUrl: `data:${meta.mimeType};base64,${input.dataBase64}` } : {}),
             ...(input.name ? { name: input.name } : {}),
             byteSize: meta.byteSize,
           },
@@ -657,6 +697,8 @@ export const useAssistant = create<AssistantStoreState>((set, get) => ({
       messagesBySession: {},
       activeLeafBySession: {},
       pendingApprovalsBySession: {},
+      planBySession: {},
+      subagentTasksByToolCall: {},
       activeRunId: null,
       startingRun: false,
       streamingSessionId: null,
@@ -685,6 +727,55 @@ export const useAssistant = create<AssistantStoreState>((set, get) => ({
       error: null,
     }))
     return created
+  },
+
+  async startSessionWithExport(relPath, fileName, prompt, api = assistantApi) {
+    if (!api.native) {
+      set({ error: '网页预览模式不支持基于本地报告开启会话' })
+      return false
+    }
+    const created = await get().createSession({ title: fileName }, api)
+    if (!created) return false
+    try {
+      const meta = await api.attachExportToSession(relPath, created.id)
+      set({
+        stagedMentions: [],
+        stagedImages: [
+          {
+            attachmentId: meta.id,
+            kind: meta.kind,
+            mimeType: meta.mimeType,
+            ...(meta.name ? { name: meta.name } : { name: fileName }),
+            byteSize: meta.byteSize,
+          },
+        ],
+        ...(prompt ? { pendingPromptText: prompt } : {}),
+      })
+      return true
+    } catch (error) {
+      set({ error: formatAssistantError(error) })
+      return false
+    }
+  },
+
+  async launchPlaybookPrompt(prompt, opts, api = assistantApi) {
+    const clean = prompt.trim()
+    if (!clean) return false
+    if (!api.native) {
+      set({ pendingPromptText: clean })
+      return false
+    }
+    const created = await get().createSession(
+      opts?.title ? { title: opts.title } : {},
+      api,
+    )
+    if (!created) return false
+    if (opts?.sendImmediately) {
+      await get().sendMessage(clean, {}, api)
+    } else {
+      set({ pendingPromptText: clean })
+    }
+    return true
   },
 
   async selectSession(sessionId, api = assistantApi) {
@@ -734,6 +825,10 @@ export const useAssistant = create<AssistantStoreState>((set, get) => ({
             ...state.pendingApprovalsBySession,
             [sessionId]: detail.pendingApprovals,
           },
+          planBySession: {
+            ...state.planBySession,
+            [sessionId]: detail.plan ?? [],
+          },
         }
       })
     } catch (error) {
@@ -768,9 +863,11 @@ export const useAssistant = create<AssistantStoreState>((set, get) => ({
       const nextMessages = { ...state.messagesBySession }
       const nextLeaves = { ...state.activeLeafBySession }
       const nextApprovals = { ...state.pendingApprovalsBySession }
+      const nextPlans = { ...state.planBySession }
       delete nextMessages[sessionId]
       delete nextLeaves[sessionId]
       delete nextApprovals[sessionId]
+      delete nextPlans[sessionId]
       const isDeletedStreaming = state.streamingSessionId === sessionId
       return {
         sessions: remaining,
@@ -778,6 +875,7 @@ export const useAssistant = create<AssistantStoreState>((set, get) => ({
         messagesBySession: nextMessages,
         activeLeafBySession: nextLeaves,
         pendingApprovalsBySession: nextApprovals,
+        planBySession: nextPlans,
         ...(isDeletedStreaming
           ? {
               activeRunId: null,
@@ -860,15 +958,25 @@ export const useAssistant = create<AssistantStoreState>((set, get) => ({
             mention,
           }),
         ),
-        ...stagedImages.map(
-          (img, idx): AssistantMessagePart => ({
+        ...stagedImages.map((att, idx): AssistantMessagePart => {
+          if (att.kind === 'file') {
+            return {
+              type: 'file_ref',
+              id: `${response.userMessageId}-file-${idx}`,
+              attachmentId: att.attachmentId,
+              mimeType: att.mimeType as AssistantFileMimeType,
+              byteSize: att.byteSize,
+              ...(att.name ? { name: att.name } : {}),
+            }
+          }
+          return {
             type: 'image_ref',
             id: `${response.userMessageId}-img-${idx}`,
-            attachmentId: img.attachmentId,
-            mimeType: img.mimeType,
-            ...(img.name ? { name: img.name } : {}),
-          }),
-        ),
+            attachmentId: att.attachmentId,
+            mimeType: att.mimeType as AssistantImageMimeType,
+            ...(att.name ? { name: att.name } : {}),
+          }
+        }),
         ...(clean
           ? [
               {
@@ -1159,6 +1267,20 @@ export const useAssistant = create<AssistantStoreState>((set, get) => ({
                   },
                 ],
               })),
+            },
+          }
+        case 'plan_updated':
+          return {
+            planBySession: {
+              ...state.planBySession,
+              [event.sessionId]: event.steps,
+            },
+          }
+        case 'subagent_progress':
+          return {
+            subagentTasksByToolCall: {
+              ...state.subagentTasksByToolCall,
+              [event.toolCallId]: event.tasks,
             },
           }
         case 'human_takeover_required':

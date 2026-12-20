@@ -2,44 +2,33 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::dto::*;
-use super::service::{
-    AgentService, browser_error, parse_window, validate_listing_product, validate_settings,
-};
+use super::service::{AgentService, browser_error, parse_window, validate_listing_product};
 use super::sql::read_u64;
-use super::{AgentResult, host_error, invalid, storage_error};
-use crate::core::plugin_host::manifest::Capability;
+use super::{AgentResult, invalid, storage_error};
 
 impl AgentService {
     pub fn preflight(&self, input: BatchCreateInput) -> AgentResult<Value> {
         validate_create(&input)?;
         let mut checks = Vec::new();
-        let settings = self
-            .host()
-            .and_then(|host| {
-                host.call(
-                    "studio.sales-agent",
-                    Capability::SalesAgent,
-                    "salesAgent.settings.get",
-                    json!({}),
-                    std::time::Duration::from_secs(20),
-                )
-                .map_err(host_error)
-            })
-            .and_then(|reply| validate_settings(&reply["settings"]));
+        let is_patrol_preset = matches!(input.preset, Preset::InspectAccounts | Preset::Warmup);
+        let settings = self.resolve_effective_settings(is_patrol_preset);
         checks.push(check(
             None,
             None,
             "SETTINGS",
             settings.is_ok(),
             "settings",
-            if settings.is_ok() {
-                "已保存的模型与执行设置有效"
-            } else {
-                "请补全模型与执行设置"
+            match &settings {
+                Ok(_) if is_patrol_preset => {
+                    "已就绪（巡店与零暴露预热可直接运行；需要 AI 时自动复用主项目 AI 设置）"
+                }
+                Ok(_) => "已直接复用主项目「设置 → AI 助手」中的默认模型与执行设置",
+                Err(err) => err.message.as_str(),
             },
         ));
         let mut total_bytes = 0u64;
         let mut payload_budget = true;
+        let mut account_ids = std::collections::HashSet::new();
         let mut identities = std::collections::HashSet::new();
         for assignment in &input.assignments {
             let window = self
@@ -59,18 +48,43 @@ impl AgentService {
                     )
             });
             let allow_blocked = matches!(input.preset, Preset::InspectAccounts | Preset::Warmup);
-            let mut account_ready = account
-                .as_ref()
-                .is_ok_and(|(a, _)| allow_blocked || a["status"] != "blocked");
-            let identity = account
-                .as_ref()
-                .ok()
-                .and_then(|(a, _)| a["platformUserId"].as_str());
-            if let Some(identity) = identity
-                && !identities.insert(identity.trim_start_matches('0').to_owned())
-            {
-                account_ready = false;
-            }
+            let (account_ready, account_message) = match &account {
+                Err(err) => (false, format!("账号绑定核对失败：{}", err.message)),
+                Ok((a, _)) => {
+                    let blocked = !allow_blocked && a["status"] == "blocked";
+                    let dup_account = a["accountId"]
+                        .as_str()
+                        .is_some_and(|id| !account_ids.insert(id.to_owned()));
+                    let dup_identity = a["platformUserId"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .is_some_and(|uid| {
+                            !identities.insert(uid.trim_start_matches('0').to_owned())
+                        });
+                    if blocked {
+                        (
+                            false,
+                            "关联账号已封禁（blocked），不允许执行此任务".to_owned(),
+                        )
+                    } else if dup_account || dup_identity {
+                        (
+                            false,
+                            "同批次存在多个 Profile 绑定了相同的账号或平台身份".to_owned(),
+                        )
+                    } else if a["platformUserId"].is_null() {
+                        (
+                            true,
+                            "已绑定账号；首次执行将由 Agent 自动识别平台 ID 与主页并回写账号池"
+                                .to_owned(),
+                        )
+                    } else {
+                        (
+                            true,
+                            "已保存的账号身份有效；启动浏览器后再核对在线登录状态".to_owned(),
+                        )
+                    }
+                }
+            };
             checks.push(check(
                 Some(&assignment.window_id),
                 None,
@@ -89,11 +103,7 @@ impl AgentService {
                 "ACCOUNT_BINDING",
                 account_ready,
                 "account",
-                if account_ready {
-                    "已保存的账号身份有效；启动浏览器后再核对在线登录状态"
-                } else {
-                    "请绑定有效账号，并处理封禁或重复的账号身份"
-                },
+                &account_message,
             ));
             let mut products = Vec::new();
             for id in &assignment.product_ids {

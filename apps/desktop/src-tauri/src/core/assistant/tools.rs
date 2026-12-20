@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use uuid::Uuid;
 
 use crate::core::agent::AgentService;
 use crate::core::agent::dto::{BatchGetInput, ControlAction, ControlInput, EventsInput, PageInput};
@@ -10,16 +11,25 @@ use crate::core::automation::AutomationService;
 use crate::core::browser::lease::{
     DEFAULT_ASSISTANT_LEASE_IDLE_TIMEOUT, LeaseOwnerKind, ProfileAutomationLeaseRegistry,
 };
-use crate::core::browser::provider::{BrowserProviderId, ProxyMode, WindowState};
-use crate::core::browser::proxy_library::ProxyLibrary;
+use crate::core::browser::provider::{BrowserError, BrowserProviderId, ProxyMode, WindowState};
+use crate::core::browser::proxy_library::{
+    ProxyEntry, ProxyKind, ProxyLibrary, bulk_parse as bulk_parse_proxies,
+};
 use crate::core::group_store::{FolderAppearance, GroupStore};
+use crate::core::payment_verify::{self, PaymentGateway};
 use crate::core::plugin_host::PluginHost;
 use crate::core::plugin_host::manifest::Capability;
 use crate::core::plugin_service::{self, CallInput};
+use crate::core::profile_templates::{self, ProfileTemplateSettings, SaveProfileTemplateInput};
 use crate::core::script_tasks::{ScriptRunRequest, ScriptTaskService};
-use crate::core::window_service::{CreateWindowInput, MoveWindowsGroupInput, WindowService};
+use crate::core::shardbrowser_bookmarks::{self, Bookmark};
+use crate::core::shardbrowser_extensions::{self, ExtensionEntry};
+use crate::core::shardbrowser_profiles::{ClearLocalDataOptions, Cookie as ProfileCookie};
+use crate::core::window_service::{
+    CreateWindowInput, MoveWindowsGroupInput, UpdateWindowInput, WindowService,
+};
 use crate::core::window_store::WindowSettings;
-use crate::core::workbench_tags::TagLibrary;
+use crate::core::workbench_tags::{Tag, TagLibrary};
 use crate::core::workbench_trash;
 
 use super::dto::{AssistantError, AssistantResult};
@@ -35,6 +45,7 @@ pub struct WorkbenchTools {
     pub sales_agent: Option<Arc<AgentService>>,
     pub raccoon_db_path: PathBuf,
     pub shard_motion_path: Option<PathBuf>,
+    pub app_handle: Option<tauri::AppHandle>,
 }
 
 #[derive(Debug, Clone)]
@@ -86,7 +97,65 @@ fn string_vec(args: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn redact_proxy_entry(entry: &crate::core::browser::proxy_library::ProxyEntry) -> Value {
+fn optional_string_vec(args: &Value, key: &str) -> Option<Vec<String>> {
+    args.get(key).and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+}
+
+fn parse_port_opt(args: &Value, key: &str) -> AssistantResult<Option<u16>> {
+    let Some(val) = args.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let parsed = if let Some(n) = val.as_u64() {
+        u16::try_from(n).ok()
+    } else if let Some(s) = val.as_str() {
+        s.trim().parse::<u16>().ok()
+    } else {
+        None
+    };
+    match parsed {
+        Some(port) if port > 0 => Ok(Some(port)),
+        _ => Err(AssistantError::new(
+            "invalid_args",
+            format!("参数 `{key}` 必须是 1 至 65535 之间的有效端口号"),
+        )),
+    }
+}
+
+fn parse_proxy_kind(raw: &str) -> AssistantResult<ProxyKind> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "http" => Ok(ProxyKind::Http),
+        "https" => Ok(ProxyKind::Https),
+        "socks5" | "socks5h" => Ok(ProxyKind::Socks5),
+        other => Err(AssistantError::new(
+            "invalid_args",
+            format!("不支持的代理协议 `{other}`，可选值：http、https、socks5"),
+        )),
+    }
+}
+
+fn parse_proxy_mode(raw: &str) -> AssistantResult<ProxyMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "direct" => Ok(ProxyMode::Direct),
+        "manual" => Ok(ProxyMode::Manual),
+        "provider" => Ok(ProxyMode::Provider),
+        other => Err(AssistantError::new(
+            "invalid_args",
+            format!("不支持的代理模式 `{other}`，可选值：direct、manual、provider"),
+        )),
+    }
+}
+
+fn redact_proxy_entry(entry: &ProxyEntry) -> Value {
     json!({
         "id": entry.id,
         "name": entry.name,
@@ -99,9 +168,29 @@ fn redact_proxy_entry(entry: &crate::core::browser::proxy_library::ProxyEntry) -
     })
 }
 
+fn summarize_extension_entry(entry: &ExtensionEntry) -> Value {
+    json!({
+        "id": entry.id,
+        "name": entry.name,
+        "version": entry.version,
+        "description": entry.description,
+        "sizeBytes": entry.size_bytes,
+        "addedAt": entry.added_at,
+        "source": entry.source,
+        "autoAdd": entry.auto_add,
+        "folderIds": entry.folder_ids,
+    })
+}
+
 impl WorkbenchTools {
+    fn emit_store_changed(&self, kind: &str) {
+        if let Some(app) = &self.app_handle {
+            let _ = tauri::Emitter::emit(app, "store-changed", kind);
+        }
+    }
+
     pub fn tool_definitions(&self) -> Vec<Value> {
-        vec![
+        let mut defs = vec![
             json!({
                 "name": "list_connections",
                 "description": "List all configured Raccoon browser Workspace connections with providerId, enabled status, and capabilities.",
@@ -143,18 +232,127 @@ impl WorkbenchTools {
             }),
             json!({
                 "name": "create_profile",
-                "description": "Create a new browser Profile in the given Workspace connectionId with optional proxyId, folderId, and note.",
+                "description": "Create a new browser Profile in the given Workspace connectionId with optional proxyId (saved library proxy), inline proxy URL, folderId, tagIds, extensionIds, color, pinned, note, and startup settings.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["connectionId", "name"],
                     "properties": {
                         "connectionId": { "type": "string" },
                         "name": { "type": "string" },
-                        "proxyId": { "type": "string" },
+                        "proxyId": { "type": "string", "description": "Saved global proxy library ID" },
+                        "proxy": { "type": "string", "description": "Inline proxy URL (e.g. socks5://user:pass@host:port) if not using proxyId" },
+                        "proxyMode": { "type": "string", "enum": ["direct", "manual", "provider"] },
                         "folderId": { "type": "string" },
+                        "tagIds": { "type": "array", "items": { "type": "string" } },
+                        "extensionIds": { "type": "array", "items": { "type": "string" } },
                         "note": { "type": "string" },
-                        "color": { "type": "string" },
-                        "pinned": { "type": "boolean" }
+                        "color": { "type": "string", "description": "Hex color #rgb or #rrggbb" },
+                        "pinned": { "type": "boolean" },
+                        "temporary": { "type": "boolean" },
+                        "kernelVersion": { "type": "string" },
+                        "startUrl": { "type": "string" },
+                        "timezone": { "type": "string" },
+                        "locale": { "type": "string" },
+                        "viewport": { "type": "string" },
+                        "extraLaunchArgs": { "type": "string" }
+                    }
+                }
+            }),
+            json!({
+                "name": "update_profile",
+                "description": "Update an existing stopped Profile's configuration (name, proxyId/proxy/clearProxy, folderId, tagIds, extensionIds, color, pinned, note, startUrl, timezone, locale, viewport, extraLaunchArgs) while preserving its immutable fingerprint identity.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "profileId"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "profileId": { "type": "string" },
+                        "name": { "type": "string" },
+                        "note": { "type": "string" },
+                        "color": { "type": "string", "description": "Hex color #rgb/#rrggbb, or empty string to clear" },
+                        "pinned": { "type": "boolean" },
+                        "folderId": { "type": "string", "description": "Target Folder ID, or empty string to move back to root" },
+                        "tagIds": { "type": "array", "items": { "type": "string" } },
+                        "extensionIds": { "type": "array", "items": { "type": "string" } },
+                        "proxyMode": { "type": "string", "enum": ["direct", "manual", "provider"] },
+                        "proxyId": { "type": "string" },
+                        "proxy": { "type": "string", "description": "Inline proxy URL (e.g. socks5://user:pass@host:port)" },
+                        "clearProxy": { "type": "boolean", "description": "Switch to direct mode and clear bound proxy" },
+                        "startUrl": { "type": "string" },
+                        "timezone": { "type": "string" },
+                        "locale": { "type": "string" },
+                        "viewport": { "type": "string" },
+                        "extraLaunchArgs": { "type": "string" }
+                    }
+                }
+            }),
+            json!({
+                "name": "set_profile_color",
+                "description": "Set or clear the color tag (#rgb or #rrggbb) on a Profile (works even while running).",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "profileId"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "profileId": { "type": "string" },
+                        "color": { "type": "string", "description": "Hex color #rgb or #rrggbb; omit or pass empty string to clear" }
+                    }
+                }
+            }),
+            json!({
+                "name": "inspect_profile_cookies",
+                "description": "Inspect saved Cookie summary (domain counts and cookie names only, NEVER secret cookie values) for a ShardBrowser or BitBrowser Profile.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "profileId"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "profileId": { "type": "string" }
+                    }
+                }
+            }),
+            json!({
+                "name": "import_profile_cookies",
+                "description": "High-risk (L2 approval required): import Cookie objects into a ShardBrowser or BitBrowser Profile.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "profileId", "cookies"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "profileId": { "type": "string" },
+                        "cookies": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["domain", "name", "value"],
+                                "properties": {
+                                    "domain": { "type": "string" },
+                                    "name": { "type": "string" },
+                                    "value": { "type": "string" },
+                                    "path": { "type": "string" },
+                                    "expires": { "type": "number" },
+                                    "secure": { "type": "boolean" },
+                                    "http_only": { "type": "boolean" },
+                                    "same_site": { "type": "string" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            json!({
+                "name": "clear_profile_local_data",
+                "description": "High-risk (L2 approval required): clear selected local browser data (cookies, cache, siteData, history) for a stopped ShardBrowser Profile while preserving fingerprint identity, bookmarks, extensions, preferences and Local State. At least one category must be true.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "profileId"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "profileId": { "type": "string" },
+                        "cookies": { "type": "boolean" },
+                        "cache": { "type": "boolean" },
+                        "siteData": { "type": "boolean" },
+                        "history": { "type": "boolean" }
                     }
                 }
             }),
@@ -285,7 +483,25 @@ impl WorkbenchTools {
                     "properties": {
                         "connectionId": { "type": "string" },
                         "name": { "type": "string" },
-                        "note": { "type": "string" }
+                        "note": { "type": "string" },
+                        "color": { "type": "string", "enum": ["blue", "violet", "magenta", "red", "orange", "yellow", "green", "sky"] },
+                        "icon": { "type": "string", "enum": ["folder", "briefcase", "cart", "megaphone", "people", "globe", "star", "code", "game", "wallet", "mail", "rocket"] }
+                    }
+                }
+            }),
+            json!({
+                "name": "update_folder",
+                "description": "Rename or update note, color, or icon of an existing Folder in a Workspace connectionId.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "folderId"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "folderId": { "type": "string" },
+                        "name": { "type": "string" },
+                        "note": { "type": "string" },
+                        "color": { "type": "string", "description": "blue|violet|magenta|red|orange|yellow|green|sky, or empty string to clear" },
+                        "icon": { "type": "string", "enum": ["folder", "briefcase", "cart", "megaphone", "people", "globe", "star", "code", "game", "wallet", "mail", "rocket"] }
                     }
                 }
             }),
@@ -311,6 +527,32 @@ impl WorkbenchTools {
                 }
             }),
             json!({
+                "name": "save_tag",
+                "description": "Create or update a Tag in a Workspace connectionId.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "name"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "tagId": { "type": "string", "description": "Existing tag ID when updating; omit to create a new tag" },
+                        "name": { "type": "string" },
+                        "color": { "type": "string", "enum": ["blue", "violet", "magenta", "red", "orange", "yellow", "green", "sky"] }
+                    }
+                }
+            }),
+            json!({
+                "name": "delete_tag",
+                "description": "Delete a Tag from a Workspace connectionId (also detaches it from Profiles).",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "tagId"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "tagId": { "type": "string" }
+                    }
+                }
+            }),
+            json!({
                 "name": "assign_tags",
                 "description": "Assign tagIds to a Profile in a Workspace.",
                 "inputSchema": {
@@ -329,6 +571,61 @@ impl WorkbenchTools {
                 "inputSchema": { "type": "object", "properties": {} }
             }),
             json!({
+                "name": "save_proxy",
+                "description": "Add a new proxy to the global proxy library or update an existing one by id. Accepts either structured fields (kind, host, port, username, password) OR a single-line url/raw string (e.g. socks5://user:pass@host:port or host:port:user:pass). Optionally sets rotationUrl and runs an immediate exit-IP test.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "Existing proxyId when updating; omit when adding" },
+                        "url": { "type": "string", "description": "Single-line proxy URL or host:port:user:pass string" },
+                        "kind": { "type": "string", "enum": ["http", "https", "socks5"], "description": "Protocol (default socks5 when omitted)" },
+                        "host": { "type": "string" },
+                        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                        "name": { "type": "string" },
+                        "username": { "type": "string" },
+                        "password": { "type": "string" },
+                        "country": { "type": "string" },
+                        "notes": { "type": "string" },
+                        "rotationUrl": { "type": "string", "description": "Optional HTTP(S) Change IP rotation webhook URL" },
+                        "dedup": { "type": "boolean", "description": "Reuse identical existing endpoint if present (default true)" },
+                        "testAfterSave": { "type": "boolean", "description": "Run exit-IP and latency test immediately after saving" }
+                    }
+                }
+            }),
+            json!({
+                "name": "bulk_import_proxies",
+                "description": "Parse and bulk import newline-separated proxy lines (scheme://user:pass@host:port or host:port:user:pass, optional `  # name`) into the global proxy library with automatic deduplication.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["text"],
+                    "properties": {
+                        "text": { "type": "string", "description": "Newline-separated proxy lines" },
+                        "defaultKind": { "type": "string", "enum": ["http", "https", "socks5"], "description": "Fallback protocol for lines without scheme:// (default socks5)" }
+                    }
+                }
+            }),
+            json!({
+                "name": "delete_proxy",
+                "description": "Delete a saved proxy from the global proxy library (refused by backend if still bound to any Profile).",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["proxyId"],
+                    "properties": { "proxyId": { "type": "string" } }
+                }
+            }),
+            json!({
+                "name": "set_proxy_rotation_url",
+                "description": "Set or clear the HTTP(S) Change IP rotation webhook URL for a saved global proxy.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["proxyId"],
+                    "properties": {
+                        "proxyId": { "type": "string" },
+                        "url": { "type": "string", "description": "HTTP(S) rotation link; omit or pass empty string to clear" }
+                    }
+                }
+            }),
+            json!({
                 "name": "proxy_usage",
                 "description": "Inspect which Profiles reference each saved global proxy.",
                 "inputSchema": { "type": "object", "properties": {} }
@@ -343,12 +640,228 @@ impl WorkbenchTools {
                 }
             }),
             json!({
+                "name": "proxy_test_history",
+                "description": "Read historical exit-IP and latency test snapshots of a saved global proxy.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["proxyId"],
+                    "properties": { "proxyId": { "type": "string" } }
+                }
+            }),
+            json!({
                 "name": "change_proxy_ip",
                 "description": "Trigger the configured Change IP rotation URL for a saved global proxy.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["proxyId"],
                     "properties": { "proxyId": { "type": "string" } }
+                }
+            }),
+            json!({
+                "name": "verify_payment_proxies",
+                "description": "Check whether 1 to 50 saved global proxies can reach Stripe/PayPal payment gateway endpoints without proxy-layer blocks (HTTP 403 / SOCKS5 ruleset refusal).",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["proxyIds"],
+                    "properties": {
+                        "proxyIds": { "type": "array", "items": { "type": "string" } },
+                        "gateway": { "type": "string", "enum": ["stripe", "paypal", "all"] }
+                    }
+                }
+            }),
+            json!({
+                "name": "verify_payment_profile",
+                "description": "Verify payment gateway (Stripe/PayPal) reachability for a Profile using fast proxy probe or live CDP Stripe Element check.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "profileId"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "profileId": { "type": "string" },
+                        "gateway": { "type": "string", "enum": ["stripe", "paypal", "all"] },
+                        "mode": { "type": "string", "enum": ["fast", "live"] }
+                    }
+                }
+            }),
+            // ── Managed Extension Library (ShardBrowser / CloakBrowser / AliasMode) ──
+            json!({
+                "name": "list_extensions",
+                "description": "List Chrome extensions installed in the managed Extension Library for a Chromium-compatible Workspace connectionId (ShardBrowser, CloakBrowser, AliasMode).",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId"],
+                    "properties": { "connectionId": { "type": "string" } }
+                }
+            }),
+            json!({
+                "name": "import_extension_from_url",
+                "description": "Download, verify (CRX3), unpack, and add a Chrome extension into the Extension Library from a Chrome Web Store URL, a 32-character Chrome Web Store extension ID, or a direct .crx/.zip HTTPS URL.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "url"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "url": { "type": "string", "description": "Chrome Web Store URL, 32-char extension ID, or direct .crx/.zip HTTPS URL" },
+                        "separate": { "type": "boolean", "description": "Install as a separate copy even if the same extension already exists (default false)" },
+                        "autoAdd": { "type": "boolean", "description": "If true, automatically enable auto-add for newly created Profiles in this Workspace" },
+                        "folderIds": { "type": "array", "items": { "type": "string" }, "description": "Optional Folder IDs to bind this extension to immediately" },
+                        "applyExisting": { "type": "boolean", "description": "When folderIds is provided, also attach to stopped Profiles in those Folders (default true)" }
+                    }
+                }
+            }),
+            json!({
+                "name": "import_extension_from_path",
+                "description": "Import a Chrome extension into the Extension Library from an absolute local path to an unpacked extension directory, .crx file, or .zip archive.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "path"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "path": { "type": "string", "description": "Absolute local file/directory path" },
+                        "separate": { "type": "boolean" },
+                        "autoAdd": { "type": "boolean" }
+                    }
+                }
+            }),
+            json!({
+                "name": "set_extension_auto_add",
+                "description": "Enable or disable auto-adding an extension to newly created Profiles in the given Workspace connectionId.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "extensionId", "autoAdd"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "extensionId": { "type": "string" },
+                        "autoAdd": { "type": "boolean" }
+                    }
+                }
+            }),
+            json!({
+                "name": "set_extension_folders",
+                "description": "Bind an extension to specific Folder IDs in the Workspace (pass empty folderIds to clear) and optionally apply to existing stopped Profiles in those Folders.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "extensionId", "folderIds"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "extensionId": { "type": "string" },
+                        "folderIds": { "type": "array", "items": { "type": "string" } },
+                        "applyExisting": { "type": "boolean" }
+                    }
+                }
+            }),
+            json!({
+                "name": "check_extension_updates",
+                "description": "Check Chrome Web Store for available updates on linked extensions in the Extension Library.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId"],
+                    "properties": { "connectionId": { "type": "string" } }
+                }
+            }),
+            json!({
+                "name": "update_extension",
+                "description": "Download and apply an update for a Chrome Web Store-linked extension in the Extension Library.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "extensionId"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "extensionId": { "type": "string" },
+                        "confirmed": { "type": "boolean", "description": "Set true only after user confirms expanded extension permissions" }
+                    }
+                }
+            }),
+            json!({
+                "name": "delete_extension",
+                "description": "Remove an extension from the Extension Library (refused if used by running or password-locked Profiles).",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "extensionId"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "extensionId": { "type": "string" }
+                    }
+                }
+            }),
+            // ── Managed Bookmarks Library ──
+            json!({
+                "name": "list_bookmarks",
+                "description": "List managed Bookmarks configured for a Chromium-compatible Workspace connectionId.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId"],
+                    "properties": { "connectionId": { "type": "string" } }
+                }
+            }),
+            json!({
+                "name": "save_bookmark",
+                "description": "Create or update a managed Bookmark in a Chromium-compatible Workspace connectionId.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "title", "url"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "bookmarkId": { "type": "string", "description": "Existing bookmark ID when editing; omit when creating" },
+                        "title": { "type": "string" },
+                        "url": { "type": "string" },
+                        "folder": { "type": "string", "description": "Optional Workspace Folder name/ID scope; omit or empty for all Profiles" },
+                        "root": { "type": "string", "enum": ["", "bookmark_bar", "other", "synced"] },
+                        "path": { "type": "array", "items": { "type": "string" }, "description": "Optional nested Chrome bookmark folder path" }
+                    }
+                }
+            }),
+            json!({
+                "name": "delete_bookmark",
+                "description": "Delete a managed Bookmark from a Workspace connectionId.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "bookmarkId"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "bookmarkId": { "type": "string" }
+                    }
+                }
+            }),
+            // ── Profile Templates ──
+            json!({
+                "name": "list_profile_templates",
+                "description": "List saved Profile Templates in a Workspace connectionId.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId"],
+                    "properties": { "connectionId": { "type": "string" } }
+                }
+            }),
+            json!({
+                "name": "save_profile_template",
+                "description": "Create or update a reusable Profile Template in a Workspace connectionId.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "name"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "templateId": { "type": "string" },
+                        "name": { "type": "string" },
+                        "isDefault": { "type": "boolean" },
+                        "folderId": { "type": "string" },
+                        "tagIds": { "type": "array", "items": { "type": "string" } },
+                        "sourcePresetId": { "type": "string" },
+                        "sourceOs": { "type": "string", "enum": ["macOS", "Windows", "Linux", "Android"] },
+                        "settings": { "type": "object", "description": "Optional ProfileTemplateSettings fields (timezone, language, webrtc, proxyId, color, extensions, etc.)" }
+                    }
+                }
+            }),
+            json!({
+                "name": "delete_profile_template",
+                "description": "Delete a Profile Template from a Workspace connectionId.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["connectionId", "templateId"],
+                    "properties": {
+                        "connectionId": { "type": "string" },
+                        "templateId": { "type": "string" }
+                    }
                 }
             }),
             json!({
@@ -498,7 +1011,7 @@ impl WorkbenchTools {
             }),
             json!({
                 "name": "workbench_navigate",
-                "description": "Ask the Raccoon desktop UI to navigate to a page, open a Profile Peek, Proxy Peek, or Sales Agent batch.",
+                "description": "Ask the Raccoon desktop UI to navigate to a page (profiles, proxies, extensions, bookmarks, trash, automation, plugins, settings), open a Profile Peek, Proxy Peek, Settings tab, or Sales Agent batch.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["intent"],
@@ -510,7 +1023,7 @@ impl WorkbenchTools {
                         "connectionId": { "type": "string" },
                         "profileId": { "type": "string" },
                         "proxyId": { "type": "string" },
-                        "section": { "type": "string" },
+                        "section": { "type": "string", "description": "e.g. profiles, proxies, extensions, bookmarks, trash, automation, plugins" },
                         "batchId": { "type": "string" },
                         "tab": { "type": "string" }
                     }
@@ -786,7 +1299,44 @@ impl WorkbenchTools {
                     }
                 }
             }),
-        ]
+        ];
+        defs.extend(super::p0_p2::p0_p2_tool_definitions());
+        defs
+    }
+
+    pub async fn needs_browser_restart_for_control(
+        &self,
+        connection_id: &str,
+        profile_id: &str,
+    ) -> bool {
+        let windows = Arc::clone(&self.windows);
+        let cid = connection_id.to_string();
+        let pid = profile_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            let Ok(profile) = windows.get_summary(&cid, &pid) else {
+                return false;
+            };
+            if profile.state != WindowState::Running {
+                return false;
+            }
+            let is_alias_firefox = profile.provider_id == BrowserProviderId::AliasMode
+                && profile
+                    .settings
+                    .alias_engine
+                    .as_deref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("firefox"));
+            if profile.provider_id == BrowserProviderId::Camoufox || is_alias_firefox {
+                return false;
+            }
+            let has_cdp = windows
+                .cdp_info(&cid, &pid)
+                .ok()
+                .map(|info| info.web_socket_debugger_url)
+                .is_some_and(|u| !u.is_empty());
+            !has_cdp
+        })
+        .await
+        .unwrap_or(false)
     }
 
     pub async fn ensure_browser_cdp_lease(
@@ -814,7 +1364,7 @@ impl WorkbenchTools {
         if profile.provider_id == BrowserProviderId::Camoufox || is_alias_firefox {
             return Err(AssistantError::new(
                 "cdp_unsupported",
-                "该 Profile 使用 Firefox/Camoufox 内核，当前不支持 Chromium CDP 网页直控",
+                "该浏览器环境使用 Firefox/Camoufox 内核，暂不支持由助手自动操作网页",
             ));
         }
 
@@ -843,7 +1393,7 @@ impl WorkbenchTools {
                     .filter(|u| !u.is_empty())
             })
             .await
-            .map_err(|_| AssistantError::new("task_join", "读取 CDP 端点任务中断"))?
+            .map_err(|_| AssistantError::new("task_join", "连接浏览器页面任务中断"))?
         };
 
         let (cdp_ws_url, reused_cdp) = if let Some(ws) = existing_cdp {
@@ -853,7 +1403,7 @@ impl WorkbenchTools {
                 .release(profile_id, LeaseOwnerKind::Assistant, session_id);
             return Err(AssistantError::new(
                 "manual_running_no_cdp",
-                "该 Profile 当前为手动运行且未开启受控 CDP 调试端口。请调用 `browser_restart_for_cdp` 请求用户批准后再重启开启调试通道。",
+                "该浏览器窗口目前是手动打开的，助手暂时无法直接操作里面的网页，需要重新打开一次窗口后才能继续。",
             ));
         } else {
             let windows = Arc::clone(&self.windows);
@@ -889,7 +1439,7 @@ impl WorkbenchTools {
                         .release(profile_id, LeaseOwnerKind::Assistant, session_id);
                     return Err(AssistantError::new(
                         "cdp_unavailable",
-                        "浏览器已启动但未返回可用的 CDP 调试地址",
+                        "浏览器已打开，但暂时无法建立页面控制连接，请稍后重试",
                     ));
                 }
                 Err(err) => {
@@ -1052,36 +1602,64 @@ impl WorkbenchTools {
                 let conn_id = require_str(args, "connectionId")?.to_string();
                 let name = require_str(args, "name")?.to_string();
                 let proxy_id = optional_str(args, "proxyId").map(str::to_string);
+                let inline_proxy = optional_str(args, "proxy").map(str::to_string);
+                if proxy_id.is_some() && inline_proxy.is_some() {
+                    return Err(AssistantError::new(
+                        "invalid_args",
+                        "不能同时指定 `proxyId` 和内联 `proxy`，请二选一",
+                    ));
+                }
+                let proxy_mode = match optional_str(args, "proxyMode") {
+                    Some(raw) => parse_proxy_mode(raw)?,
+                    None if proxy_id.is_some() || inline_proxy.is_some() => ProxyMode::Manual,
+                    None => ProxyMode::Direct,
+                };
                 let folder_id = optional_str(args, "folderId").map(str::to_string);
                 let color = optional_str(args, "color").map(str::to_string);
                 let pinned = args.get("pinned").and_then(Value::as_bool);
-                let note = optional_str(args, "note").unwrap_or("").to_string();
-                let settings = WindowSettings {
-                    note,
+                let temporary = args
+                    .get("temporary")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let tag_ids = optional_string_vec(args, "tagIds");
+                let extension_ids = optional_string_vec(args, "extensionIds");
+                let kernel_version = optional_str(args, "kernelVersion").map(str::to_string);
+                let mut settings = WindowSettings {
+                    note: optional_str(args, "note").unwrap_or("").to_string(),
                     ..WindowSettings::default()
                 };
-                let proxy_mode = if proxy_id.is_some() {
-                    ProxyMode::Manual
-                } else {
-                    ProxyMode::Direct
-                };
+                if let Some(v) = optional_str(args, "startUrl") {
+                    settings.start_url = v.to_string();
+                }
+                if let Some(v) = optional_str(args, "timezone") {
+                    settings.timezone = v.to_string();
+                }
+                if let Some(v) = optional_str(args, "locale") {
+                    settings.locale = v.to_string();
+                }
+                if let Some(v) = optional_str(args, "viewport") {
+                    settings.viewport = v.to_string();
+                }
+                if let Some(v) = optional_str(args, "extraLaunchArgs") {
+                    settings.extra_launch_args = v.to_string();
+                }
                 let input = CreateWindowInput {
                     operation_id: operation_id.to_string(),
                     connection_id: conn_id.clone(),
-                    temporary: false,
+                    temporary,
                     name,
                     color,
                     pinned,
-                    tag_ids: None,
-                    extension_ids: None,
+                    tag_ids,
+                    extension_ids,
                     proxy_mode,
-                    proxy: None,
+                    proxy: inline_proxy,
                     proxy_id,
                     proxy_plugin: None,
                     proxy_endpoint: None,
                     settings,
                     group_id: folder_id,
-                    kernel_version: None,
+                    kernel_version,
                 };
                 let windows = Arc::clone(&self.windows);
                 let created = tokio::task::spawn_blocking(move || windows.create(input))
@@ -1089,11 +1667,17 @@ impl WorkbenchTools {
                     .map_err(|_| AssistantError::new("task_join", "创建 Profile 任务中断"))?
                     .map_err(|e| AssistantError::new(e.code, e.message))?;
                 self.windows.notify_workspace_changed(&conn_id);
+                self.emit_store_changed("profiles");
                 let val = json!({
                     "id": created.id,
                     "name": created.name,
                     "connectionId": created.connection_id,
                     "state": created.state,
+                    "proxyMode": created.proxy_mode,
+                    "proxyId": created.proxy_id,
+                    "groupId": created.group_id,
+                    "tagIds": created.tag_ids,
+                    "extensionIds": created.extension_ids,
                 });
                 Ok(ToolExecutionOutput {
                     outcome: "ok".into(),
@@ -1105,6 +1689,336 @@ impl WorkbenchTools {
                         "connectionId": conn_id,
                         "profileId": created.id,
                     })),
+                })
+            }
+            "update_profile" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let profile_id = require_str(args, "profileId")?.to_string();
+                let clear_proxy = args
+                    .get("clearProxy")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let new_proxy_id = optional_str(args, "proxyId").map(str::to_string);
+                let new_inline_proxy = optional_str(args, "proxy").map(str::to_string);
+                let new_proxy_mode = optional_str(args, "proxyMode")
+                    .map(parse_proxy_mode)
+                    .transpose()?;
+                if new_proxy_id.is_some() && new_inline_proxy.is_some() {
+                    return Err(AssistantError::new(
+                        "invalid_args",
+                        "不能同时指定 `proxyId` 和内联 `proxy`，请二选一",
+                    ));
+                }
+                if clear_proxy && (new_proxy_id.is_some() || new_inline_proxy.is_some()) {
+                    return Err(AssistantError::new(
+                        "invalid_args",
+                        "不能同时设置 `clearProxy=true` 和新的代理配置",
+                    ));
+                }
+                let new_name = optional_str(args, "name").map(str::to_string);
+                let has_color = args.get("color").is_some();
+                let color_arg = if has_color {
+                    Some(
+                        args.get("color")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    )
+                } else {
+                    None
+                };
+                let new_pinned = args.get("pinned").and_then(Value::as_bool);
+                let has_folder = args.get("folderId").is_some();
+                let new_folder_id = optional_str(args, "folderId").map(str::to_string);
+                let new_tag_ids = optional_string_vec(args, "tagIds");
+                let new_extension_ids = optional_string_vec(args, "extensionIds");
+                let new_note = args.get("note").and_then(Value::as_str).map(str::to_string);
+                let new_start_url = args
+                    .get("startUrl")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string());
+                let new_timezone = args
+                    .get("timezone")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string());
+                let new_locale = args
+                    .get("locale")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string());
+                let new_viewport = args
+                    .get("viewport")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string());
+                let new_extra_launch_args = args
+                    .get("extraLaunchArgs")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string());
+
+                let windows = Arc::clone(&self.windows);
+                let conn_copy = conn_id.clone();
+                let pid_copy = profile_id.clone();
+                let updated = tokio::task::spawn_blocking(move || {
+                    let (record, current_group_id) = windows
+                        .store
+                        .get_optional_with_group(&pid_copy)
+                        .map_err(|_| BrowserError::new("storage_failed", "读取 Profile 记录失败"))?
+                        .ok_or_else(|| BrowserError::new("profile_missing", "Profile 不存在"))?;
+                    if record.binding.connection_id != conn_copy {
+                        return Err(BrowserError::new(
+                            "scope_mismatch",
+                            "Profile 不属于当前 Workspace",
+                        ));
+                    }
+                    if workbench_trash::is_trashed(&windows.store.database_path(), &pid_copy)? {
+                        return Err(BrowserError::new(
+                            "profile_trashed",
+                            "Profile 位于回收站，请先恢复",
+                        ));
+                    }
+                    if record.protected {
+                        return Err(BrowserError::new(
+                            "password_required",
+                            "Profile 已启用密码保护，请先解锁后再编辑",
+                        ));
+                    }
+                    let (proxy_mode, proxy, proxy_id, proxy_plugin, proxy_endpoint) = if clear_proxy
+                    {
+                        (ProxyMode::Direct, None, None, None, None)
+                    } else if let Some(pid) = new_proxy_id {
+                        (ProxyMode::Manual, None, Some(pid), None, None)
+                    } else if let Some(raw_proxy) = new_inline_proxy {
+                        (ProxyMode::Manual, Some(raw_proxy), None, None, None)
+                    } else if let Some(mode) = new_proxy_mode {
+                        match mode {
+                            ProxyMode::Direct | ProxyMode::Provider => {
+                                (mode, None, None, None, None)
+                            }
+                            ProxyMode::Manual | ProxyMode::Plugin => (
+                                mode,
+                                record.proxy.clone(),
+                                record.proxy_id.clone(),
+                                record.proxy_plugin.clone(),
+                                record.proxy_endpoint,
+                            ),
+                        }
+                    } else {
+                        (
+                            record.proxy_mode,
+                            record.proxy.clone(),
+                            record.proxy_id.clone(),
+                            record.proxy_plugin.clone(),
+                            record.proxy_endpoint,
+                        )
+                    };
+                    let mut settings = record.settings.clone();
+                    if let Some(note) = new_note {
+                        settings.note = note;
+                    }
+                    if let Some(start_url) = new_start_url {
+                        settings.start_url = start_url;
+                    }
+                    if let Some(timezone) = new_timezone {
+                        settings.timezone = timezone;
+                    }
+                    if let Some(locale) = new_locale {
+                        settings.locale = locale;
+                    }
+                    if let Some(viewport) = new_viewport {
+                        settings.viewport = viewport;
+                    }
+                    if let Some(extra) = new_extra_launch_args {
+                        settings.extra_launch_args = extra;
+                    }
+                    let input = UpdateWindowInput {
+                        id: pid_copy.clone(),
+                        name: new_name.unwrap_or_else(|| record.name.clone()),
+                        color: color_arg,
+                        pinned: new_pinned,
+                        tag_ids: new_tag_ids,
+                        extension_ids: new_extension_ids,
+                        proxy_mode,
+                        proxy,
+                        proxy_id,
+                        proxy_plugin,
+                        proxy_endpoint,
+                        settings,
+                        group_id: if has_folder {
+                            new_folder_id
+                        } else {
+                            current_group_id
+                        },
+                    };
+                    windows.update(input)?;
+                    windows.get_summary(&conn_copy, &pid_copy)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "更新 Profile 任务中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("profiles");
+                let val =
+                    redact_sensitive_json(&serde_json::to_value(&updated).unwrap_or(Value::Null));
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已更新 Profile「{}」({})", updated.name, updated.id),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "set_profile_color" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let profile_id = require_str(args, "profileId")?.to_string();
+                let color = optional_str(args, "color").map(str::to_string);
+                let windows = Arc::clone(&self.windows);
+                let conn_copy = conn_id.clone();
+                let pid_copy = profile_id.clone();
+                let applied = tokio::task::spawn_blocking(move || {
+                    windows.set_color(&conn_copy, &pid_copy, color.as_deref())
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "更新 Profile 颜色中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.windows.notify_workspace_changed(&conn_id);
+                self.emit_store_changed("profiles");
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: match &applied {
+                        Some(hex) => format!("已将 Profile ({profile_id}) 颜色设为 {hex}"),
+                        None => format!("已清除 Profile ({profile_id}) 的颜色标记"),
+                    },
+                    model_content: json!({ "profileId": profile_id, "color": applied }),
+                    detail: None,
+                    ui_intent: None,
+                })
+            }
+            "inspect_profile_cookies" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let profile_id = require_str(args, "profileId")?.to_string();
+                let windows = Arc::clone(&self.windows);
+                let conn_copy = conn_id.clone();
+                let pid_copy = profile_id.clone();
+                let cookies = tokio::task::spawn_blocking(move || {
+                    windows.export_profile_cookies(&conn_copy, &pid_copy)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "读取 Profile Cookie 摘要中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                let total_count = cookies.len();
+                let mut by_domain: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
+                for cookie in cookies {
+                    let entry = by_domain.entry(cookie.domain).or_insert((0, Vec::new()));
+                    entry.0 += 1;
+                    if entry.1.len() < 30 && !entry.1.contains(&cookie.name) {
+                        entry.1.push(cookie.name);
+                    }
+                }
+                let domain_count = by_domain.len();
+                let domains: Vec<Value> = by_domain
+                    .into_iter()
+                    .take(100)
+                    .map(|(domain, (count, names))| {
+                        json!({
+                            "domain": domain,
+                            "count": count,
+                            "names": names,
+                        })
+                    })
+                    .collect();
+                let val = json!({
+                    "profileId": profile_id,
+                    "totalCount": total_count,
+                    "domainCount": domain_count,
+                    "valuesStripped": true,
+                    "domains": domains,
+                });
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!(
+                        "共检出 {total_count} 条 Cookie（{domain_count} 个域名，已剥离敏感值）"
+                    ),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "import_profile_cookies" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let profile_id = require_str(args, "profileId")?.to_string();
+                let raw_cookies = args
+                    .get("cookies")
+                    .cloned()
+                    .ok_or_else(|| AssistantError::new("invalid_args", "缺少必填参数 `cookies`"))?;
+                let cookies: Vec<ProfileCookie> =
+                    serde_json::from_value(raw_cookies).map_err(|e| {
+                        AssistantError::new("invalid_args", format!("Cookie 数组格式无效: {e}"))
+                    })?;
+                if cookies.is_empty() {
+                    return Err(AssistantError::new("invalid_args", "Cookie 列表不能为空"));
+                }
+                let windows = Arc::clone(&self.windows);
+                let conn_copy = conn_id.clone();
+                let pid_copy = profile_id.clone();
+                let imported = tokio::task::spawn_blocking(move || {
+                    windows.import_profile_cookies(&conn_copy, &pid_copy, &cookies)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "导入 Profile Cookie 中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已向 Profile ({profile_id}) 导入 {imported} 条 Cookie"),
+                    model_content: json!({
+                        "profileId": profile_id,
+                        "importedCount": imported,
+                    }),
+                    detail: None,
+                    ui_intent: None,
+                })
+            }
+            "clear_profile_local_data" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let profile_id = require_str(args, "profileId")?.to_string();
+                let options = ClearLocalDataOptions {
+                    cookies: args
+                        .get("cookies")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    cache: args.get("cache").and_then(Value::as_bool).unwrap_or(false),
+                    site_data: args
+                        .get("siteData")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    history: args
+                        .get("history")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                };
+                if !options.cookies && !options.cache && !options.site_data && !options.history {
+                    return Err(AssistantError::new(
+                        "invalid_args",
+                        "请至少选择一项要清理的本地数据（cookies/cache/siteData/history）",
+                    ));
+                }
+                let windows = Arc::clone(&self.windows);
+                let conn_copy = conn_id.clone();
+                let pid_copy = profile_id.clone();
+                let opts_copy = options.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    windows.clear_profile_local_data(&conn_copy, &pid_copy, &opts_copy)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "清理 Profile 本地数据中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                let scope_text = result.cleared_scopes.join("、");
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!(
+                        "已清理 Profile ({profile_id}) 的本地数据（{scope_text}）：移除 {} 项，释放 {} 字节",
+                        result.removed_entries, result.freed_bytes
+                    ),
+                    model_content: json!(result),
+                    detail: None,
+                    ui_intent: None,
                 })
             }
             "update_profile_note" => {
@@ -1169,11 +2083,20 @@ impl WorkbenchTools {
                 let conn_check = conn_id.clone();
                 let pid_check = profile_id.clone();
                 tokio::task::spawn_blocking(move || {
-                    let _ = windows.get_summary(&conn_check, &pid_check)?;
-                    windows.start_window_with_password_options(
+                    let profile = windows.get_summary(&conn_check, &pid_check)?;
+                    let is_alias_firefox = profile.provider_id == BrowserProviderId::AliasMode
+                        && profile
+                            .settings
+                            .alias_engine
+                            .as_deref()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("firefox"));
+                    let enable_automation =
+                        profile.provider_id != BrowserProviderId::Camoufox && !is_alias_firefox;
+                    windows.start_window_with_automation_options(
                         &pid_check,
                         None,
                         false,
+                        enable_automation,
                         confirm_direct,
                     )
                 })
@@ -1352,17 +2275,15 @@ impl WorkbenchTools {
                 let conn_id = require_str(args, "connectionId")?.to_string();
                 let name = require_str(args, "name")?.to_string();
                 let note = optional_str(args, "note").unwrap_or("").to_string();
+                let appearance = FolderAppearance {
+                    color: optional_str(args, "color").map(str::to_string),
+                    icon: optional_str(args, "icon").unwrap_or("folder").to_string(),
+                };
                 let windows = Arc::clone(&self.windows);
                 let groups = self.groups.clone();
                 let conn_copy = conn_id.clone();
                 let created = tokio::task::spawn_blocking(move || {
-                    windows.create_folder(
-                        &groups,
-                        &conn_copy,
-                        &name,
-                        &note,
-                        FolderAppearance::default(),
-                    )
+                    windows.create_folder(&groups, &conn_copy, &name, &note, appearance)
                 })
                 .await
                 .map_err(|_| AssistantError::new("task_join", "创建 Folder 中断"))?
@@ -1374,6 +2295,62 @@ impl WorkbenchTools {
                     summary: format!("已创建 Folder「{}」", created.name),
                     model_content: val.clone(),
                     detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "update_folder" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let folder_id = require_str(args, "folderId")?.to_string();
+                let new_name = optional_str(args, "name").map(str::to_string);
+                let new_note = args.get("note").and_then(Value::as_str).map(str::to_string);
+                let has_color = args.get("color").is_some();
+                let new_color = optional_str(args, "color").map(str::to_string);
+                let new_icon = optional_str(args, "icon").map(str::to_string);
+                let windows = Arc::clone(&self.windows);
+                let groups = self.groups.clone();
+                let conn_copy = conn_id.clone();
+                let fid_copy = folder_id.clone();
+                let updated_name = tokio::task::spawn_blocking(move || {
+                    let existing = groups
+                        .get_for_connection(&conn_copy, &fid_copy)
+                        .map_err(|msg| BrowserError::new("folder_error", msg))?
+                        .ok_or_else(|| BrowserError::new("folder_missing", "文件夹不存在"))?;
+                    let final_name = new_name.unwrap_or_else(|| existing.name.clone());
+                    let final_note = new_note.unwrap_or_else(|| existing.note.clone());
+                    let appearance = if has_color || new_icon.is_some() {
+                        Some(FolderAppearance {
+                            color: if has_color {
+                                new_color
+                            } else {
+                                existing.color.clone()
+                            },
+                            icon: new_icon.unwrap_or_else(|| existing.icon.clone()),
+                        })
+                    } else {
+                        None
+                    };
+                    windows.update_folder(
+                        &groups,
+                        &conn_copy,
+                        &fid_copy,
+                        &final_name,
+                        &final_note,
+                        appearance,
+                    )?;
+                    Ok::<String, BrowserError>(final_name)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "更新 Folder 中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已更新 Folder「{updated_name}」({folder_id})"),
+                    model_content: json!({
+                        "folderId": folder_id,
+                        "name": updated_name,
+                        "updated": true,
+                    }),
+                    detail: None,
                     ui_intent: None,
                 })
             }
@@ -1413,6 +2390,61 @@ impl WorkbenchTools {
                     summary: format!("共读取 {} 个标签", tag_state.tags.len()),
                     model_content: val.clone(),
                     detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "save_tag" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let name = require_str(args, "name")?.to_string();
+                let color = optional_str(args, "color").unwrap_or("blue").to_string();
+                let tag_id = optional_str(args, "tagId")
+                    .or_else(|| optional_str(args, "id"))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
+                let db_path = self.raccoon_db_path.clone();
+                let conn_copy = conn_id.clone();
+                let saved = tokio::task::spawn_blocking(move || {
+                    TagLibrary::new(db_path).save(
+                        &conn_copy,
+                        Tag {
+                            id: tag_id,
+                            name,
+                            color,
+                        },
+                        None,
+                    )
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "保存标签中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.windows.notify_workspace_changed(&conn_id);
+                let val = serde_json::to_value(&saved).unwrap_or(Value::Null);
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已保存标签「{}」({})", saved.name, saved.id),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "delete_tag" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let tag_id = require_str(args, "tagId")?.to_string();
+                let db_path = self.raccoon_db_path.clone();
+                let conn_copy = conn_id.clone();
+                let tid_copy = tag_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    TagLibrary::new(db_path).delete(&conn_copy, &tid_copy)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "删除标签中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.windows.notify_workspace_changed(&conn_id);
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已删除标签 ({tag_id})"),
+                    model_content: json!({ "deleted": true, "tagId": tag_id }),
+                    detail: None,
                     ui_intent: None,
                 })
             }
@@ -1456,6 +2488,307 @@ impl WorkbenchTools {
                     ui_intent: None,
                 })
             }
+            "save_proxy" => {
+                let existing_id = optional_str(args, "id").map(str::to_string);
+                let raw_url = optional_str(args, "url")
+                    .or_else(|| optional_str(args, "raw"))
+                    .map(str::to_string);
+                let explicit_kind = optional_str(args, "kind")
+                    .map(parse_proxy_kind)
+                    .transpose()?;
+                let explicit_host = optional_str(args, "host").map(str::to_string);
+                let explicit_port = parse_port_opt(args, "port")?;
+                let explicit_name = args.get("name").and_then(Value::as_str).map(str::to_string);
+                let explicit_user = args
+                    .get("username")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let explicit_pass = args
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let explicit_country = args
+                    .get("country")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let explicit_notes = args
+                    .get("notes")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let rotation_url = optional_str(args, "rotationUrl").map(str::to_string);
+                let dedup = args.get("dedup").and_then(Value::as_bool).unwrap_or(true);
+                let test_after_save = args
+                    .get("testAfterSave")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+                let db_path = self.raccoon_db_path.clone();
+                let (saved, rotation_configured, test_snapshot, test_error) =
+                    tokio::task::spawn_blocking(move || {
+                        let lib = ProxyLibrary::new(db_path);
+                        let entry = if let Some(id) = existing_id {
+                            let mut current = lib.get(&id)?;
+                            if let Some(raw) = raw_url {
+                                let fallback = explicit_kind
+                                    .clone()
+                                    .unwrap_or_else(|| current.kind.clone());
+                                let mut parsed = bulk_parse_proxies(&raw, fallback)?;
+                                if parsed.len() != 1 {
+                                    return Err(BrowserError::new(
+                                        "invalid_config",
+                                        "单条保存仅接受 1 条代理；多条请使用 bulk_import_proxies",
+                                    ));
+                                }
+                                let item = parsed.remove(0);
+                                current.kind = item.kind;
+                                current.host = item.host;
+                                current.port = item.port;
+                                if !item.username.is_empty() || !item.password.is_empty() {
+                                    current.username = item.username;
+                                    current.password = item.password;
+                                }
+                            }
+                            if let Some(k) = explicit_kind {
+                                current.kind = k;
+                            }
+                            if let Some(h) = explicit_host {
+                                current.host = h;
+                            }
+                            if let Some(p) = explicit_port {
+                                current.port = p;
+                            }
+                            if let Some(n) = explicit_name {
+                                current.name = n;
+                            }
+                            if let Some(u) = explicit_user {
+                                current.username = u;
+                            }
+                            if let Some(pw) = explicit_pass {
+                                current.password = pw;
+                            }
+                            if let Some(c) = explicit_country {
+                                current.country = c;
+                            }
+                            if let Some(nt) = explicit_notes {
+                                current.notes = nt;
+                            }
+                            lib.save(current)?
+                        } else {
+                            let mut candidate = if let Some(raw) = raw_url {
+                                let fallback = explicit_kind.clone().unwrap_or(ProxyKind::Socks5);
+                                let mut parsed = bulk_parse_proxies(&raw, fallback)?;
+                                if parsed.len() != 1 {
+                                    return Err(BrowserError::new(
+                                        "invalid_config",
+                                        "单条保存仅接受 1 条代理；多条请使用 bulk_import_proxies",
+                                    ));
+                                }
+                                let mut item = parsed.remove(0);
+                                item.id.clear();
+                                if let Some(k) = explicit_kind {
+                                    item.kind = k;
+                                }
+                                if let Some(h) = explicit_host {
+                                    item.host = h;
+                                }
+                                if let Some(p) = explicit_port {
+                                    item.port = p;
+                                }
+                                if let Some(n) = explicit_name {
+                                    item.name = n;
+                                }
+                                if let Some(u) = explicit_user {
+                                    item.username = u;
+                                }
+                                if let Some(pw) = explicit_pass {
+                                    item.password = pw;
+                                }
+                                if let Some(c) = explicit_country {
+                                    item.country = c;
+                                }
+                                if let Some(nt) = explicit_notes {
+                                    item.notes = nt;
+                                }
+                                item
+                            } else {
+                                let host = explicit_host.ok_or_else(|| {
+                                    BrowserError::new(
+                                        "invalid_config",
+                                        "缺少代理主机 `host`（或提供完整代理 `url`）",
+                                    )
+                                })?;
+                                let port = explicit_port.ok_or_else(|| {
+                                    BrowserError::new(
+                                        "invalid_config",
+                                        "缺少代理端口 `port`（或提供完整代理 `url`）",
+                                    )
+                                })?;
+                                let name = explicit_name
+                                    .filter(|n| !n.trim().is_empty())
+                                    .unwrap_or_else(|| format!("{host}:{port}"));
+                                ProxyEntry {
+                                    id: String::new(),
+                                    name,
+                                    kind: explicit_kind.unwrap_or(ProxyKind::Socks5),
+                                    host,
+                                    port,
+                                    username: explicit_user.unwrap_or_default(),
+                                    password: explicit_pass.unwrap_or_default(),
+                                    country: explicit_country.unwrap_or_default(),
+                                    notes: explicit_notes.unwrap_or_default(),
+                                }
+                            };
+                            if candidate.name.trim().is_empty() {
+                                candidate.name = format!("{}:{}", candidate.host, candidate.port);
+                            }
+                            if dedup {
+                                lib.save_dedup(candidate)?
+                            } else {
+                                lib.save(candidate)?
+                            }
+                        };
+
+                        let mut rotation_configured = false;
+                        if let Some(rot) = rotation_url {
+                            lib.rotation_set(&entry.id, Some(&rot))?;
+                            rotation_configured = true;
+                        }
+                        let (snap, test_err) = if test_after_save {
+                            match lib.full_test(entry.clone()) {
+                                Ok(s) => (Some(s), None),
+                                Err(err) => (None, Some(err.message)),
+                            }
+                        } else {
+                            (None, None)
+                        };
+                        Ok::<_, BrowserError>((entry, rotation_configured, snap, test_err))
+                    })
+                    .await
+                    .map_err(|_| AssistantError::new("task_join", "保存代理任务中断"))?
+                    .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("proxies");
+                let proxy_val = redact_proxy_entry(&saved);
+                let mut payload = json!({
+                    "proxy": proxy_val,
+                    "rotationConfigured": rotation_configured,
+                });
+                if let Some(snap) = test_snapshot {
+                    payload["testSnapshot"] =
+                        redact_sensitive_json(&serde_json::to_value(&snap).unwrap_or(Value::Null));
+                }
+                if let Some(err_msg) = test_error {
+                    payload["testError"] = Value::String(err_msg);
+                }
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!(
+                        "已保存代理「{}」({}:{}, id={})",
+                        saved.name, saved.host, saved.port, saved.id
+                    ),
+                    model_content: payload.clone(),
+                    detail: Some(payload),
+                    ui_intent: None,
+                })
+            }
+            "bulk_import_proxies" => {
+                let text = require_str(args, "text")?.to_string();
+                let default_kind = optional_str(args, "defaultKind")
+                    .map(parse_proxy_kind)
+                    .transpose()?
+                    .unwrap_or(ProxyKind::Socks5);
+                let db_path = self.raccoon_db_path.clone();
+                let (parsed_count, added, matched) = tokio::task::spawn_blocking(move || {
+                    let parsed = bulk_parse_proxies(&text, default_kind)?;
+                    if parsed.is_empty() {
+                        return Err(BrowserError::new(
+                            "invalid_config",
+                            "未解析出任何有效代理条目",
+                        ));
+                    }
+                    let parsed_count = parsed.len();
+                    let lib = ProxyLibrary::new(db_path);
+                    let added = lib.bulk_save(parsed.clone())?;
+                    let all_saved = lib.list()?;
+                    let mut matched = Vec::new();
+                    for item in parsed.iter().take(50) {
+                        if let Some(found) = all_saved.iter().find(|s| {
+                            s.kind == item.kind
+                                && s.host == item.host
+                                && s.port == item.port
+                                && s.username == item.username
+                                && s.password == item.password
+                        }) {
+                            matched.push(redact_proxy_entry(found));
+                        }
+                    }
+                    Ok::<_, BrowserError>((parsed_count, added, matched))
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "批量导入代理任务中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("proxies");
+                let skipped = parsed_count.saturating_sub(added);
+                let val = json!({
+                    "parsed": parsed_count,
+                    "added": added,
+                    "skippedDuplicates": skipped,
+                    "proxies": matched,
+                });
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!(
+                        "代理批量导入完成：解析 {parsed_count} 条，新增 {added} 条，去重跳过 {skipped} 条"
+                    ),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "delete_proxy" => {
+                let proxy_id = require_str(args, "proxyId")?.to_string();
+                let db_path = self.raccoon_db_path.clone();
+                let pid_copy = proxy_id.clone();
+                tokio::task::spawn_blocking(move || ProxyLibrary::new(db_path).delete(&pid_copy))
+                    .await
+                    .map_err(|_| AssistantError::new("task_join", "删除代理任务中断"))?
+                    .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("proxies");
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已从全局代理库删除代理 ({proxy_id})"),
+                    model_content: json!({ "deleted": true, "proxyId": proxy_id }),
+                    detail: None,
+                    ui_intent: None,
+                })
+            }
+            "set_proxy_rotation_url" => {
+                let proxy_id = require_str(args, "proxyId")?.to_string();
+                let url = optional_str(args, "url").map(str::to_string);
+                let configured = url.is_some();
+                let db_path = self.raccoon_db_path.clone();
+                let pid_copy = proxy_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    ProxyLibrary::new(db_path).rotation_set(&pid_copy, url.as_deref())
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "配置换 IP 链接中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("proxies");
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: if configured {
+                        format!("已为代理 ({proxy_id}) 配置换 IP 链接")
+                    } else {
+                        format!("已清除代理 ({proxy_id}) 的换 IP 链接")
+                    },
+                    model_content: json!({
+                        "proxyId": proxy_id,
+                        "rotationConfigured": configured,
+                    }),
+                    detail: None,
+                    ui_intent: None,
+                })
+            }
             "proxy_usage" => {
                 let db_path = self.raccoon_db_path.clone();
                 let usage = tokio::task::spawn_blocking(move || ProxyLibrary::new(db_path).usage())
@@ -1482,11 +2815,33 @@ impl WorkbenchTools {
                 .await
                 .map_err(|_| AssistantError::new("task_join", "测试代理连通性中断"))?
                 .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("proxies");
                 let val =
                     redact_sensitive_json(&serde_json::to_value(&snapshot).unwrap_or(Value::Null));
                 Ok(ToolExecutionOutput {
                     outcome: "ok".into(),
                     summary: "代理连通性探测已完成".into(),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "proxy_test_history" => {
+                let proxy_id = require_str(args, "proxyId")?.to_string();
+                let db_path = self.raccoon_db_path.clone();
+                let history = tokio::task::spawn_blocking(move || {
+                    ProxyLibrary::new(db_path).history(&proxy_id)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "读取代理测试历史中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                let count = history.len();
+                let val = redact_sensitive_json(
+                    &serde_json::to_value(&history).unwrap_or_else(|_| json!([])),
+                );
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("共读取 {count} 条代理历史检测快照"),
                     model_content: val.clone(),
                     detail: Some(val),
                     ui_intent: None,
@@ -1502,12 +2857,532 @@ impl WorkbenchTools {
                 .await
                 .map_err(|_| AssistantError::new("task_join", "代理切换 IP 中断"))?
                 .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("proxies");
                 let val = redact_sensitive_json(&serde_json::to_value(&res).unwrap_or(Value::Null));
                 Ok(ToolExecutionOutput {
                     outcome: "ok".into(),
                     summary: format!("已执行代理 ({proxy_id}) 切换出口 IP"),
                     model_content: val.clone(),
                     detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "verify_payment_proxies" => {
+                let proxy_ids = string_vec(args, "proxyIds");
+                if proxy_ids.is_empty() {
+                    return Err(AssistantError::new(
+                        "invalid_args",
+                        "缺少必填参数 `proxyIds`",
+                    ));
+                }
+                let gateway = PaymentGateway::parse(optional_str(args, "gateway"))
+                    .map_err(|e| AssistantError::new(e.code, e.message))?;
+                let windows = Arc::clone(&self.windows);
+                let results = tokio::task::spawn_blocking(move || {
+                    payment_verify::verify_proxies(&windows, proxy_ids, gateway)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "代理支付连通性检测中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                let count = results.len();
+                let val = serde_json::to_value(&results).unwrap_or_else(|_| json!([]));
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已完成 {count} 条代理的支付网关连通性检测"),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "verify_payment_profile" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let profile_id = require_str(args, "profileId")?.to_string();
+                let gateway = PaymentGateway::parse(optional_str(args, "gateway"))
+                    .map_err(|e| AssistantError::new(e.code, e.message))?;
+                let mode = optional_str(args, "mode").unwrap_or("fast").to_string();
+                let windows = Arc::clone(&self.windows);
+                let result = tokio::task::spawn_blocking(move || {
+                    payment_verify::verify_profile(&windows, &conn_id, &profile_id, gateway, &mode)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "Profile 支付连通性检测中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                let summary = result.summary.clone();
+                let val = serde_json::to_value(&result).unwrap_or(Value::Null);
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary,
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            // ── Managed Extension Library ──
+            "list_extensions" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let windows = Arc::clone(&self.windows);
+                let list = tokio::task::spawn_blocking(move || {
+                    shardbrowser_extensions::list_internal(&windows, &conn_id)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "读取扩展库中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                let summarized: Vec<Value> = list.iter().map(summarize_extension_entry).collect();
+                let count = summarized.len();
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("扩展库共有 {count} 个扩展"),
+                    model_content: Value::Array(summarized.clone()),
+                    detail: Some(Value::Array(summarized)),
+                    ui_intent: None,
+                })
+            }
+            "import_extension_from_url" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let url = require_str(args, "url")?.to_string();
+                let separate = args
+                    .get("separate")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let auto_add = args.get("autoAdd").and_then(Value::as_bool);
+                let folder_ids = optional_string_vec(args, "folderIds");
+                let apply_existing = args
+                    .get("applyExisting")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let app = self.app_handle.clone().ok_or_else(|| {
+                    AssistantError::new("unavailable", "当前运行时缺少应用句柄，无法下载扩展")
+                })?;
+                let mut entry = shardbrowser_extensions::import_url_internal(
+                    app,
+                    Arc::clone(&self.windows),
+                    conn_id.clone(),
+                    url,
+                    separate,
+                )
+                .await
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+
+                if let Some(enable_auto) = auto_add {
+                    let windows = Arc::clone(&self.windows);
+                    let cid = conn_id.clone();
+                    let eid = entry.id.clone();
+                    entry = tokio::task::spawn_blocking(move || {
+                        shardbrowser_extensions::set_auto_add_internal(
+                            &windows,
+                            &cid,
+                            &eid,
+                            enable_auto,
+                        )
+                    })
+                    .await
+                    .map_err(|_| AssistantError::new("task_join", "更新扩展自动添加规则中断"))?
+                    .map_err(|e| AssistantError::new(e.code, e.message))?;
+                    self.emit_store_changed("extensions");
+                }
+
+                let mut folder_apply_val = Value::Null;
+                if let Some(fids) = folder_ids
+                    && !fids.is_empty()
+                {
+                    let windows = Arc::clone(&self.windows);
+                    let cid = conn_id.clone();
+                    let eid = entry.id.clone();
+                    let applied = tokio::task::spawn_blocking(move || {
+                        shardbrowser_extensions::set_folders_internal(
+                            &windows,
+                            &cid,
+                            &eid,
+                            fids,
+                            apply_existing,
+                        )
+                    })
+                    .await
+                    .map_err(|_| AssistantError::new("task_join", "绑定扩展 Folder 规则中断"))?
+                    .map_err(|e| AssistantError::new(e.code, e.message))?;
+                    entry = applied.entry;
+                    self.emit_store_changed("extensions");
+                    if applied.updated_profiles > 0 {
+                        self.windows.notify_workspace_changed(&conn_id);
+                        self.emit_store_changed("profiles");
+                    }
+                    folder_apply_val = json!({
+                        "updatedProfiles": applied.updated_profiles,
+                        "skippedRunning": applied.skipped_running,
+                        "skippedLocked": applied.skipped_locked,
+                    });
+                }
+
+                let mut val = summarize_extension_entry(&entry);
+                if !folder_apply_val.is_null() {
+                    val["folderApply"] = folder_apply_val;
+                }
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!(
+                        "已导入扩展「{}」v{} ({})",
+                        entry.name, entry.version, entry.id
+                    ),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "import_extension_from_path" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let path = require_str(args, "path")?.to_string();
+                let separate = args
+                    .get("separate")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let auto_add = args.get("autoAdd").and_then(Value::as_bool);
+                let windows = Arc::clone(&self.windows);
+                let conn_copy = conn_id.clone();
+                let entry = tokio::task::spawn_blocking(move || {
+                    let mut installed = shardbrowser_extensions::install_from_path(
+                        &windows,
+                        &conn_copy,
+                        Path::new(&path),
+                        separate,
+                    )?;
+                    if let Some(enable_auto) = auto_add {
+                        installed = shardbrowser_extensions::set_auto_add_internal(
+                            &windows,
+                            &conn_copy,
+                            &installed.id,
+                            enable_auto,
+                        )?;
+                    }
+                    Ok::<ExtensionEntry, BrowserError>(installed)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "导入本地扩展任务中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("extensions");
+                let val = summarize_extension_entry(&entry);
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!(
+                        "已从本机导入扩展「{}」v{} ({})",
+                        entry.name, entry.version, entry.id
+                    ),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "set_extension_auto_add" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let ext_id = require_str(args, "extensionId")?.to_string();
+                let auto_add = args
+                    .get("autoAdd")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| {
+                        AssistantError::new("invalid_args", "缺少必填布尔参数 `autoAdd`")
+                    })?;
+                let windows = Arc::clone(&self.windows);
+                let entry = tokio::task::spawn_blocking(move || {
+                    shardbrowser_extensions::set_auto_add_internal(
+                        &windows, &conn_id, &ext_id, auto_add,
+                    )
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "更新扩展自动添加规则中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("extensions");
+                let val = summarize_extension_entry(&entry);
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: if auto_add {
+                        format!("已开启扩展「{}」的新建 Profile 自动添加", entry.name)
+                    } else {
+                        format!("已关闭扩展「{}」的新建 Profile 自动添加", entry.name)
+                    },
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "set_extension_folders" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let ext_id = require_str(args, "extensionId")?.to_string();
+                let folder_ids = string_vec(args, "folderIds");
+                let apply_existing = args
+                    .get("applyExisting")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let windows = Arc::clone(&self.windows);
+                let conn_copy = conn_id.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    shardbrowser_extensions::set_folders_internal(
+                        &windows,
+                        &conn_copy,
+                        &ext_id,
+                        folder_ids,
+                        apply_existing,
+                    )
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "更新扩展 Folder 规则中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("extensions");
+                if res.updated_profiles > 0 {
+                    self.windows.notify_workspace_changed(&conn_id);
+                    self.emit_store_changed("profiles");
+                }
+                let val = json!({
+                    "entry": summarize_extension_entry(&res.entry),
+                    "updatedProfiles": res.updated_profiles,
+                    "skippedRunning": res.skipped_running,
+                    "skippedLocked": res.skipped_locked,
+                });
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!(
+                        "已更新扩展「{}」的 Folder 规则（同步 {} 个既有 Profile）",
+                        res.entry.name, res.updated_profiles
+                    ),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "check_extension_updates" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let (updates, news) = shardbrowser_extensions::check_updates_internal(
+                    Arc::clone(&self.windows),
+                    conn_id,
+                )
+                .await
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("extension-updates");
+                let fresh_count = news.fresh.len();
+                let flagged_count = news.flagged.len();
+                let val = json!({
+                    "updates": updates,
+                    "news": news,
+                });
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!(
+                        "扩展更新检查完成：发现 {fresh_count} 个可用更新，{flagged_count} 个风险标记"
+                    ),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "update_extension" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let ext_id = require_str(args, "extensionId")?.to_string();
+                let confirmed = args
+                    .get("confirmed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let app = self.app_handle.clone().ok_or_else(|| {
+                    AssistantError::new("unavailable", "当前运行时缺少应用句柄，无法更新扩展")
+                })?;
+                let done = shardbrowser_extensions::update_internal(
+                    app,
+                    Arc::clone(&self.windows),
+                    conn_id,
+                    ext_id.clone(),
+                    confirmed,
+                )
+                .await
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                let val = serde_json::to_value(&done).unwrap_or(Value::Null);
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已完成扩展 ({ext_id}) 更新处理"),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "delete_extension" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let ext_id = require_str(args, "extensionId")?.to_string();
+                let windows = Arc::clone(&self.windows);
+                let conn_copy = conn_id.clone();
+                let eid_copy = ext_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    shardbrowser_extensions::delete_internal(&windows, &conn_copy, &eid_copy)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "删除扩展任务中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("extensions");
+                self.emit_store_changed("profiles");
+                self.windows.notify_workspace_changed(&conn_id);
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已从扩展库删除扩展 ({ext_id})"),
+                    model_content: json!({ "deleted": true, "extensionId": ext_id }),
+                    detail: None,
+                    ui_intent: None,
+                })
+            }
+            // ── Managed Bookmarks Library ──
+            "list_bookmarks" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let db_path = self.raccoon_db_path.clone();
+                let list = tokio::task::spawn_blocking(move || {
+                    shardbrowser_bookmarks::list_at(&db_path, &conn_id)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "读取书签库中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                let count = list.len();
+                let val = serde_json::to_value(&list).unwrap_or_else(|_| json!([]));
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("书签库共有 {count} 条书签"),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "save_bookmark" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let title = require_str(args, "title")?.to_string();
+                let url = require_str(args, "url")?.to_string();
+                let id = optional_str(args, "bookmarkId")
+                    .or_else(|| optional_str(args, "id"))
+                    .unwrap_or("")
+                    .to_string();
+                let folder = optional_str(args, "folder").unwrap_or("").to_string();
+                let root = optional_str(args, "root").unwrap_or("").to_string();
+                let path = string_vec(args, "path");
+                let db_path = self.raccoon_db_path.clone();
+                let saved = tokio::task::spawn_blocking(move || {
+                    shardbrowser_bookmarks::save_at(
+                        &db_path,
+                        &conn_id,
+                        Bookmark {
+                            id,
+                            title,
+                            url,
+                            folder,
+                            root,
+                            path,
+                        },
+                    )
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "保存书签任务中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("bookmarks");
+                let val = serde_json::to_value(&saved).unwrap_or(Value::Null);
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已保存书签「{}」({})", saved.title, saved.id),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "delete_bookmark" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let bookmark_id = require_str(args, "bookmarkId")?.to_string();
+                let db_path = self.raccoon_db_path.clone();
+                let bid_copy = bookmark_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    shardbrowser_bookmarks::delete_at(&db_path, &conn_id, &bid_copy)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "删除书签任务中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                self.emit_store_changed("bookmarks");
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已删除书签 ({bookmark_id})"),
+                    model_content: json!({ "deleted": true, "bookmarkId": bookmark_id }),
+                    detail: None,
+                    ui_intent: None,
+                })
+            }
+            // ── Profile Templates ──
+            "list_profile_templates" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let db_path = self.raccoon_db_path.clone();
+                let list = tokio::task::spawn_blocking(move || {
+                    profile_templates::list_at(&db_path, &conn_id)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "读取 Profile 模板中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                let count = list.len();
+                let val = serde_json::to_value(&list).unwrap_or_else(|_| json!([]));
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("共读取 {count} 个 Profile 模板"),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "save_profile_template" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let name = require_str(args, "name")?.to_string();
+                let settings: ProfileTemplateSettings = match args.get("settings") {
+                    Some(val) if !val.is_null() => {
+                        serde_json::from_value(val.clone()).map_err(|e| {
+                            AssistantError::new(
+                                "invalid_args",
+                                format!("模板 `settings` 参数格式无效: {e}"),
+                            )
+                        })?
+                    }
+                    _ => ProfileTemplateSettings::default(),
+                };
+                let input = SaveProfileTemplateInput {
+                    id: optional_str(args, "templateId")
+                        .or_else(|| optional_str(args, "id"))
+                        .map(str::to_string),
+                    name,
+                    is_default: args
+                        .get("isDefault")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    folder_id: optional_str(args, "folderId").map(str::to_string),
+                    tag_ids: string_vec(args, "tagIds"),
+                    source_preset_id: optional_str(args, "sourcePresetId").map(str::to_string),
+                    source_os: optional_str(args, "sourceOs").map(str::to_string),
+                    settings,
+                };
+                let db_path = self.raccoon_db_path.clone();
+                let saved = tokio::task::spawn_blocking(move || {
+                    profile_templates::save_at(&db_path, &conn_id, input)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "保存 Profile 模板中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                let val = serde_json::to_value(&saved).unwrap_or(Value::Null);
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已保存 Profile 模板「{}」({})", saved.name, saved.id),
+                    model_content: val.clone(),
+                    detail: Some(val),
+                    ui_intent: None,
+                })
+            }
+            "delete_profile_template" => {
+                let conn_id = require_str(args, "connectionId")?.to_string();
+                let template_id = require_str(args, "templateId")?.to_string();
+                let db_path = self.raccoon_db_path.clone();
+                let tid_copy = template_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    profile_templates::delete_at(&db_path, &conn_id, &tid_copy)
+                })
+                .await
+                .map_err(|_| AssistantError::new("task_join", "删除 Profile 模板中断"))?
+                .map_err(|e| AssistantError::new(e.code, e.message))?;
+                Ok(ToolExecutionOutput {
+                    outcome: "ok".into(),
+                    summary: format!("已删除 Profile 模板 ({template_id})"),
+                    model_content: json!({ "deleted": true, "templateId": template_id }),
+                    detail: None,
                     ui_intent: None,
                 })
             }

@@ -17,7 +17,7 @@ use crate::core::plugin_host::{HostError, PluginHost, PluginView};
 use crate::core::plugin_service::{self, CallInput};
 use crate::core::profile_templates::{self, SaveProfileTemplateInput};
 use crate::core::shardbrowser_fingerprints;
-use crate::core::shardbrowser_profiles::Cookie;
+use crate::core::shardbrowser_profiles::{ClearLocalDataOptions, Cookie};
 use crate::core::window_service::{
     BrowserWindow, CreateWindowInput, UpdateWindowInput, WindowService,
 };
@@ -473,6 +473,7 @@ fn router(
             "/profiles/:id/cookies",
             get(export_profile_cookies).post(import_profile_cookies),
         )
+        .route("/profiles/:id/clear-data", post(clear_profile_local_data))
         .route("/profiles/:id/tags", put(set_profile_tags))
         .route("/running", get(list_running_profiles))
         .route("/trash", get(list_trash))
@@ -2240,6 +2241,20 @@ async fn import_profile_cookies(
             .await?;
     emit_store_changed(&app, "profiles");
     answer(json!({"imported":imported}))
+}
+
+async fn clear_profile_local_data(
+    State(app): State<tauri::AppHandle>,
+    State(windows): State<Arc<WindowService>>,
+    Extension(scope): Extension<Scope>,
+    Path(id): Path<String>,
+    Json(body): Json<ClearLocalDataOptions>,
+) -> ApiResult {
+    let result =
+        blocking(move || windows.clear_profile_local_data(&scope.connection_id, &id, &body))
+            .await?;
+    emit_store_changed(&app, "profiles");
+    answer(json!(result))
 }
 
 fn folder_failed(message: String) -> BrowserError {

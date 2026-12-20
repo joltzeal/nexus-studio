@@ -99,6 +99,7 @@ describe('AssistantSettingsTab', () => {
     expect(container.textContent).toContain('sk-••••7890')
     expect(container.textContent).toContain('/audit')
     expect(container.textContent).toMatch(/MCP/i)
+    expect(container.textContent).toMatch(/STT|语音输入|Voice input/i)
 
     const autoRoutineBtn = Array.from(
       container.querySelectorAll<HTMLButtonElement>('button'),

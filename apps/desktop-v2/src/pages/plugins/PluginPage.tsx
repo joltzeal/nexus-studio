@@ -37,9 +37,6 @@ const VirtualCardsPage = lazy(() =>
 const Sim8Page = lazy(() =>
   import('./sim8').then((module) => ({ default: module.Sim8Page })),
 )
-const AccountsPage = lazy(() =>
-  import('./vinted-accounts').then((module) => ({ default: module.VintedAccountsPage })),
-)
 const EmailPage = lazy(() =>
   import('./email').then((module) => ({ default: module.EmailPage })),
 )
@@ -225,7 +222,7 @@ export function PluginPage({
   const relationGate = usePluginCatalog((state) =>
     state.plugins
       .filter(
-        (item) => item.id === 'studio.email' || item.id === 'studio.vinted-accounts',
+        (item) => item.id === 'studio.email' || item.id === 'studio.sales-agent',
       )
       .map(
         (item) =>
@@ -287,16 +284,6 @@ export function PluginPage({
     return (
       <Suspense fallback={pending}>
         <Sim8Page onManage={onManage} />
-      </Suspense>
-    )
-  if (id === 'studio.vinted-accounts')
-    return (
-      <Suspense fallback={pending}>
-        <AccountsPage
-          key={`${connectionId}:${relationGate}`}
-          connectionId={connectionId}
-          onManage={onManage}
-        />
       </Suspense>
     )
   if (id === 'studio.email')

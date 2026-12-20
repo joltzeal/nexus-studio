@@ -740,13 +740,18 @@ impl ScriptTaskService {
             .unwrap_or_default();
 
         let dev_packs = if cfg!(debug_assertions) {
-            let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../scripts/cdp-tasks/sample-pack");
-            if sample.join(SCRIPT_PACK_MANIFEST_FILE).is_file() {
-                vec![sample]
-            } else {
-                Vec::new()
+            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/cdp-tasks");
+            let mut found = Vec::new();
+            if let Ok(entries) = fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() && path.join(SCRIPT_PACK_MANIFEST_FILE).is_file() {
+                        found.push(path);
+                    }
+                }
             }
+            found.sort();
+            found
         } else {
             Vec::new()
         };

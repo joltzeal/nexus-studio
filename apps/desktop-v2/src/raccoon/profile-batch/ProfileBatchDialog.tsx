@@ -146,7 +146,8 @@ function BatchProxyField({
             size="xsmall"
             mode="stroke"
             variant="neutral"
-            className="w-full min-w-0 justify-between"
+            contentAlign="start"
+            className="w-full min-w-0"
             aria-labelledby={labelId}
             aria-describedby={`${labelId}-value`}
             aria-expanded={open}

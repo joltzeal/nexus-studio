@@ -49,6 +49,7 @@ import { setNativePreferenceConnection } from './runtime'
 import { closeNativeEditor } from './store'
 import { useAttachProfiles } from './attach/store'
 import { useProfileCopy } from './profile-copy/store'
+import { useProfileClearData } from './profile-clear-data/store'
 import type { NativeWorkspace } from './controller'
 import { useProxy } from '../entities/proxy/lib/useProxy'
 import type { AssignPair } from '../entities/profile/lib/assignment'
@@ -275,6 +276,7 @@ export function connectProfileTable(workspace: NativeWorkspace) {
       closeNativeEditor()
       useAttachProfiles.getState().close()
       useProfileCopy.getState().close()
+      useProfileClearData.getState().close()
       usePalette.setState({ open: false })
       clearFormCache()
       reloadOverviewFolds()

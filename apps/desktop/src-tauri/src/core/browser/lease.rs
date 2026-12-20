@@ -333,6 +333,22 @@ impl ProfileAutomationLeaseRegistry {
         map.retain(|_, entry| !entry.is_expired(now));
         map.get(profile_id).map(|e| e.snapshot(now))
     }
+
+    pub fn list_for_owner(
+        &self,
+        owner_kind: LeaseOwnerKind,
+        owner_id: &str,
+    ) -> Vec<LeaseHolderSnapshot> {
+        let now = Instant::now();
+        let Ok(mut map) = self.leases.lock() else {
+            return Vec::new();
+        };
+        map.retain(|_, entry| !entry.is_expired(now));
+        map.values()
+            .filter(|e| e.owner_kind == owner_kind && e.owner_id == owner_id)
+            .map(|e| e.snapshot(now))
+            .collect()
+    }
 }
 
 #[cfg(test)]

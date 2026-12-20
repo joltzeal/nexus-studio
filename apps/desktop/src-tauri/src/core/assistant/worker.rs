@@ -24,6 +24,8 @@ pub struct WorkerToolRequest {
     pub tool_call_id: String,
     pub tool_name: String,
     pub args: Value,
+    pub subagent: bool,
+    pub subagent_task_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +192,8 @@ impl AssistantWorkerSupervisor {
                             | AssistantEvent::HumanTakeoverRequired { run_id, .. }
                             | AssistantEvent::ToolCallResult { run_id, .. }
                             | AssistantEvent::UiIntent { run_id, .. }
+                            | AssistantEvent::PlanUpdated { run_id, .. }
+                            | AssistantEvent::SubagentProgress { run_id, .. }
                             | AssistantEvent::Usage { run_id, .. }
                             | AssistantEvent::RunFinished { run_id, .. }
                             | AssistantEvent::RunCancelled { run_id, .. }
@@ -260,6 +264,14 @@ impl AssistantWorkerSupervisor {
                         .unwrap_or("")
                         .to_string();
                     let args = params.get("args").cloned().unwrap_or(Value::Null);
+                    let subagent = params
+                        .get("subagent")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let subagent_task_id = params
+                        .get("subagentTaskId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
                     let handler = {
                         let lock = dispatch_clone.lock().unwrap_or_else(|e| e.into_inner());
                         lock.tool_handler.clone()
@@ -273,6 +285,8 @@ impl AssistantWorkerSupervisor {
                                     tool_call_id,
                                     tool_name,
                                     args,
+                                    subagent,
+                                    subagent_task_id,
                                 })
                                 .await
                             }

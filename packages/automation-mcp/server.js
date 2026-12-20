@@ -927,5 +927,32 @@ export function createServer(api) {
         body: { cookies },
       }),
   )
+  tool(
+    'clear_profile_local_data',
+    'Clear selected local browser data (cookies, cache, siteData, history) for a stopped ShardBrowser Profile while preserving fingerprint identity, bookmarks, extensions and Local State. At least one category must be true.',
+    {
+      id,
+      cookies: z.boolean().optional(),
+      cache: z.boolean().optional(),
+      siteData: z.boolean().optional(),
+      history: z.boolean().optional(),
+    },
+    ({ connectionId, id, cookies, cache, siteData, history }) => {
+      const body = {
+        cookies: Boolean(cookies),
+        cache: Boolean(cache),
+        siteData: Boolean(siteData),
+        history: Boolean(history),
+      }
+      if (!body.cookies && !body.cache && !body.siteData && !body.history) {
+        throw new Error('Select at least one local data category to clear')
+      }
+      return api(`${profilePath(id)}/clear-data`, {
+        connectionId,
+        method: 'POST',
+        body,
+      })
+    },
+  )
   return server
 }

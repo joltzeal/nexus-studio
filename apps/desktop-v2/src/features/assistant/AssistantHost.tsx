@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react'
 import { Badge, Button, Tooltip, cn } from '@proxyshard/shardx-ui-kit'
 import { AssistantIcon, SpinnerIcon } from '../../shared/icons'
 import { useT } from '../../shared/i18n'
+import { useNav } from '../../shared/model/navigation'
 import { useAssistant } from '../../raccoon/assistant/store'
 
 const AssistantPanel = lazy(() =>
@@ -23,6 +24,7 @@ function useBulkBarVisible(): boolean {
 
 export function AssistantHost() {
   const t = useT()
+  const isAssistantPage = useNav((s) => s.section === 'assistant')
   const open = useAssistant((s) => s.open)
   const toggleOpen = useAssistant((s) => s.toggleOpen)
   const initialized = useAssistant((s) => s.initialized)
@@ -40,6 +42,7 @@ export function AssistantHost() {
     }
   }, [initialized, bootstrap])
 
+  if (isAssistantPage) return null
   if (!open && !showFloatingButton) return null
 
   return (
@@ -81,12 +84,14 @@ export function AssistantHost() {
               }
               onClick={toggleOpen}
             >
-              <span>{t('assistant.fabLabel')}</span>
-              {pendingApprovalCount > 0 && (
-                <Badge size="small" color="warning" variant="soft">
-                  {String(pendingApprovalCount)}
-                </Badge>
-              )}
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span>{t('assistant.fabLabel')}</span>
+                {pendingApprovalCount > 0 && (
+                  <Badge size="small" color="warning" variant="soft">
+                    {String(pendingApprovalCount)}
+                  </Badge>
+                )}
+              </span>
             </Button>
           </Tooltip>
         </div>

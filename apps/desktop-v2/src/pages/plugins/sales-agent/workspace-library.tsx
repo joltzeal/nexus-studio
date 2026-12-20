@@ -17,6 +17,7 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  FIELD_CONTROL_CLASS,
   Field,
   FieldGroup,
   FieldLabel,
@@ -208,7 +209,7 @@ export function WorkspaceLibrary({
   }
   return (
     <>
-      <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-help">
         <Button
           size="sm"
           variant="outline"
@@ -264,6 +265,7 @@ export function WorkspaceLibrary({
               <FieldLabel htmlFor="agent-workspace-name">名称</FieldLabel>
               <Input
                 inputSize="xsmall"
+                className={FIELD_CONTROL_CLASS}
                 id="agent-workspace-name"
                 value={name}
                 maxLength={120}
@@ -272,7 +274,7 @@ export function WorkspaceLibrary({
               />
             </Field>
           </FieldGroup>
-          <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-help">
             <Button
               size="sm"
               disabled={busy || !!pending || !name.trim()}
@@ -310,7 +312,7 @@ export function WorkspaceLibrary({
             </Alert>
           ) : null}
           {pending ? (
-            <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-help">
               <Button
                 size="sm"
                 variant="outline"
@@ -346,7 +348,7 @@ export function WorkspaceLibrary({
                       {entry.revision} — {new Date(entry.updatedAt).toLocaleString()}
                     </TableCell>
                     <TableCell>
-                      <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2 text-help">
                         <Button
                           size="icon"
                           aria-label={`载入 ${entry.name}`}

@@ -9,11 +9,17 @@ import type { Socket } from 'node:net'
 import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { randomBytes } from 'node:crypto'
 import type {
   AssistantModelDescriptor,
   AssistantProviderTestResult,
 } from '@nexus/contracts/assistant'
-import type { WorkerProviderCredentials } from './protocol.js'
+import type {
+  WorkerAudioMimeType,
+  WorkerAudioTranscribeParams,
+  WorkerAudioTranscribeResult,
+  WorkerProviderCredentials,
+} from './protocol.js'
 
 interface RuntimeHttpDeps {
   Agent: new (opts?: Record<string, unknown>) => unknown
@@ -403,5 +409,151 @@ export async function testProviderConnection(
         error instanceof Error ? error.message : String(error),
       ),
     }
+  }
+}
+
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024
+
+function audioFilenameForMime(mimeType: WorkerAudioMimeType): string {
+  switch (mimeType) {
+    case 'audio/wav':
+      return 'voice.wav'
+    case 'audio/webm':
+      return 'voice.webm'
+    case 'audio/mp4':
+      return 'voice.m4a'
+    case 'audio/ogg':
+      return 'voice.ogg'
+    case 'audio/mpeg':
+      return 'voice.mp3'
+  }
+}
+
+function buildMultipartAudioBody(options: {
+  boundary: string
+  audioBytes: Buffer
+  mimeType: WorkerAudioMimeType
+  modelId: string
+  language?: string | null
+  prompt?: string | null
+}): Buffer {
+  const { boundary, audioBytes, mimeType, modelId, language, prompt } = options
+  const filename = audioFilenameForMime(mimeType)
+  const chunks: Buffer[] = []
+  const pushField = (name: string, value: string) => {
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+        'utf8',
+      ),
+    )
+  }
+
+  chunks.push(
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${mimeType}\r\n\r\n`,
+      'utf8',
+    ),
+  )
+  chunks.push(audioBytes)
+  chunks.push(Buffer.from('\r\n', 'utf8'))
+
+  pushField('model', modelId)
+  pushField('response_format', 'json')
+  const cleanLang = language?.trim()
+  if (cleanLang) pushField('language', cleanLang)
+  const cleanPrompt = prompt?.trim()
+  if (cleanPrompt) pushField('prompt', cleanPrompt)
+
+  chunks.push(Buffer.from(`--${boundary}--\r\n`, 'utf8'))
+  return Buffer.concat(chunks)
+}
+
+export async function transcribeAudio(
+  provider: WorkerProviderCredentials,
+  params: Omit<WorkerAudioTranscribeParams, 'provider'>,
+  customFetch?: typeof globalThis.fetch,
+): Promise<WorkerAudioTranscribeResult> {
+  if (provider.driver !== 'openai' && provider.driver !== 'openai_compatible') {
+    throw new Error(
+      '语音转写仅支持 OpenAI 或 OpenAI 兼容供应商（如 OpenAI、Groq、硅基流动等），请在「设置 → AI 助手 → 语音输入」中选择兼容供应商',
+    )
+  }
+
+  const audioBytes = Buffer.from(params.dataBase64, 'base64')
+  if (audioBytes.length === 0) {
+    throw new Error('音频内容为空，无法转写')
+  }
+  if (audioBytes.length > MAX_AUDIO_BYTES) {
+    throw new Error('单次语音录音不能超过 10 MB')
+  }
+
+  const modelId = params.modelId.trim() || 'whisper-1'
+  const cleanBase = (base: string) => base.replace(/\/+$/, '')
+  const base =
+    provider.driver === 'openai'
+      ? cleanBase(provider.baseUrl?.trim() || 'https://api.openai.com/v1')
+      : cleanBase(provider.baseUrl?.trim() || 'http://127.0.0.1:11434/v1')
+  const url = `${base}/audio/transcriptions`
+
+  const boundary = `----RaccoonAudio${randomBytes(12).toString('hex')}`
+  const body = buildMultipartAudioBody({
+    boundary,
+    audioBytes,
+    mimeType: params.mimeType,
+    modelId,
+    ...(params.language !== undefined ? { language: params.language } : {}),
+    ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
+  })
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(buildHeadersRecord(provider.customHeaders) ?? {}),
+    'Content-Type': `multipart/form-data; boundary=${boundary}`,
+  }
+  const apiKey = provider.apiKey?.trim() ?? ''
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`
+  }
+
+  const scopedFetch = customFetch ?? createScopedProviderFetch(provider.proxyUrl)
+  const started = Date.now()
+  const response = await scopedFetch(url, {
+    method: 'POST',
+    headers,
+    body: new Uint8Array(body),
+    signal: AbortSignal.timeout(60_000),
+  })
+  const durationMs = Math.max(0, Date.now() - started)
+
+  const rawText = await response.text().catch(() => '')
+  if (!response.ok) {
+    throw new Error(
+      sanitizeErrorMessage(
+        `语音转写失败 (HTTP ${response.status}): ${rawText.slice(0, 240) || response.statusText}`,
+      ),
+    )
+  }
+
+  let text = ''
+  let detectedLanguage: string | null | undefined
+  try {
+    const parsed = JSON.parse(rawText) as { text?: unknown; language?: unknown }
+    if (typeof parsed.text === 'string') {
+      text = parsed.text.trim()
+    }
+    if (typeof parsed.language === 'string' && parsed.language.trim()) {
+      detectedLanguage = parsed.language.trim()
+    }
+  } catch {
+    text = rawText.trim()
+  }
+
+  return {
+    text: text.length > 16_000 ? text.slice(0, 16_000) : text,
+    ...(detectedLanguage ? { language: detectedLanguage } : {}),
+    durationMs,
+    modelId,
+    providerName: provider.name || provider.id,
   }
 }

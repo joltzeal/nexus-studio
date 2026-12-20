@@ -1,3 +1,4 @@
+mod accounts;
 mod artifacts;
 pub mod commands;
 mod content;
@@ -6,6 +7,7 @@ pub mod dto;
 mod execution;
 mod gateway;
 mod items;
+mod markets;
 mod model_history;
 mod models;
 mod notifications;
@@ -15,12 +17,14 @@ mod queries;
 mod recovery;
 mod report;
 mod retention;
+mod schedules;
 mod scheduling;
 mod schema;
 mod service;
 mod settings;
 mod sql;
 mod store;
+mod storefront;
 mod warmup;
 mod workspace;
 

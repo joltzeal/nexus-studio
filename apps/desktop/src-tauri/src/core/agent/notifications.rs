@@ -13,32 +13,56 @@ impl AgentStore {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
-        let ids=strings(&tx,
-            "SELECT b.id FROM agent_batches b WHERE json_extract(settings_json,'$.notifications.enabled')=1
-             AND ((COALESCE(json_extract(settings_json,'$.notifications.onAttention'),1)=1
-               AND EXISTS(SELECT 1 FROM agent_jobs j WHERE j.batch_id=b.id AND j.state IN
-                   ('blocked','login_required','review_required','result_unknown','sync_pending','failed'))
-               AND NOT EXISTS(SELECT 1 FROM agent_notification_outbox n WHERE n.batch_id=b.id AND n.kind='attention'))
-              OR (COALESCE(json_extract(settings_json,'$.notifications.onCompleted'),1)=1
-               AND NOT EXISTS(SELECT 1 FROM agent_jobs j WHERE j.batch_id=b.id AND j.state NOT IN ('completed','cancelled','skipped'))
-               AND NOT EXISTS(SELECT 1 FROM agent_notification_outbox n WHERE n.batch_id=b.id AND n.kind='completed')))
-             ORDER BY b.updated_at DESC LIMIT 100",[])?;
+        let ids = strings(
+            &tx,
+            "SELECT b.id FROM agent_batches b
+             WHERE (json_extract(settings_json,'$.notifications.enabled')=1
+                    OR json_extract(settings_json,'$.notifications.webhook.enabled')=1)
+              AND (((COALESCE(json_extract(settings_json,'$.notifications.onAttention'),1)=1
+                     OR COALESCE(json_extract(settings_json,'$.notifications.webhook.onAttention'),1)=1)
+                AND (EXISTS(SELECT 1 FROM agent_jobs j WHERE j.batch_id=b.id AND j.state IN
+                    ('blocked','login_required','review_required','result_unknown','sync_pending','failed'))
+                     OR EXISTS(SELECT 1 FROM agent_batch_breakers br WHERE br.batch_id=b.id))
+                AND NOT EXISTS(SELECT 1 FROM agent_notification_outbox n WHERE n.batch_id=b.id AND n.kind='attention'))
+               OR ((COALESCE(json_extract(settings_json,'$.notifications.onCompleted'),1)=1
+                    OR COALESCE(json_extract(settings_json,'$.notifications.webhook.onCompleted'),1)=1)
+                AND NOT EXISTS(SELECT 1 FROM agent_jobs j WHERE j.batch_id=b.id AND j.state NOT IN ('completed','cancelled','skipped'))
+                AND NOT EXISTS(SELECT 1 FROM agent_notification_outbox n WHERE n.batch_id=b.id AND n.kind='completed')))
+              ORDER BY b.updated_at DESC LIMIT 100",
+            [],
+        )?;
         for id in ids {
             let batch = batch_view(&tx, &id)?;
+            let breaker_tripped: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agent_batch_breakers WHERE batch_id=?1)",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .map_err(storage_error)?;
             let kind = match batch["state"].as_str() {
                 Some("needs_attention") => "attention",
+                Some(_) if breaker_tripped => "attention",
                 Some("completed" | "cancelled") => "completed",
                 _ => continue,
             };
-            let settings:String=tx.query_row("SELECT json_extract(settings_json,'$.notifications') FROM agent_batches WHERE id=?1",
-                [&id],|r|r.get(0)).map_err(storage_error)?;
+            let settings: String = tx
+                .query_row(
+                    "SELECT json_extract(settings_json,'$.notifications') FROM agent_batches WHERE id=?1",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .map_err(storage_error)?;
             let settings: Value = serde_json::from_str(&settings).map_err(storage_error)?;
             let flag = if kind == "attention" {
                 "onAttention"
             } else {
                 "onCompleted"
             };
-            if settings[flag] == false {
+            let bark_wants = settings["enabled"] == true && settings[flag] != false;
+            let webhook_wants =
+                settings["webhook"]["enabled"] == true && settings["webhook"][flag] != false;
+            if !bark_wants && !webhook_wants {
                 continue;
             }
             let notification_id = Uuid::new_v4().to_string();
@@ -53,6 +77,7 @@ impl AgentStore {
                 "settings": settings,
                 "title": title,
                 "body": body,
+                "report": report,
             });
             tx.execute(
                 "INSERT OR IGNORE INTO agent_notification_outbox(notification_id,batch_id,kind,payload_json)

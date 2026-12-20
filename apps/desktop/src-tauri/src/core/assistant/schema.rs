@@ -37,6 +37,151 @@ fn ensure_attachment_name_column(db: &Connection) -> AssistantResult<()> {
     Ok(())
 }
 
+fn ensure_settings_voice_columns(db: &Connection) -> AssistantResult<()> {
+    let mut stmt = db
+        .prepare("PRAGMA table_info(assistant_settings)")
+        .map_err(|_| AssistantError::new("storage_schema", "无法读取设置表结构"))?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|_| AssistantError::new("storage_schema", "无法解析设置表结构"))?
+        .filter_map(Result::ok)
+        .collect();
+    for (col, ddl) in [
+        (
+            "voice_provider_id",
+            "ALTER TABLE assistant_settings ADD COLUMN voice_provider_id TEXT",
+        ),
+        (
+            "voice_model_id",
+            "ALTER TABLE assistant_settings ADD COLUMN voice_model_id TEXT",
+        ),
+        (
+            "voice_language",
+            "ALTER TABLE assistant_settings ADD COLUMN voice_language TEXT",
+        ),
+        (
+            "voice_auto_send",
+            "ALTER TABLE assistant_settings ADD COLUMN voice_auto_send INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "web_search_provider",
+            "ALTER TABLE assistant_settings ADD COLUMN web_search_provider TEXT NOT NULL DEFAULT 'builtin'",
+        ),
+        (
+            "web_search_api_key",
+            "ALTER TABLE assistant_settings ADD COLUMN web_search_api_key TEXT",
+        ),
+        (
+            "web_search_base_url",
+            "ALTER TABLE assistant_settings ADD COLUMN web_search_base_url TEXT",
+        ),
+        (
+            "web_search_proxy_url",
+            "ALTER TABLE assistant_settings ADD COLUMN web_search_proxy_url TEXT",
+        ),
+        (
+            "web_fetch_enabled",
+            "ALTER TABLE assistant_settings ADD COLUMN web_fetch_enabled INTEGER NOT NULL DEFAULT 1",
+        ),
+    ] {
+        if !cols.iter().any(|c| c == col) {
+            db.execute(ddl, [])
+                .map_err(|_| AssistantError::new("storage_schema", "无法升级设置表字段"))?;
+        }
+    }
+    Ok(())
+}
+
+fn ensure_session_plan_column(db: &Connection) -> AssistantResult<()> {
+    let mut stmt = db
+        .prepare("PRAGMA table_info(assistant_sessions)")
+        .map_err(|_| AssistantError::new("storage_schema", "无法读取会话表结构"))?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|_| AssistantError::new("storage_schema", "无法解析会话表结构"))?
+        .filter_map(Result::ok)
+        .collect();
+    if !cols.iter().any(|c| c == "plan_json") {
+        db.execute(
+            "ALTER TABLE assistant_sessions ADD COLUMN plan_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )
+        .map_err(|_| AssistantError::new("storage_schema", "无法升级会话表 plan_json 字段"))?;
+    }
+    Ok(())
+}
+
+fn ensure_p1_p2_tables(db: &Connection) -> AssistantResult<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS assistant_memories (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'general',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            scope_connection_id TEXT,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            source TEXT NOT NULL DEFAULT 'user',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assistant_memories_pinned
+            ON assistant_memories(pinned DESC, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS assistant_webhooks (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            url TEXT NOT NULL,
+            secret TEXT,
+            chat_id TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS assistant_schedules (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            connection_id TEXT,
+            schedule_kind TEXT NOT NULL,
+            interval_minutes INTEGER,
+            daily_time TEXT,
+            cron_expr TEXT,
+            timezone TEXT,
+            webhook_id TEXT,
+            notify_condition TEXT NOT NULL DEFAULT 'always',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            last_run_at INTEGER,
+            next_run_at INTEGER,
+            last_status TEXT NOT NULL DEFAULT 'idle',
+            last_summary TEXT,
+            last_session_id TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assistant_schedules_due
+            ON assistant_schedules(enabled, next_run_at);
+
+        CREATE TABLE IF NOT EXISTS assistant_schedule_runs (
+            id TEXT PRIMARY KEY,
+            schedule_id TEXT NOT NULL REFERENCES assistant_schedules(id) ON DELETE CASCADE,
+            session_id TEXT,
+            status TEXT NOT NULL,
+            summary TEXT,
+            error_message TEXT,
+            notified INTEGER NOT NULL DEFAULT 0,
+            started_at INTEGER NOT NULL,
+            finished_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_assistant_schedule_runs_sched
+            ON assistant_schedule_runs(schedule_id, started_at DESC);",
+    )
+    .map_err(|_| AssistantError::new("storage_schema", "无法升级助手记忆/Webhook/定时任务表"))?;
+    Ok(())
+}
+
 /// Lightweight per-operation connection once `open_assistant_database` has initialized the file.
 pub fn connect_assistant_database(path: &Path) -> AssistantResult<Connection> {
     let db = Connection::open(path)
@@ -82,6 +227,9 @@ pub fn open_assistant_database(path: &Path) -> AssistantResult<Connection> {
             ));
         }
         ensure_attachment_name_column(&db)?;
+        ensure_settings_voice_columns(&db)?;
+        ensure_session_plan_column(&db)?;
+        ensure_p1_p2_tables(&db)?;
         return Ok(db);
     }
 
@@ -111,6 +259,15 @@ pub fn open_assistant_database(path: &Path) -> AssistantResult<Connection> {
             primary_model_id TEXT,
             aux_provider_id TEXT,
             aux_model_id TEXT,
+            voice_provider_id TEXT,
+            voice_model_id TEXT,
+            voice_language TEXT,
+            voice_auto_send INTEGER NOT NULL DEFAULT 0,
+            web_search_provider TEXT NOT NULL DEFAULT 'builtin',
+            web_search_api_key TEXT,
+            web_search_base_url TEXT,
+            web_search_proxy_url TEXT,
+            web_fetch_enabled INTEGER NOT NULL DEFAULT 1,
             approval_mode TEXT NOT NULL DEFAULT 'strict',
             show_floating_button INTEGER NOT NULL DEFAULT 1,
             shortcut TEXT NOT NULL DEFAULT 'Mod+J',
@@ -128,6 +285,7 @@ pub fn open_assistant_database(path: &Path) -> AssistantResult<Connection> {
             active_branch_leaf_id TEXT,
             summary_text TEXT,
             summary_upto_message_id TEXT,
+            plan_json TEXT NOT NULL DEFAULT '[]',
             pinned INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
@@ -224,6 +382,8 @@ pub fn open_assistant_database(path: &Path) -> AssistantResult<Connection> {
             ON assistant_audit_logs(created_at);",
     )
     .map_err(|_| AssistantError::new("storage_schema", "无法创建助手数据库表结构"))?;
+
+    ensure_p1_p2_tables(&db)?;
 
     let now = now_ms();
     db.execute(

@@ -15,7 +15,7 @@ test('MCP tools enforce connectionId and route the full automation surface', asy
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
   try {
     const { tools } = await client.listTools()
-    assert.equal(tools.length, 67)
+    assert.equal(tools.length, 68)
     const appScopedTools = new Set(['list_connections', 'list_plugins', 'call_plugin'])
     for (const tool of tools) {
       if (appScopedTools.has(tool.name)) {
@@ -286,6 +286,12 @@ test('MCP tools enforce connectionId and route the full automation surface', asy
         `/profiles/${id}/cookies`,
         'POST',
       ],
+      [
+        'clear_profile_local_data',
+        { id, cookies: true, cache: true, siteData: true, history: false },
+        `/profiles/${id}/clear-data`,
+        'POST',
+      ],
     ]
     for (const [name, args, path, method] of cases) {
       const result = await client.callTool({ name, arguments: { connectionId, ...args } })
@@ -302,6 +308,19 @@ test('MCP tools enforce connectionId and route the full automation surface', asy
     assert.deepEqual(calls.find((call) => call.path.endsWith('/reconcile')).body, {
       confirmed: false,
     })
+    assert.deepEqual(calls.find((call) => call.path.endsWith('/clear-data')).body, {
+      cookies: true,
+      cache: true,
+      siteData: true,
+      history: false,
+    })
+    const emptyClearCallCount = calls.length
+    const emptyClear = await client.callTool({
+      name: 'clear_profile_local_data',
+      arguments: { connectionId, id },
+    })
+    assert.equal(emptyClear.isError, true)
+    assert.equal(calls.length, emptyClearCallCount)
     const created = calls.find(
       (call) => call.path === '/profiles' && call.method === 'POST',
     )

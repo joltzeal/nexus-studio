@@ -205,6 +205,7 @@ function acceptedRoute(path) {
     /^\/profiles\/[^/]+$/.test(path) ||
     /^\/profiles\/[^/]+\/(?:start|stop|launch-cancel|cdp)$/.test(path) ||
     /^\/profiles\/[^/]+\/cookies$/.test(path) ||
+    /^\/profiles\/[^/]+\/clear-data$/.test(path) ||
     /^\/profiles\/[^/]+\/tags$/.test(path) ||
     /^\/trash\/[^/]+$/.test(path) ||
     /^\/trash\/[^/]+\/restore$/.test(path) ||

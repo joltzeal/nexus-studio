@@ -6,6 +6,7 @@ import {
   DataList,
   EmptyState,
   Select,
+  cn,
   type DataListColumn,
 } from '@proxyshard/shardx-ui-kit'
 
@@ -19,6 +20,11 @@ import { PluginFilterRow, PluginSearch } from '../PluginFilterRow'
 import { PluginBulkAction, PluginBulkBar, focusPluginRow } from '../PluginControls'
 import { PluginRowAction } from '../PluginRowAction'
 import { agentError, controlAgentBatch, type AgentControl } from './api'
+import {
+  FIELD_CONTROL_CLASS,
+  OUTLINE_BUTTON_CLASS,
+  SELECT_CONTROL_CLASS,
+} from './controls'
 import { fetchAllAgentBatches } from './fetch-all'
 import { BatchPeek } from './batch-detail'
 import { activeWorkspaceConnectionId } from './native-boundary'
@@ -165,7 +171,7 @@ export function BatchRuns({
         id: 'progress',
         header: '完成 Profile',
         width: '112px',
-        align: 'right',
+        className: 'text-right',
         cell: (batch) => (
           <span className="text-secondary text-text-sub-600 tabular-nums">
             {batch.completed} / {batch.total}
@@ -176,7 +182,7 @@ export function BatchRuns({
         id: 'attention',
         header: '待处理',
         width: '88px',
-        align: 'right',
+        className: 'text-right',
         cell: (batch) => (
           <span
             className={
@@ -198,6 +204,7 @@ export function BatchRuns({
       <div className="mb-2.5">
         <PluginFilterRow label="运行记录筛选">
           <PluginSearch
+            className={FIELD_CONTROL_CLASS}
             aria-label="搜索批次记录"
             placeholder="搜索预设、状态、指令或批次 ID"
             value={keyword}
@@ -206,7 +213,7 @@ export function BatchRuns({
           />
           <Select
             size="xsmall"
-            className="w-[144px]!"
+            className={cn('w-[144px]!', SELECT_CONTROL_CLASS)}
             aria-label="批次状态筛选"
             value={statusFilter}
             options={[
@@ -228,6 +235,7 @@ export function BatchRuns({
             size="xsmall"
             mode="stroke"
             variant="neutral"
+            className={OUTLINE_BUTTON_CLASS}
             leftIcon={<RefreshIcon className="size-3.5" />}
             disabled={list.loading || bulkBusy}
             onClick={() => setAttempt((value) => value + 1)}
@@ -295,12 +303,7 @@ export function BatchRuns({
           ) : filtered.length === 0 ? (
             <div className="list-tile flex flex-1 items-center justify-center">
               <EmptyState
-                title={allItems.length === 0 ? '尚无运行记录' : '没有匹配的批次记录'}
-                hint={
-                  allItems.length === 0
-                    ? '创建成功的批次及其执行进度会显示在这里。'
-                    : '请调整关键词或状态筛选条件。'
-                }
+                title={allItems.length === 0 ? '暂无运行记录' : '没有匹配的记录'}
               />
             </div>
           ) : (
@@ -309,6 +312,7 @@ export function BatchRuns({
               items={filtered}
               columns={columns}
               rowHeight={56}
+              actionsWidth="44px"
               getId={(batch) => batch.id}
               getName={(batch) => PRESET_LABELS[batch.preset]}
               labels={{
@@ -344,6 +348,10 @@ export function BatchRuns({
           summary={activeSummary}
           cache={eventCache}
           onChanged={() => setAttempt((value) => value + 1)}
+          onOpenBatch={(nextId) => {
+            setAttempt((value) => value + 1)
+            onSelect(nextId)
+          }}
           onClose={() => onSelect(null)}
         />
       </div>

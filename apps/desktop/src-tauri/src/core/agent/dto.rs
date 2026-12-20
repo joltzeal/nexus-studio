@@ -120,22 +120,25 @@ impl JobSnapshot {
             .ok_or_else(|| invalid("Account snapshot is missing its identity"))
     }
 
+    pub fn platform_user_id(&self) -> Option<&str> {
+        self.account
+            .get("platformUserId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+    }
+
     pub fn resources(&self) -> AgentResult<Vec<String>> {
         let mut resources = vec![
             format!("window:{}", self.window_id),
             format!("account:{}", self.account_id()?),
-            format!(
-                "vinted-identity:{}",
-                self.account["platformUserId"]
-                    .as_str()
-                    .ok_or_else(|| invalid("Account platform identity is missing"))?
-                    .trim_start_matches('0')
-            ),
-            format!(
-                "profile:{}",
-                serde_json::json!([self.connection_id, self.profile_id])
-            ),
         ];
+        if let Some(uid) = self.platform_user_id() {
+            resources.push(format!("vinted-identity:{}", uid.trim_start_matches('0')));
+        }
+        resources.push(format!(
+            "profile:{}",
+            serde_json::json!([self.connection_id, self.profile_id])
+        ));
         for product in &self.products {
             let id = product["id"]
                 .as_str()
@@ -323,6 +326,7 @@ pub enum StepState {
     ReviewRequired,
     ResultUnknown,
     SyncPending,
+    Failed,
     Skipped,
 }
 
@@ -337,6 +341,7 @@ impl StepState {
             Self::ReviewRequired => "review_required",
             Self::ResultUnknown => "result_unknown",
             Self::SyncPending => "sync_pending",
+            Self::Failed => "failed",
             Self::Skipped => "skipped",
         }
     }

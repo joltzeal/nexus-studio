@@ -4,6 +4,7 @@ import { emailApi } from '../../../raccoon/plugins/email/api'
 import type { EmailSettings as Settings } from '../../../raccoon/plugins/email/model'
 import { toast } from '../../../shared/model/toast'
 import { usePluginTask } from '../usePluginTask'
+import { EMAIL_INPUT_ON_WEAK, EMAIL_SELECT_ON_WEAK } from './field-styles'
 
 export function EmailSettings({ disabled }: { disabled: boolean }) {
   const [settings, setSettings] = useState<Settings | null>(null)
@@ -62,10 +63,11 @@ export function EmailSettings({ disabled }: { disabled: boolean }) {
     }
   }
   return (
-    <section className="flex flex-col gap-3 rounded-panel bg-bg-raised p-4 shadow-(--shadow-xs)">
+    <section className="tile flex flex-col gap-3 p-4">
       <h2 className="m-0 text-panel-title text-text-strong-950">邮箱任务设置</h2>
       <div className="grid gap-3 sm:grid-cols-2">
         <Select
+          className={EMAIL_SELECT_ON_WEAK}
           label="自动刷新 token"
           size="xsmall"
           value={String(draft.autoRefresh)}
@@ -76,6 +78,7 @@ export function EmailSettings({ disabled }: { disabled: boolean }) {
           ]}
         />
         <Input
+          className={EMAIL_INPUT_ON_WEAK}
           inputSize="xsmall"
           label="刷新间隔（分钟）"
           inputMode="numeric"
@@ -86,6 +89,7 @@ export function EmailSettings({ disabled }: { disabled: boolean }) {
           hint="5–1440 分钟"
         />
         <Select
+          className={EMAIL_SELECT_ON_WEAK}
           label="自动收信"
           size="xsmall"
           value={String(draft.autoReceive)}
@@ -96,6 +100,7 @@ export function EmailSettings({ disabled }: { disabled: boolean }) {
           ]}
         />
         <Input
+          className={EMAIL_INPUT_ON_WEAK}
           inputSize="xsmall"
           label="收信间隔（分钟）"
           inputMode="numeric"

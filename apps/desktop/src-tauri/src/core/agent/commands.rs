@@ -323,3 +323,327 @@ pub async fn sales_agent_related(
     })
     .await
 }
+
+#[tauri::command]
+pub async fn sales_agent_schedule_list(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: Option<String>,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| s.schedule_list(connection_id)).await
+}
+
+#[tauri::command]
+pub async fn sales_agent_schedule_save(
+    state: State<'_, Arc<AgentService>>,
+    input: Value,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| s.schedule_save(input)).await
+}
+
+#[tauri::command]
+pub async fn sales_agent_schedule_delete(
+    state: State<'_, Arc<AgentService>>,
+    id: String,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| s.schedule_delete(&id)).await
+}
+
+#[tauri::command]
+pub async fn sales_agent_schedule_run_now(
+    state: State<'_, Arc<AgentService>>,
+    id: String,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| s.schedule_run_now(&id)).await
+}
+
+#[tauri::command]
+pub async fn sales_agent_batch_retry_attention(
+    state: State<'_, Arc<AgentService>>,
+    id: String,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| s.retry_attention_batch(&id)).await
+}
+
+#[tauri::command]
+pub async fn sales_agent_store_profiles(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    platform_id: Option<String>,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store
+            .storefront_profiles(&connection_id, platform_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_store_listings(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    platform_id: Option<String>,
+    account_id: Option<String>,
+    status: Option<String>,
+    query: Option<String>,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store.storefront_listings(
+            &connection_id,
+            platform_id.as_deref(),
+            account_id.as_deref(),
+            status.as_deref(),
+            query.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_store_conversations(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    platform_id: Option<String>,
+    account_id: Option<String>,
+    filter: Option<String>,
+    query: Option<String>,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store.storefront_conversations(
+            &connection_id,
+            platform_id.as_deref(),
+            account_id.as_deref(),
+            filter.as_deref(),
+            query.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_store_messages(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    platform_id: String,
+    account_id: String,
+    conversation_id: String,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store
+            .storefront_messages(&connection_id, &platform_id, &account_id, &conversation_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_site_catalog(
+    state: State<'_, Arc<AgentService>>,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |_| Ok(super::markets::catalog_json())).await
+}
+
+#[tauri::command]
+pub async fn sales_agent_accounts_list(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    platform_id: Option<String>,
+    site_code: Option<String>,
+    status: Option<String>,
+    query: Option<String>,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store.accounts_list(
+            &connection_id,
+            platform_id.as_deref(),
+            site_code.as_deref(),
+            status.as_deref(),
+            query.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_get(
+    state: State<'_, Arc<AgentService>>,
+    account_id: String,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| s.store.account_get(&account_id)).await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_save(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    input: Value,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| s.store.account_save(&connection_id, &input)).await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_delete(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    account_id: String,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store.account_delete(&connection_id, &account_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_import(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    rows: Value,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store.account_import_batch(&connection_id, &rows)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_bind(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    account_id: String,
+    window_id: String,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store
+            .account_bind(&connection_id, &account_id, &window_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_unbind(
+    state: State<'_, Arc<AgentService>>,
+    window_id: String,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| s.store.account_unbind(&window_id)).await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_bindings(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| s.store.account_bindings(&connection_id)).await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_set_mailbox(
+    state: State<'_, Arc<AgentService>>,
+    account_id: String,
+    mailbox: Option<Value>,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store.account_set_mailbox(&account_id, mailbox.as_ref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_set_address(
+    state: State<'_, Arc<AgentService>>,
+    account_id: String,
+    address: Option<Value>,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store.account_set_address(&account_id, address.as_ref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_set_phone(
+    state: State<'_, Arc<AgentService>>,
+    account_id: String,
+    phone: String,
+    sms_otp_url: Option<String>,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store
+            .account_set_phone(&account_id, &phone, sms_otp_url.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_delete_batch(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    account_ids: Vec<String>,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store.account_delete_batch(&connection_id, &account_ids)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_bind_batch(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    pairs: Value,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store.account_bind_batch(&connection_id, &pairs)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_account_fetch_otp(
+    state: State<'_, Arc<AgentService>>,
+    url: String,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| s.store.account_fetch_otp(&url)).await
+}
+
+#[tauri::command]
+pub async fn sales_agent_order_watch_get(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| s.store.order_watch_get(&connection_id)).await
+}
+
+#[tauri::command]
+pub async fn sales_agent_order_watch_save(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    input: Value,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store.order_watch_save(&connection_id, &input)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_order_watch_set_enabled(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+    account_id: String,
+    enabled: bool,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store
+            .order_watch_set_enabled(&connection_id, &account_id, enabled)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sales_agent_order_watch_bark_test(
+    state: State<'_, Arc<AgentService>>,
+    connection_id: String,
+) -> Result<Value, PluginErrorPayload> {
+    run_agent(state, move |s| {
+        s.store.order_watch_bark_test(&connection_id)
+    })
+    .await
+}

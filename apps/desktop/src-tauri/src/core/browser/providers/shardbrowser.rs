@@ -895,6 +895,26 @@ impl ShardBrowserProvider {
         crate::core::shardbrowser_profiles::import(&folder, cookies)
     }
 
+    pub(crate) fn clear_local_data(
+        &self,
+        connection: &BrowserConnection,
+        record: &WindowRecord,
+        options: &crate::core::shardbrowser_profiles::ClearLocalDataOptions,
+    ) -> BrowserResult<crate::core::shardbrowser_profiles::ClearLocalDataResult> {
+        options.validate()?;
+        let _guard = self.operations.lock().map_err(|_| unavailable())?;
+        let (folder, version) = self.record(connection, record)?;
+        self.stopped(&record.id)?;
+        let sdk = self
+            .kernels
+            .pinned_with_profiles(&version, Some(self.root.clone()))
+            .map_err(|_| unavailable())?;
+        let _profile_lock = sdk
+            .lock_stopped_profile(&record.id)
+            .map_err(|_| uncertain())?;
+        crate::core::shardbrowser_profiles::clear_local_data(&folder, &record.id, options)
+    }
+
     pub(crate) fn editable_profile(
         &self,
         connection: &BrowserConnection,

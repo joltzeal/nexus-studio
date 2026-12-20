@@ -5,35 +5,28 @@ import {
   invoke as invokeBrowser,
   isTauri as pluginHostAvailable,
 } from '@tauri-apps/api/core'
-import { callPlugin } from '../../../raccoon/plugins/call'
 import { listBrowserWindows } from './dependencies'
 import {
+  agentUnavailable,
   createAgentBatch,
   controlAgentBatch,
   getAgentBatch,
   getAgentEvents,
-  getAgentSettings,
   listAgentBatches,
   listAgentTargets,
   readPickedProducts,
-  saveAgentSettings,
-  testAgentModel,
 } from './api'
 import {
+  agentPlugin,
   batch,
   ids,
   job,
   nativeWindow,
   now,
   product,
-  settings,
   target,
 } from './test-data'
 
-vi.mock('../../../raccoon/plugins/call', () => ({
-  callPlugin: vi.fn(),
-  PluginCallError: class extends Error {},
-}))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }))
 
 const input = {
@@ -68,15 +61,11 @@ describe('sales Agent native and plugin boundaries', () => {
       () => getAgentBatch(ids.batch),
       () => getAgentEvents(ids.batch),
       () => controlAgentBatch(ids.batch, 'pause'),
-      () => getAgentSettings(),
-      () => saveAgentSettings(settings),
-      () => testAgentModel('generation'),
       () => listAgentTargets('local'),
       () => readPickedProducts([ids.product]),
     ])
       await expect(operation()).rejects.toThrow('桌面应用')
     expect(invokeBrowser).not.toHaveBeenCalled()
-    expect(callPlugin).not.toHaveBeenCalled()
     expect(listBrowserWindows).not.toHaveBeenCalled()
   })
 
@@ -222,55 +211,8 @@ describe('sales Agent native and plugin boundaries', () => {
     await expect(getAgentEvents(ids.batch, 4)).rejects.toThrow('推进')
   })
 
-  it('reads and saves settings only through the authorized Agent plugin contract', async () => {
-    vi.mocked(callPlugin).mockResolvedValue({ settings: null })
-    expect(await getAgentSettings()).toBeNull()
-    vi.mocked(callPlugin).mockResolvedValue({ settings })
-    expect(await saveAgentSettings(settings)).toEqual(settings)
-    expect(callPlugin).toHaveBeenLastCalledWith(
-      'studio.sales-agent',
-      'sales.agent',
-      'salesAgent.settings.save',
-      { settings },
-      expect.any(Function),
-      120_000,
-    )
-    vi.mocked(callPlugin).mockResolvedValue({
-      settings: { ...settings, maxCopyRewrites: 0 },
-    })
-    await expect(saveAgentSettings(settings)).rejects.toThrow('未确认')
-    vi.mocked(callPlugin).mockResolvedValue({
-      ok: true,
-      kind: 'generation',
-      model: 'fixture-vision',
-      checks: { vision: true, english: true },
-      latencyMs: 12,
-    })
-    await expect(testAgentModel('generation')).resolves.toEqual({
-      ok: true,
-      kind: 'generation',
-      model: 'fixture-vision',
-      checks: { vision: true, english: true },
-    })
-    expect(callPlugin).toHaveBeenLastCalledWith(
-      'studio.sales-agent',
-      'sales.agent',
-      'salesAgent.models.test',
-      { kind: 'generation' },
-      expect.any(Function),
-      120_000,
-    )
-    vi.mocked(callPlugin).mockResolvedValue({ ok: false, model: 'fixture-vision' })
-    await expect(testAgentModel('generation')).rejects.toThrow('不能确认')
-  })
-
-  it('rejects invalid settings without echoing the submitted key or contacting the plugin', async () => {
-    const invalid = {
-      ...settings,
-      decision: { ...settings.decision, baseUrl: 'http://remote.example.invalid' },
-    }
-    await expect(saveAgentSettings(invalid)).rejects.toThrow('请检查')
-    expect(callPlugin).not.toHaveBeenCalled()
+  it('treats studio.sales-agent as available without plugin-local durable storage', () => {
+    expect(agentUnavailable(agentPlugin({ storageDurable: false }))).toBeNull()
   })
 })
 

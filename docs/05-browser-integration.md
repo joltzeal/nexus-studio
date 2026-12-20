@@ -691,6 +691,15 @@ Overview 的继续与待解决问题折叠区。问题来自已有代理检查�
 Cookie 读写采用官方 Chromium 数据库格式与对应平台 OSCrypt 模式。
 当前源码尚未通过本轮 Rust 编译及真实内核 Cookie 互通验收。
 
+单 Profile 统一本地数据清理（2026-12-20，源码接入，仅 **ShardBrowser Workspace**，无批量接口）：
+按白名单相对路径清理 `cookies`（`Cookies*`、`Trust Tokens*`、`Reporting and NEL*`、`Extension Cookies*`、`TransportSecurity`、`Network Persistent State`、`SCT Auditing Pending Reports`）、
+`cache`（根与 `Default/` 下的 HTTP/Code/GPU/Dawn/Shader/Media 缓存、`Shared Dictionary`、`Application Cache` 与 Service Worker 缓存）、
+`siteData`（`Local Storage`、`Session Storage`、`IndexedDB`、`WebStorage`、`File System`、`blob_storage`、`Databases`、`Service Worker/Database` 与缓存、`SessionData`、`QuotaManager*`、`SharedStorage*`、`DIPS*`、`PrivateAggregation*`、`InterestGroups*`、`Topics*`、`BrowsingTopicsSiteData*`）
+与 `history`（`History*`、`Archived History*`、`Top Sites*`、`Shortcuts*`、`Favicons*`、`Network Action Predictor*`、`Visited Links`、`Sessions`、会话/标签页文件与 `DownloadMetadata`），至少选择一项，重叠路径自动去重；
+严格保留 `create.json`、`profile.json`、`fingerprint.json`、`running.json`、`Local State`、`Default/Bookmarks*`、`Default/Preferences`、`Default/Secure Preferences`、`Default/Extensions` 与 `Default/Storage` 等受管及扩展状态文件。
+前置校验：仅限非回收站、未加密码密封（`protected=false`）、已停止且无待核对操作的 ShardBrowser Profile，持有停止态 Profile 独占锁并逐段拒绝符号链接。
+已暴露到 Tauri IPC / desktop-v2（`shardbrowser_profile_clear_local_data`，右键菜单/命令面板/Peek 菜单单选「清理本地数据」弹窗）、本地自动化 HTTP API（`POST /profiles/:id/clear-data`）、外部自动化 MCP（`clear_profile_local_data`）与工作台 AI 助手（`clear_profile_local_data`，L2 强制审批）。Rust 编译测试与实机浏览器验收待完成。
+
 新建 Profile 默认名称由固定英文词表随机组合，例如 `Amber Fox`。
 每次打开创建弹窗生成一次，弹窗会话内保持稳定，并避开当前列表已有名称。
 ShardBrowser 启动错误按代理配置、代理出口检查、Profile 占用、CDP 建立和内核执行分类。

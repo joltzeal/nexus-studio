@@ -146,6 +146,8 @@ impl AgentStore {
             // Events may be batch scoped without a job.
             tx.execute("DELETE FROM agent_events WHERE batch_id=?1", [id])
                 .map_err(storage_error)?;
+            tx.execute("DELETE FROM agent_batch_breakers WHERE batch_id=?1", [id])
+                .map_err(storage_error)?;
             tx.execute(
                 "DELETE FROM agent_notification_outbox WHERE batch_id=?1",
                 [id],
@@ -210,31 +212,5 @@ impl AgentService {
 
     pub(super) fn auto_retention(&self) {
         self.clean_artifacts();
-        let settings = self.host().and_then(|host| {
-            host.call(
-                "studio.sales-agent",
-                crate::core::plugin_host::manifest::Capability::SalesAgent,
-                "salesAgent.settings.get",
-                json!({}),
-                std::time::Duration::from_secs(10),
-            )
-            .map_err(super::host_error)
-        });
-        let Ok(settings) = settings else { return };
-        // User policy is read fresh; disabled installations perform no history deletion.
-        if settings["settings"]["retention"]["enabled"] != true {
-            return;
-        }
-        let Some(days) = settings["settings"]["retention"]["days"]
-            .as_u64()
-            .and_then(|d| u32::try_from(d).ok())
-        else {
-            return;
-        };
-        if let Ok(preview) = self.store.retention_preview(days)
-            && let Some(token) = preview["token"].as_str()
-        {
-            let _ = self.retention_clean(token);
-        }
     }
 }

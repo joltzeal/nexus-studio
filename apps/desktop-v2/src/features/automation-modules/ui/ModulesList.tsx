@@ -139,11 +139,13 @@ export function ModulesList({ modules, loaded, busy, onRemove, onAdd }: {
               variant={it.on ? "primary" : "neutral"}
               mode={it.on ? "lighter" : "stroke"}
               size="2xsmall"
+              contentAlign="start"
+              className="max-w-full min-w-0 shrink"
               aria-pressed={it.on}
               disabled={saving === m.id}
               onClick={(e) => { e.stopPropagation(); void toggle(m, perm, it.kind, it.id); }}
             >
-              <span className="truncate">{it.what}</span>
+              {it.what}
             </Button>
           </Tooltip>
         ))}

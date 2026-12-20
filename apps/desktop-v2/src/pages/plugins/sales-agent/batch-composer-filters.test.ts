@@ -239,7 +239,7 @@ describe('execution window account status filters', () => {
       .props.onCheckedChange?.(true)
     expect(button('分配到 Blocked')!.props.disabled).toBe(true)
     expect(button('选择可用Profile')!.props.disabled).toBe(true)
-    expect(button('检查并创建批次')!.props.disabled).toBe(true)
+    expect(button('开始执行')!.props.disabled).toBe(true)
     expect(
       components(render(), Checkbox).find(
         (node) => node.props['aria-label'] === '选择Profile Other blocked',
@@ -290,7 +290,7 @@ describe('execution window account status filters', () => {
       hooks.dispose()
       hooks = new KernelHookHarness(state)
       await settle()
-      click('检查并创建批次')
+      click('开始执行')
       await settle()
       click('确认并创建')
       await flushPromises()
@@ -320,7 +320,7 @@ describe('execution window account status filters', () => {
     hooks.dispose()
     hooks = new KernelHookHarness(state)
     await settle()
-    click('检查并创建批次')
+    click('开始执行')
     await settle()
     click('确认并创建')
     await flushPromises()

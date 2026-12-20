@@ -10,6 +10,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  FIELD_CONTROL_CLASS,
   Field,
   FieldGroup,
   FieldLabel,
@@ -86,6 +87,7 @@ function EditFields({
           </div>
           {field.key === 'description' ? (
             <Textarea
+              className={FIELD_CONTROL_CLASS}
               id={`${prefix}-${field.key}`}
               value={values[field.key]}
               maxLength={field.max}
@@ -124,6 +126,7 @@ function EditFields({
           ) : (
             <Input
               inputSize="xsmall"
+              className={FIELD_CONTROL_CLASS}
               id={`${prefix}-${field.key}`}
               value={values[field.key]}
               maxLength={field.max}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Alert, DialogModal, Input, Select } from '@proxyshard/shardx-ui-kit'
 import type { MailboxInput, MailboxView } from '../../../raccoon/plugins/email/model'
+import { EMAIL_INPUT_ON_SURFACE, EMAIL_SELECT_ON_SURFACE } from './field-styles'
 
 export function MailboxForm({
   mailbox,
@@ -24,7 +25,7 @@ export function MailboxForm({
   const [group, setGroup] = useState('')
   const [enabled, setEnabled] = useState(true)
   useEffect(() => {
-    setTransport(mailbox?.transport ?? 'graph')
+    setTransport(mailbox?.transport === 'imap' ? 'imap' : 'graph')
     setEmail(mailbox?.email ?? '')
     setClientId(mailbox?.clientId ?? '')
     setNote(mailbox?.note ?? '')
@@ -75,6 +76,7 @@ export function MailboxForm({
           </Alert>
         )}
         <Input
+          className={EMAIL_INPUT_ON_SURFACE}
           inputSize="xsmall"
           label="邮箱地址"
           type="email"
@@ -82,6 +84,7 @@ export function MailboxForm({
           onChange={(event) => setEmail(event.target.value)}
         />
         <Input
+          className={EMAIL_INPUT_ON_SURFACE}
           inputSize="xsmall"
           label="Microsoft Client ID"
           technical
@@ -89,6 +92,7 @@ export function MailboxForm({
           onChange={(event) => setClientId(event.target.value)}
         />
         <Select
+          className={EMAIL_SELECT_ON_SURFACE}
           label="收信方式"
           size="xsmall"
           value={transport}
@@ -99,6 +103,7 @@ export function MailboxForm({
           ]}
         />
         <Input
+          className={EMAIL_INPUT_ON_SURFACE}
           inputSize="xsmall"
           secret
           label="Refresh token"
@@ -110,6 +115,7 @@ export function MailboxForm({
           }
         />
         <Input
+          className={EMAIL_INPUT_ON_SURFACE}
           inputSize="xsmall"
           secret
           label="密码（仅资料）"
@@ -119,12 +125,14 @@ export function MailboxForm({
           hint={mailbox?.hasPassword ? '已保存；留空保持现有密码' : '不参与自动登录'}
         />
         <Input
+          className={EMAIL_INPUT_ON_SURFACE}
           inputSize="xsmall"
           label="备注"
           value={note}
           onChange={(event) => setNote(event.target.value)}
         />
         <Input
+          className={EMAIL_INPUT_ON_SURFACE}
           inputSize="xsmall"
           label="分组"
           maxLength={64}
@@ -133,6 +141,7 @@ export function MailboxForm({
           hint="留空为未分组；输入新名称即可创建分组"
         />
         <Select
+          className={EMAIL_SELECT_ON_SURFACE}
           label="邮箱状态"
           size="xsmall"
           value={String(enabled)}

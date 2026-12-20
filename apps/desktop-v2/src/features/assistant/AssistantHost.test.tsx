@@ -6,6 +6,7 @@ import {
   defaultAssistantSettings,
   useAssistant,
 } from '../../raccoon/assistant/store'
+import { useNav } from '../../shared/model/navigation'
 import { AssistantHost } from './AssistantHost'
 
 let container: HTMLDivElement
@@ -55,6 +56,7 @@ describe('AssistantHost and floating panel', () => {
       selectedModelOverride: null,
       reasoningEffortOverride: null,
     })
+    useNav.setState({ section: 'profiles' })
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -127,5 +129,22 @@ describe('AssistantHost and floating panel', () => {
 
     expect(document.querySelector('[data-assistant-panel]')).not.toBeNull()
     expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+  })
+
+  it('automatically hides floating FAB and popover while on the dedicated AI Agent page', async () => {
+    await act(async () => {
+      root.render(<AssistantHost />)
+    })
+    expect(document.querySelector('[data-assistant-host]')).not.toBeNull()
+
+    await act(async () => {
+      useNav.setState({ section: 'assistant' })
+    })
+    expect(document.querySelector('[data-assistant-host]')).toBeNull()
+
+    await act(async () => {
+      useNav.setState({ section: 'profiles' })
+    })
+    expect(document.querySelector('[data-assistant-host]')).not.toBeNull()
   })
 })

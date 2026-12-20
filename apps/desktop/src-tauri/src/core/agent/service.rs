@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,7 @@ pub struct AgentService {
     pub(crate) artifacts: Artifacts,
     pub(crate) host: Weak<PluginHost>,
     pub(crate) windows: Weak<WindowService>,
+    pub(crate) assistant: OnceLock<Weak<crate::core::assistant::AssistantService>>,
     pub(crate) active: Mutex<HashMap<String, Arc<ActiveActor>>>,
     isolating: Mutex<HashSet<String>>,
     dispatch_cursor: Mutex<Option<(String, String)>>,
@@ -90,6 +91,7 @@ impl AgentService {
             artifacts,
             host: Arc::downgrade(host),
             windows: Weak::new(),
+            assistant: OnceLock::new(),
             active: Mutex::new(HashMap::from([(scope.job_id.clone(), actor)])),
             isolating: Mutex::new(HashSet::new()),
             dispatch_cursor: Mutex::new(None),
@@ -120,6 +122,7 @@ impl AgentService {
             artifacts,
             host: Arc::downgrade(host),
             windows: Arc::downgrade(windows),
+            assistant: OnceLock::new(),
             active: Mutex::new(HashMap::new()),
             isolating: Mutex::new(HashSet::new()),
             dispatch_cursor: Mutex::new(None),
@@ -197,12 +200,17 @@ impl AgentService {
         let weak = Arc::downgrade(self);
         thread::spawn(move || {
             let mut last_retention = Instant::now();
+            let mut last_schedules = Instant::now();
             loop {
                 let Some(service) = weak.upgrade() else { break };
                 if !service.running.load(Ordering::Acquire) {
                     break;
                 }
                 service.flush_notifications();
+                if last_schedules.elapsed() >= Duration::from_secs(15) {
+                    service.tick_schedules();
+                    last_schedules = Instant::now();
+                }
                 if last_retention.elapsed() >= Duration::from_secs(60) {
                     service.auto_retention();
                     last_retention = Instant::now();
@@ -211,6 +219,23 @@ impl AgentService {
                 thread::sleep(Duration::from_secs(1));
             }
         });
+    }
+
+    pub fn attach_assistant(&self, assistant: &Arc<crate::core::assistant::AssistantService>) {
+        let _ = self.assistant.set(Arc::downgrade(assistant));
+    }
+
+    pub(crate) fn resolve_effective_settings(&self, is_patrol_preset: bool) -> AgentResult<Value> {
+        let project_ai = if let Some(assistant) = self.assistant.get().and_then(Weak::upgrade) {
+            match assistant.resolve_agent_model_endpoints() {
+                Ok(endpoints) => Some(endpoints),
+                Err(_) if is_patrol_preset => None,
+                Err(err) => return Err(invalid(&err.message)),
+            }
+        } else {
+            None
+        };
+        super::settings::build_runtime_settings(project_ai, is_patrol_preset)
     }
 
     pub(crate) fn host(&self) -> AgentResult<Arc<PluginHost>> {
@@ -237,16 +262,8 @@ impl AgentService {
         }
         let host = self.host()?;
         host.agent_caller().map_err(host_error)?;
-        let settings_reply = host
-            .call(
-                "studio.sales-agent",
-                Capability::SalesAgent,
-                "salesAgent.settings.get",
-                json!({}),
-                Duration::from_secs(30),
-            )
-            .map_err(host_error)?;
-        let settings = validate_settings(&settings_reply["settings"])?;
+        let is_patrol_preset = matches!(input.preset, Preset::InspectAccounts | Preset::Warmup);
+        let settings = self.resolve_effective_settings(is_patrol_preset)?;
         let windows = self.windows()?;
         let batch_id = Uuid::new_v4().to_string();
         self.artifacts.begin(&batch_id)?;
@@ -254,6 +271,7 @@ impl AgentService {
             let deadline = Instant::now() + Duration::from_secs(10 * 60);
             let mut snapshots = Vec::with_capacity(input.assignments.len());
             let mut total_bytes = 0;
+            let mut seen_accounts = HashSet::new();
             let mut identities = HashSet::new();
             for assignment in &input.assignments {
                 if Instant::now() >= deadline {
@@ -281,12 +299,16 @@ impl AgentService {
                 if !allow_blocked && account["status"] == "blocked" {
                     return Err(denied("Confirmed blocked accounts cannot start Agent jobs"));
                 }
-                let identity = account["platformUserId"]
+                let account_id = account["accountId"]
                     .as_str()
-                    .ok_or_else(|| invalid("Account platform identity is missing"))?
-                    .trim_start_matches('0')
+                    .ok_or_else(|| invalid("Account identity is missing"))?
                     .to_owned();
-                if !identities.insert(identity) {
+                if !seen_accounts.insert(account_id) {
+                    return Err(conflict("Two windows are bound to the same account"));
+                }
+                if let Some(identity) = account["platformUserId"].as_str().filter(|s| !s.is_empty())
+                    && !identities.insert(identity.trim_start_matches('0').to_owned())
+                {
                     return Err(conflict(
                         "Two windows are bound to the same platform account",
                     ));
@@ -549,16 +571,7 @@ impl AgentService {
         &self,
         window_id: &str,
     ) -> AgentResult<(Value, String, Value)> {
-        let reply = self
-            .host()?
-            .call(
-                "studio.vinted-accounts",
-                Capability::AccountPool,
-                "vinted.accounts.agent.snapshot",
-                json!({"windowId":window_id}),
-                Duration::from_secs(20),
-            )
-            .map_err(host_error)?;
+        let reply = self.store.account_snapshot_by_window(window_id)?;
         if reply["windowId"].as_str() != Some(window_id) {
             return Err(denied("Account snapshot belongs to another window"));
         }
@@ -583,12 +596,22 @@ impl AgentService {
         snapshot: &JobSnapshot,
         read_only: bool,
     ) -> AgentResult<()> {
+        let _ = self.verify_account_live_identity(snapshot, read_only)?;
+        Ok(())
+    }
+
+    pub(crate) fn verify_account_live_identity(
+        &self,
+        snapshot: &JobSnapshot,
+        read_only: bool,
+    ) -> AgentResult<Option<String>> {
         let (current, origin, session) = self.account_snapshot_projection(&snapshot.window_id)?;
-        if current["accountId"] != snapshot.account["accountId"]
-            || current["platformUserId"] != snapshot.account["platformUserId"]
-            || origin != snapshot.platform_origin
-            || current["bindingRevision"] != snapshot.account["bindingRevision"]
-        {
+        if !account_identity_compatible(
+            &snapshot.account,
+            &current,
+            &snapshot.platform_origin,
+            &origin,
+        ) {
             return Err(denied(
                 "Bound platform account identity changed after the job was created",
             ));
@@ -603,7 +626,10 @@ impl AgentService {
                 "Current window session requires login before browser writes",
             ));
         }
-        Ok(())
+        Ok(current["platformUserId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned))
     }
 
     pub(crate) fn verify_binding(&self, snapshot: &JobSnapshot) -> AgentResult<()> {
@@ -874,10 +900,21 @@ impl AgentService {
                 let mut output: StepOutput = serde_json::from_value(output)
                     .map_err(|_| invalid("Invalid bounded graph step response"))?;
                 for endpoint in ["decision", "generation"] {
+                    let mut secrets: Vec<&str> = Vec::new();
                     if let Some(secret) = job.settings[endpoint]["apiKey"]
                         .as_str()
                         .filter(|key| !key.is_empty())
                     {
+                        secrets.push(secret);
+                    }
+                    if let Some(headers) = job.settings[endpoint]["customHeaders"].as_array() {
+                        for header in headers {
+                            if let Some(val) = header["value"].as_str().filter(|v| v.len() > 3) {
+                                secrets.push(val);
+                            }
+                        }
+                    }
+                    for secret in secrets {
                         output.phase = output.phase.replace(secret, "[REDACTED]");
                         if let Some(message) = output.message.as_mut() {
                             *message = message.replace(secret, "[REDACTED]");
@@ -924,8 +961,10 @@ impl AgentService {
         if let Ok(_active) = self.active.lock() {
             actor.accepting.store(false, Ordering::Release);
         }
-        if result.is_err() {
-            let _ = self.store.interrupt(&job.id, "execution_interrupted");
+        if let Err(err) = result {
+            let _ = self
+                .store
+                .fail_execution(&job.id, "execution_failed", &err.code, &err.message);
         }
         actor.graph_done.store(true, Ordering::Release);
         self.cleanup_actors();
@@ -1024,10 +1063,13 @@ impl AgentService {
                 actor.releasing.store(false, Ordering::Release);
                 continue;
             };
+            let patrol_blocked_releasable = job.state == "blocked"
+                && matches!(job.preset, Preset::Warmup | Preset::InspectAccounts);
             let release = !uncertain
                 && (control != "takeover" || self.verify_account(&job.snapshot, false).is_ok())
-                && ((self.store.needs_reprepare(&job.id).unwrap_or(false)
-                    && !matches!(job.state.as_str(), "blocked" | "result_unknown"))
+                && (patrol_blocked_releasable
+                    || (self.store.needs_reprepare(&job.id).unwrap_or(false)
+                        && !matches!(job.state.as_str(), "blocked" | "result_unknown"))
                     || !matches!(
                         job.state.as_str(),
                         "running" | "review_required" | "result_unknown" | "blocked"
@@ -1171,12 +1213,34 @@ pub(crate) fn job_budgets(job: &Job) -> (u64, Duration) {
     (steps, Duration::from_millis(millis))
 }
 
-pub(crate) fn browser_error(_: crate::core::browser::provider::BrowserError) -> PluginErrorPayload {
-    PluginErrorPayload::new(
-        "UNAVAILABLE",
-        "Browser provider could not validate or control the assigned window",
-        false,
-    )
+pub(crate) fn browser_error(
+    err: crate::core::browser::provider::BrowserError,
+) -> PluginErrorPayload {
+    let lower_code = err.code.to_ascii_lowercase();
+    let lower_msg = err.message.to_ascii_lowercase();
+    let code = if lower_code.contains("proxy")
+        || lower_msg.contains("proxy")
+        || lower_msg.contains("代理")
+    {
+        "PROXY_ERROR"
+    } else if lower_code.contains("timeout") || lower_msg.contains("timeout") {
+        "TIMEOUT"
+    } else if lower_code == "not_found" {
+        "NOT_FOUND"
+    } else if lower_code == "conflict" {
+        "CONFLICT"
+    } else if lower_code == "rate_limited" {
+        "RATE_LIMITED"
+    } else {
+        "UNAVAILABLE"
+    };
+    let clean = crate::core::plugin_host::process::scrub_url_credentials(&err.message);
+    let detail: String = if clean.trim().is_empty() {
+        "Browser provider could not validate or control the assigned window".to_owned()
+    } else {
+        clean.trim().chars().take(600).collect()
+    };
+    PluginErrorPayload::new(code, &detail, err.retryable)
 }
 
 pub(crate) fn parse_window(value: Value) -> AgentResult<WindowSnapshot> {
@@ -1193,6 +1257,38 @@ pub(crate) fn parse_window(value: Value) -> AgentResult<WindowSnapshot> {
         return Err(invalid("Unsupported browser provider"));
     }
     Ok(window)
+}
+
+pub(crate) fn valid_platform_user_id(identity: &str) -> bool {
+    !identity.is_empty()
+        && identity.len() <= 32
+        && !identity.starts_with('0')
+        && identity.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub(crate) fn account_identity_compatible(
+    frozen: &Value,
+    current: &Value,
+    frozen_origin: &str,
+    current_origin: &str,
+) -> bool {
+    if current["accountId"] != frozen["accountId"]
+        || current["bindingRevision"] != frozen["bindingRevision"]
+    {
+        return false;
+    }
+    if let Some(frozen_uid) = frozen["platformUserId"].as_str().filter(|s| !s.is_empty()) {
+        current["platformUserId"].as_str() == Some(frozen_uid) && current_origin == frozen_origin
+    } else {
+        let uid_ok = match current.get("platformUserId") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(id)) => valid_platform_user_id(id),
+            _ => false,
+        };
+        let origin_ok = frozen["homepageUrl"].as_str().unwrap_or("").is_empty()
+            || current_origin == frozen_origin;
+        uid_ok && origin_ok
+    }
 }
 
 pub(crate) fn validate_account(value: &Value) -> AgentResult<(Value, String)> {
@@ -1217,29 +1313,29 @@ pub(crate) fn validate_account(value: &Value) -> AgentResult<(Value, String)> {
     ) {
         return Err(invalid("Invalid account status"));
     }
-    let identity = value["platformUserId"]
-        .as_str()
-        .ok_or_else(|| invalid("Account platform identity must be independently known"))?;
-    if identity.is_empty()
-        || identity.len() > 32
-        || identity.starts_with('0')
-        || !identity.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err(invalid("Invalid bound platform identity"));
-    }
+    let identity: Option<&str> = match value.get("platformUserId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            if !valid_platform_user_id(s) {
+                return Err(invalid("Invalid bound platform identity"));
+            }
+            Some(s.as_str())
+        }
+        _ => return Err(invalid("Invalid bound platform identity")),
+    };
     let homepage = value["homepageUrl"]
         .as_str()
         .ok_or_else(|| invalid("Account homepage must be explicit text"))?;
     text(homepage, 0, 2048)?;
-    // Empty homepages can be inspected using an independently confirmed ID.
-    // The product's explicit default market is US; identity is never inferred.
-    let origin = if homepage.is_empty() {
+    // Empty homepages can run in automatic identity discovery mode (or use an
+    // independently confirmed ID). The default market is US until discovered.
+    let (origin, resolved_identity) = if homepage.is_empty() {
         let origin = value
             .get("platformOrigin")
             .and_then(Value::as_str)
             .unwrap_or("https://www.vinted.com");
         validate_platform_origin(origin)?;
-        origin.to_owned()
+        (origin.to_owned(), identity.map(str::to_owned))
     } else {
         if homepage
             .chars()
@@ -1249,7 +1345,12 @@ pub(crate) fn validate_account(value: &Value) -> AgentResult<(Value, String)> {
             return Err(invalid("Invalid account homepage URL"));
         }
         let url = url::Url::parse(homepage).map_err(|_| invalid("Invalid account homepage URL"))?;
-        let origin = url.origin().ascii_serialization();
+        let origin = match url.host_str() {
+            Some(host) if url.scheme() == "https" && host.starts_with("vinted.") => {
+                format!("https://www.{host}")
+            }
+            _ => url.origin().ascii_serialization(),
+        };
         validate_platform_origin(&origin)?;
         if !url.username().is_empty()
             || url.password().is_some()
@@ -1265,7 +1366,12 @@ pub(crate) fn validate_account(value: &Value) -> AgentResult<(Value, String)> {
             .ok_or_else(|| invalid("Homepage requires a numeric member"))?;
         let member = member.trim_end_matches('/');
         let numeric = member.split('-').next().unwrap_or("");
-        if member.contains('/') || numeric != identity {
+        if member.contains('/') || !valid_platform_user_id(numeric) {
+            return Err(invalid("Homepage requires a numeric member"));
+        }
+        if let Some(expected) = identity
+            && numeric != expected
+        {
             return Err(denied("Homepage does not match the bound identity"));
         }
         if let Some(explicit) = value.get("platformOrigin")
@@ -1273,35 +1379,19 @@ pub(crate) fn validate_account(value: &Value) -> AgentResult<(Value, String)> {
         {
             return Err(denied("Account market differs from its homepage"));
         }
-        origin
+        (origin, Some(identity.unwrap_or(numeric).to_owned()))
     };
     // Explicit projection: account plugin observations may contain financial PII.
     // Neither arbitrary observations nor their nested fields enter Agent snapshots.
     Ok((
         json!({"accountId":id,"bindingRevision":binding,"account":account,"status":status,
-        "homepageUrl":homepage,"platformUserId":identity}),
+        "homepageUrl":homepage,"platformUserId":resolved_identity}),
         origin,
     ))
 }
 
 pub(super) fn validate_platform_origin(origin: &str) -> AgentResult<()> {
-    let url = url::Url::parse(origin).map_err(|_| invalid("Invalid Vinted market origin"))?;
-    if origin != url.origin().ascii_serialization()
-        || url.scheme() != "https"
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url
-            .host_str()
-            .and_then(|host| host.strip_prefix("www.vinted."))
-            .is_none_or(|market| {
-                ![
-                    "com", "co.uk", "fr", "de", "it", "es", "nl", "be", "at", "pl", "pt", "cz",
-                    "sk", "lt", "lu", "se", "dk", "fi", "hr", "hu", "ro", "gr", "ie",
-                ]
-                .contains(&market)
-            })
-    {
+    if !super::markets::is_valid_vinted_origin(origin) {
         return Err(invalid(
             "Account market requires an exact supported HTTPS www.vinted origin",
         ));
@@ -1383,6 +1473,7 @@ fn normalize_create(input: &mut BatchCreateInput) -> AgentResult<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) use super::settings::validate_settings;
 
 pub(crate) fn verify_publication_reply(reply: &Value, payload: &Value) -> AgentResult<()> {

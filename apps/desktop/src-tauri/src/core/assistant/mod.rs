@@ -1,7 +1,9 @@
 pub mod commands;
 pub mod dto;
 pub mod mentions;
+pub mod p0_p2;
 pub mod policy;
+pub mod scheduler;
 pub mod schema;
 pub mod service;
 pub mod store;
@@ -19,7 +21,8 @@ use crate::core::runtime_paths::RuntimePaths;
 use crate::core::script_tasks::{SHARD_MOTION_SOURCE, ScriptTaskService};
 use crate::core::window_service::WindowService;
 use crate::core::workspace_paths::{
-    active_space_root, assistant_attachments_dir, assistant_database_path, database_path,
+    active_space_root, assistant_attachments_dir, assistant_database_path, assistant_exports_dir,
+    database_path,
 };
 use std::fs;
 use std::sync::Arc;
@@ -34,6 +37,7 @@ pub fn initialize(app: &tauri::App) -> Result<(), String> {
     let space_root = active_space_root(&app_data)?;
     let db_path = assistant_database_path(&space_root);
     let attachments_dir = assistant_attachments_dir(&space_root);
+    let exports_dir = assistant_exports_dir(&space_root);
     let raccoon_db_path = database_path(&space_root);
     let runtime = RuntimePaths::for_app(app)?;
 
@@ -60,6 +64,7 @@ pub fn initialize(app: &tauri::App) -> Result<(), String> {
         .try_state::<Arc<ScriptTaskService>>()
         .map(|s| Arc::clone(&s));
     let sales_agent = app.try_state::<Arc<AgentService>>().map(|s| Arc::clone(&s));
+    let sales_agent_for_attach = sales_agent.clone();
 
     let shard_motion_path = {
         let dir = space_root.join("assistant-runtime");
@@ -81,10 +86,17 @@ pub fn initialize(app: &tauri::App) -> Result<(), String> {
         sales_agent,
         raccoon_db_path,
         shard_motion_path,
+        app_handle: Some(app.handle().clone()),
     });
 
-    let service = AssistantService::open(db_path, attachments_dir, runtime, tools)
-        .map_err(|err| err.message)?;
-    app.manage(Arc::new(service));
+    let service = Arc::new(
+        AssistantService::open_with_exports(db_path, attachments_dir, exports_dir, runtime, tools)
+            .map_err(|err| err.message)?,
+    );
+    if let Some(agent) = sales_agent_for_attach {
+        agent.attach_assistant(&service);
+    }
+    service.start_scheduler();
+    app.manage(service);
     Ok(())
 }

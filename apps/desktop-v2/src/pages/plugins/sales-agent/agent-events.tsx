@@ -67,7 +67,7 @@ export function AgentEvents({
 
   return (
     <section className="flex min-w-0 flex-col gap-3" aria-label="执行事件">
-      <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-help">
         <strong>执行事件</strong>
         <span>游标 {stream.cursor} — 保留最近 500 条</span>
         <Button

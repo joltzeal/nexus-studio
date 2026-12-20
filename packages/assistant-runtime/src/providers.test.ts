@@ -3,6 +3,7 @@ import {
   createScopedProviderFetch,
   fetchProviderModels,
   testProviderConnection,
+  transcribeAudio,
 } from './providers.js'
 
 describe('assistant-runtime providers', () => {
@@ -88,5 +89,74 @@ describe('assistant-runtime providers', () => {
     )
     expect(res.ok).toBe(false)
     expect(res.message).toContain('401')
+  })
+
+  it('transcribes audio via multipart /audio/transcriptions with auth headers and rejects unsupported drivers', async () => {
+    let seenUrl = ''
+    let seenMethod = ''
+    let seenHeaders: Record<string, string> = {}
+    let seenBodyText = ''
+
+    const sttFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      seenUrl = String(input)
+      seenMethod = init?.method ?? ''
+      seenHeaders = (init?.headers as Record<string, string>) ?? {}
+      seenBodyText = Buffer.from(init?.body as Uint8Array).toString('utf8')
+      return new Response(
+        JSON.stringify({ text: '  打开代理列表并测试  ', language: 'zh' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof globalThis.fetch
+
+    const sampleAudio = Buffer.from('RIFFtestWAVEdata').toString('base64')
+    const result = await transcribeAudio(
+      {
+        id: 'p-stt',
+        name: 'SiliconFlow',
+        driver: 'openai_compatible',
+        baseUrl: 'https://api.siliconflow.cn/v1/',
+        apiKey: 'sk-stt-secret',
+        customHeaders: [{ name: 'X-Custom-Trace', value: 'voice-1' }],
+      },
+      {
+        modelId: 'FunAudioLLM/SenseVoiceSmall',
+        mimeType: 'audio/wav',
+        dataBase64: sampleAudio,
+        language: 'zh',
+        prompt: 'Raccoon, SOCKS5',
+      },
+      sttFetch,
+    )
+
+    expect(seenUrl).toBe('https://api.siliconflow.cn/v1/audio/transcriptions')
+    expect(seenMethod).toBe('POST')
+    expect(seenHeaders.Authorization).toBe('Bearer sk-stt-secret')
+    expect(seenHeaders['X-Custom-Trace']).toBe('voice-1')
+    expect(seenHeaders['Content-Type']).toContain('multipart/form-data; boundary=')
+    expect(seenBodyText).toContain('filename="voice.wav"')
+    expect(seenBodyText).toContain('FunAudioLLM/SenseVoiceSmall')
+    expect(seenBodyText).toContain('name="language"\r\n\r\nzh')
+    expect(seenBodyText).toContain('Raccoon, SOCKS5')
+    expect(result.text).toBe('打开代理列表并测试')
+    expect(result.language).toBe('zh')
+    expect(result.modelId).toBe('FunAudioLLM/SenseVoiceSmall')
+    expect(result.providerName).toBe('SiliconFlow')
+
+    await expect(
+      transcribeAudio(
+        {
+          id: 'p-anth',
+          name: 'Claude',
+          driver: 'anthropic',
+          apiKey: 'sk-ant',
+        },
+        {
+          modelId: 'whisper-1',
+          mimeType: 'audio/wav',
+          dataBase64: sampleAudio,
+        },
+        sttFetch,
+      ),
+    ).rejects.toThrow(/OpenAI/)
   })
 })

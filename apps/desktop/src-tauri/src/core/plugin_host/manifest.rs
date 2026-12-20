@@ -149,12 +149,31 @@ pub struct PluginUiService {
     pub methods: Vec<String>,
 }
 
+fn default_sidebar_max_items() -> u32 {
+    6
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PluginSidebarPanel {
+    pub capability: Capability,
+    pub summary_method: String,
+    #[serde(default)]
+    pub action_methods: Vec<String>,
+    #[serde(default = "default_sidebar_max_items")]
+    pub max_items: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_interval_ms: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PluginUi {
     pub protocol_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation: Option<PluginNavigation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_panel: Option<PluginSidebarPanel>,
     #[serde(default)]
     pub services: Vec<PluginUiService>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,12 +268,38 @@ impl PluginManifest {
     pub fn validate(&self) -> Result<(), ManifestError> {
         if let Some(ui) = &self.ui
             && (ui.protocol_version != 1
-                || (ui.navigation.is_none() && ui.profile_table.is_none())
+                || (ui.navigation.is_none()
+                    && ui.profile_table.is_none()
+                    && ui.sidebar_panel.is_none())
                 || (ui.profile_table.is_none() && !ui.services.is_empty())
                 || ui
                     .navigation
                     .as_ref()
                     .is_some_and(|entry| !entry.icon.valid())
+                || ui.sidebar_panel.as_ref().is_some_and(|panel| {
+                    !self.capabilities.contains(&panel.capability)
+                        || !valid_ui_id(&panel.summary_method)
+                        || super::super::plugin_service::webview_method_capability(
+                            panel.capability,
+                            &panel.summary_method,
+                        )
+                        .is_err()
+                        || panel.action_methods.len() > 10
+                        || has_duplicates(&panel.action_methods)
+                        || panel.action_methods.contains(&panel.summary_method)
+                        || panel.action_methods.iter().any(|method| {
+                            !valid_ui_id(method)
+                                || super::super::plugin_service::webview_method_capability(
+                                    panel.capability,
+                                    method,
+                                )
+                                .is_err()
+                        })
+                        || !(1..=6).contains(&panel.max_items)
+                        || panel
+                            .poll_interval_ms
+                            .is_some_and(|ms| !(5_000..=60_000).contains(&ms))
+                })
                 || ui.profile_table.as_ref().is_some_and(|entry| {
                     entry.title.trim().is_empty()
                         || entry.title.chars().count() > 200
@@ -486,6 +531,50 @@ mod version_tests {
         manifest["ui"].as_object_mut().unwrap().remove("services");
         manifest["ui"]["navigation"]["icon"]["paths"] = serde_json::json!(["<script>"]);
         assert!(PluginManifest::parse(&serde_json::to_vec(&manifest).unwrap()).is_err());
+    }
+
+    #[test]
+    fn sidebar_panel_validates_capability_methods_bounds_and_polling() {
+        let mut manifest = ui_manifest();
+        manifest["ui"] = serde_json::json!({
+            "protocolVersion": 1,
+            "sidebarPanel": {
+                "capability": "account.pool",
+                "summaryMethod": "sidebar.summary",
+                "actionMethods": ["accounts.toggle"],
+                "maxItems": 5,
+                "pollIntervalMs": 10_000
+            }
+        });
+        let ui = PluginManifest::parse(&serde_json::to_vec(&manifest).unwrap())
+            .unwrap()
+            .ui
+            .unwrap();
+        let panel = ui.sidebar_panel.unwrap();
+        assert_eq!(panel.summary_method, "sidebar.summary");
+        assert_eq!(panel.action_methods, ["accounts.toggle"]);
+        assert_eq!(panel.max_items, 5);
+        assert_eq!(panel.poll_interval_ms, Some(10_000));
+
+        for (field, bad) in [
+            ("capability", serde_json::json!("email.provider")),
+            ("summaryMethod", serde_json::json!("ui.sidebar.summary")),
+            ("actionMethods", serde_json::json!(["window.detach"])),
+            ("actionMethods", serde_json::json!(["sidebar.summary"])),
+            (
+                "actionMethods",
+                serde_json::json!(["accounts.toggle", "accounts.toggle"]),
+            ),
+            ("maxItems", serde_json::json!(7)),
+            ("pollIntervalMs", serde_json::json!(1_000)),
+        ] {
+            let mut invalid = manifest.clone();
+            invalid["ui"]["sidebarPanel"][field] = bad;
+            assert!(
+                PluginManifest::parse(&serde_json::to_vec(&invalid).unwrap()).is_err(),
+                "expected invalid sidebarPanel.{field}"
+            );
+        }
     }
 
     #[test]

@@ -136,9 +136,11 @@ export type VirtualCardColumnId =
   | 'address1'
   | 'postalCode'
   | 'note'
+  | 'createdAt'
 
 interface VirtualCardRowItem {
   card: VirtualCardRecord
+  createdAtMs: number
   tagMap: ReadonlyMap<string, VirtualCardBusinessTag>
   linkedProfiles: readonly LinkedCardProfileItem[]
   mergedAccountRefs: readonly EntityRefRecord[]
@@ -149,6 +151,22 @@ interface VirtualCardRowItem {
   onOpenProfileModal: (card: VirtualCardRecord) => void
   onOpenAccountPicker: (card: VirtualCardRecord) => void
   onUnlinkAccount: (card: VirtualCardRecord, ref: EntityRefRecord) => void
+}
+
+const CARD_CREATED_AT_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+
+function formatCardCreatedAt(value: string): string {
+  if (!value) return ''
+  const ts = Date.parse(value)
+  if (!Number.isFinite(ts)) return ''
+  return CARD_CREATED_AT_FORMATTER.format(new Date(ts))
 }
 
 function copyPlainField(value: string, label: string) {
@@ -166,12 +184,16 @@ function CopyableFieldCell({
   value,
   label,
   mono = false,
+  tabular = false,
+  dateTime,
   primary = false,
   suffixBadge,
 }: {
   value: string
   label: string
   mono?: boolean
+  tabular?: boolean
+  dateTime?: string
   primary?: boolean
   suffixBadge?: { text: string; color: 'error' | 'success' | 'warning' }
 }) {
@@ -182,6 +204,9 @@ function CopyableFieldCell({
     event.stopPropagation()
     copyPlainField(value, label)
   }
+  const valueClassName = `min-w-0 truncate ${mono ? 'mono ' : ''}${
+    tabular ? 'tabular-nums ' : ''
+  }${primary ? 'text-ui text-text-strong-950' : 'text-secondary text-text-sub-600'}`
 
   return (
     <div className="flex max-w-full min-w-0 items-center">
@@ -200,15 +225,13 @@ function CopyableFieldCell({
           }}
           className="-mx-1 inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-chip-sm px-1 py-0.5 transition-hover focus-ring hover:bg-bg-hover"
         >
-          <span
-            className={`min-w-0 truncate ${mono ? 'mono ' : ''}${
-              primary
-                ? 'text-ui text-text-strong-950'
-                : 'text-secondary text-text-sub-600'
-            }`}
-          >
-            {value}
-          </span>
+          {dateTime ? (
+            <time dateTime={dateTime} className={valueClassName}>
+              {value}
+            </time>
+          ) : (
+            <span className={valueClassName}>{value}</span>
+          )}
           {suffixBadge && (
             <Badge size="small" color={suffixBadge.color}>
               {suffixBadge.text}
@@ -281,7 +304,7 @@ function LinkedProfilesCell({
             }
           }}
         >
-          <span className="max-w-[120px] truncate">{primary.profileName}</span>
+          <span className="block max-w-[120px] truncate">{primary.profileName}</span>
         </Button>
       </Tooltip>
       {items.length > 1 && (
@@ -579,6 +602,26 @@ const VIRTUAL_CARD_COLUMNS: readonly ListColumnDef<
     text: (row) => row.card.note,
     compare: (a, b) => a.card.note.localeCompare(b.card.note),
     cell: (row) => <CopyableFieldCell value={row.card.note} label="备注" />,
+  },
+  {
+    ...OPTIONAL_COL,
+    id: 'createdAt',
+    title: () => '创建时间',
+    need: 144,
+    min: 112,
+    max: 200,
+    grow: 20,
+    text: (row) => formatCardCreatedAt(row.card.createdAt),
+    role: 'tabular',
+    compare: (a, b) => a.createdAtMs - b.createdAtMs,
+    cell: (row) => (
+      <CopyableFieldCell
+        value={formatCardCreatedAt(row.card.createdAt)}
+        label="创建时间"
+        dateTime={row.card.createdAt}
+        tabular
+      />
+    ),
   },
 ]
 
@@ -1173,6 +1216,7 @@ export function VirtualCardsPage({
       const accInfo = mergedAccountsByCard.get(card.id)
       return {
         card,
+        createdAtMs: Date.parse(card.createdAt) || 0,
         tagMap,
         linkedProfiles: linkedProfilesByCard.get(card.id) ?? [],
         mergedAccountRefs: accInfo?.merged ?? [],

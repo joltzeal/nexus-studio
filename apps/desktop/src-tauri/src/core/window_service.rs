@@ -3187,6 +3187,39 @@ impl WindowService {
             }
         })
     }
+    pub(crate) fn clear_profile_local_data(
+        &self,
+        connection_id: &str,
+        id: &str,
+        options: &super::shardbrowser_profiles::ClearLocalDataOptions,
+    ) -> BrowserResult<super::shardbrowser_profiles::ClearLocalDataResult> {
+        options.validate()?;
+        uuid::Uuid::parse_str(id)
+            .map_err(|_| BrowserError::new("invalid_config", "Profile ID 格式无效"))?;
+        self.with_profile_access(id, || {
+            let record = self.store.get(id).map_err(failure)?;
+            if record.binding.connection_id != connection_id {
+                return Err(BrowserError::new(
+                    "scope_mismatch",
+                    "Profile 不属于当前 Workspace",
+                ));
+            }
+            if record.binding.provider_id != BrowserProviderId::ShardBrowser {
+                return Err(BrowserError::unsupported(
+                    "清理本地数据接口当前仅支持 ShardBrowser Profile",
+                ));
+            }
+            self.require_laboratory_for(record.binding.provider_id)?;
+            if record.protected {
+                return Err(BrowserError::new(
+                    "password_required",
+                    "请先解锁密码保护的 Profile 再清理本地数据",
+                ));
+            }
+            let connection = self.connection(connection_id, false)?;
+            self.shard.clear_local_data(&connection, &record, options)
+        })
+    }
     fn retain_running(state: &mut WindowManagerState, record: &WindowRecord) -> BrowserResult<()> {
         let snapshot = if let Some(active) = state.scheduler.status(&record.id) {
             if active.snapshot.binding != record.binding {

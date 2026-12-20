@@ -56,7 +56,7 @@ export function UsagePanel({ id, revision }: { id: string; revision: number }) {
       ) : null}
       {result.data ? (
         <>
-          <dl className="m-0 grid grid-cols-2 gap-2.5 rounded-control bg-bg-weak-50 p-3 text-help [&_dt]:mb-0.5 [&_dt]:text-text-sub-600 [&_dd]:m-0 [&_dd]:font-medium [&_dd]:wrap-anywhere [&_dd]:tabular-nums">
+          <dl className="m-0 grid grid-cols-2 gap-2.5 rounded-control border border-stroke-soft-200 bg-bg-weak-50 p-3 text-help [&_dt]:mb-0.5 [&_dt]:text-text-sub-600 [&_dd]:m-0 [&_dd]:font-medium [&_dd]:wrap-anywhere [&_dd]:tabular-nums">
             <div>
               <dt>模型请求</dt>
               <dd>
@@ -166,7 +166,7 @@ export function ModelRequestHistory({ id, revision }: { id: string; revision: nu
               {result.data.items.map((request) => (
                 <div
                   key={request.requestId}
-                  className="flex flex-col gap-1 rounded-control bg-bg-weak-50 p-2.5 text-help"
+                  className="flex flex-col gap-1 rounded-control border border-stroke-soft-200 bg-bg-weak-50 p-2.5 text-help"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <strong>

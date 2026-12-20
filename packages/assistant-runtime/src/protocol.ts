@@ -4,6 +4,11 @@ import type {
   AssistantReasoningEffort,
 } from '@nexus/contracts/assistant'
 import type { WorkerMcpServerConfig } from './mcp/manager.js'
+import type { RunSubagentsParams } from './subagents.js'
+import type { CalculateParams, GetCurrentTimeParams } from './tools/calc-time.js'
+import type { BuildExportParams, TableQueryParams } from './tools/tabular.js'
+import type { WebFetchParams, WebSearchParams } from './web/tools.js'
+import type { WebhookSendParams } from './webhooks.js'
 
 export interface WorkerProviderCredentials {
   id: string
@@ -75,6 +80,26 @@ export interface WorkerProviderModelsParams {
   provider: WorkerProviderCredentials
 }
 
+export type WorkerAudioMimeType =
+  'audio/wav' | 'audio/webm' | 'audio/mp4' | 'audio/ogg' | 'audio/mpeg'
+
+export interface WorkerAudioTranscribeParams {
+  provider: WorkerProviderCredentials
+  modelId: string
+  mimeType: WorkerAudioMimeType
+  dataBase64: string
+  language?: string | null
+  prompt?: string | null
+}
+
+export interface WorkerAudioTranscribeResult {
+  text: string
+  language?: string | null
+  durationMs: number
+  modelId: string
+  providerName: string
+}
+
 export interface WorkerCompactParams {
   provider: WorkerProviderCredentials
   model: WorkerModelConfig
@@ -104,6 +129,7 @@ export type HostToWorkerMessage =
   | { id: string; method: 'run.cancel'; params: { runId: string; reason?: string } }
   | { id: string; method: 'provider.test'; params: WorkerProviderTestParams }
   | { id: string; method: 'provider.models'; params: WorkerProviderModelsParams }
+  | { id: string; method: 'audio.transcribe'; params: WorkerAudioTranscribeParams }
   | { id: string; method: 'compact.summarize'; params: WorkerCompactParams }
   | { id: string; method: 'browser.exec'; params: WorkerBrowserExecRequestParams }
   | { id: string; method: 'browser.release'; params: WorkerBrowserReleaseParams }
@@ -119,6 +145,34 @@ export type HostToWorkerMessage =
       }
     }
   | { id: string; method: 'mcp.disconnect'; params: { serverId: string } }
+  | { id: string; method: 'web.search'; params: WebSearchParams }
+  | { id: string; method: 'web.fetch'; params: WebFetchParams }
+  | { id: string; method: 'tools.calculate'; params: CalculateParams }
+  | { id: string; method: 'tools.currentTime'; params?: GetCurrentTimeParams }
+  | {
+      id: string
+      method: 'tools.parseDocument'
+      params: {
+        dataBase64: string
+        mimeType: string
+        fileName?: string
+        sheet?: string
+        maxRows?: number
+        maxChars?: number
+      }
+    }
+  | {
+      id: string
+      method: 'tools.queryTable'
+      params: {
+        dataBase64: string
+        mimeType: string
+        query: TableQueryParams
+      }
+    }
+  | { id: string; method: 'tools.buildExport'; params: BuildExportParams }
+  | { id: string; method: 'webhook.send'; params: WebhookSendParams }
+  | { id: string; method: 'subagents.run'; params: RunSubagentsParams }
   | { id: string; method: 'shutdown'; params?: Record<string, never> }
   | {
       id: string
@@ -153,6 +207,8 @@ export type WorkerToHostMessage =
         toolCallId: string
         toolName: string
         args: unknown
+        subagent?: boolean
+        subagentTaskId?: string
       }
     }
 

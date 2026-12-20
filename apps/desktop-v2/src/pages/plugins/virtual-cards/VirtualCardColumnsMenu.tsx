@@ -52,6 +52,8 @@ export function VirtualCardColumnsMenu<Id extends string>({
   const sortValue = sort ? `${sort.id}:${sort.dir}` : 'default'
   const sortOptions = [
     { value: 'default', label: t('profileFilterBar.orderAdded') },
+    { value: 'createdAt:descending', label: '创建时间 ↓' },
+    { value: 'createdAt:ascending', label: '创建时间 ↑' },
     { value: 'cardBin:ascending', label: '卡 BIN ↑' },
     { value: 'cardBin:descending', label: '卡 BIN ↓' },
     { value: 'expiry:ascending', label: '有效期 ↑' },

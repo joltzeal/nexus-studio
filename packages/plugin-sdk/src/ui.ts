@@ -7,6 +7,90 @@ const id = z
   .regex(/^[a-zA-Z0-9._:-]+$/)
 const label = z.string().min(1).max(200)
 const value = z.string().max(8192)
+const sidebarMethodName = id.refine(
+  (method) => !/^(?:ui\.|sync\.|transfer\.|window\.detach$)/.test(method),
+  'Protected method cannot be used in sidebarPanel',
+)
+const sidebarTone = z.enum(['neutral', 'success', 'warning', 'information'])
+
+export const PluginSidebarPanelDeclarationSchema = z
+  .strictObject({
+    capability: z.string().min(1).max(96),
+    summaryMethod: sidebarMethodName,
+    actionMethods: z.array(sidebarMethodName).max(10).default([]),
+    maxItems: z.number().int().min(1).max(6).default(6),
+    pollIntervalMs: z.number().int().min(5000).max(60_000).optional(),
+  })
+  .superRefine((panel, ctx) => {
+    if (new Set(panel.actionMethods).size !== panel.actionMethods.length) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Duplicate sidebarPanel actionMethods',
+      })
+    }
+    if (panel.actionMethods.includes(panel.summaryMethod)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'summaryMethod cannot be listed in actionMethods',
+      })
+    }
+  })
+
+export const PluginUiSidebarItemSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('toggle'),
+    id,
+    label,
+    hint: z.string().max(120).optional(),
+    checked: z.boolean(),
+    disabled: z.boolean().default(false),
+    method: sidebarMethodName,
+    payload: z.record(z.string().max(64), z.unknown()).default({}),
+  }),
+  z.strictObject({
+    kind: z.literal('metric'),
+    id,
+    label,
+    value: z.string().min(1).max(48),
+    tone: sidebarTone.default('neutral'),
+    deepLink: id.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('action'),
+    id,
+    label,
+    actionLabel: z.string().min(1).max(24),
+    disabled: z.boolean().default(false),
+    method: sidebarMethodName,
+    payload: z.record(z.string().max(64), z.unknown()).default({}),
+  }),
+  z.strictObject({
+    kind: z.literal('link'),
+    id,
+    label,
+    count: z.string().max(24).optional(),
+    tone: sidebarTone.default('neutral'),
+    deepLink: id,
+  }),
+])
+
+export const PluginUiSidebarPanelSchema = z
+  .strictObject({
+    badge: z
+      .strictObject({
+        text: z.string().min(1).max(12),
+        tone: sidebarTone.default('neutral'),
+      })
+      .optional(),
+    items: z.array(PluginUiSidebarItemSchema).max(6),
+    footerLabel: z.string().min(1).max(48).optional(),
+  })
+  .superRefine((panel, ctx) => {
+    const ids = panel.items.map((item) => item.id)
+    if (new Set(ids).size !== ids.length) {
+      ctx.addIssue({ code: 'custom', message: 'Duplicate sidebar item ID' })
+    }
+  })
 
 export const PluginIconSchema = z.strictObject({
   viewBox: z.literal('0 0 24 24'),
@@ -26,6 +110,7 @@ export const PluginUiDeclarationSchema = z
   .strictObject({
     protocolVersion: z.literal(1),
     navigation: z.strictObject({ icon: PluginIconSchema }).optional(),
+    sidebarPanel: PluginSidebarPanelDeclarationSchema.optional(),
     services: z
       .array(
         z.strictObject({
@@ -52,10 +137,10 @@ export const PluginUiDeclarationSchema = z
       .optional(),
   })
   .superRefine((ui, ctx) => {
-    if (!ui.navigation && !ui.profileTable)
+    if (!ui.navigation && !ui.profileTable && !ui.sidebarPanel)
       ctx.addIssue({
         code: 'custom',
-        message: 'Declare a navigation icon or Profile panel',
+        message: 'Declare a navigation icon, sidebarPanel or Profile panel',
       })
     if (!ui.profileTable && ui.services.length)
       ctx.addIssue({
@@ -265,6 +350,11 @@ export const PluginUiViewSchema = z
   })
 
 export type PluginIcon = z.infer<typeof PluginIconSchema>
+export type PluginSidebarPanelDeclaration = z.infer<
+  typeof PluginSidebarPanelDeclarationSchema
+>
+export type PluginUiSidebarItem = z.infer<typeof PluginUiSidebarItemSchema>
+export type PluginUiSidebarPanel = z.infer<typeof PluginUiSidebarPanelSchema>
 export type PluginUiDeclaration = z.infer<typeof PluginUiDeclarationSchema>
 export type PluginUiView = z.infer<typeof PluginUiViewSchema>
 export type PluginUiViewInput = z.input<typeof PluginUiViewSchema>

@@ -177,149 +177,6 @@
 
 /* ===== Compound selectors ===== */
 
-/* Rendered mail HTML keeps its own inline presentation on an isolated light
-   paper canvas (`color-scheme: light`) so transactional HTML emails that declare
-   a white table background without inline body text color (e.g. Vinted) or dark
-   text without a root background remain legible in dark themes. Tables scroll
-   inside the message pane, never the dialog; links, images and active content
-   are removed before this layer. */
-.mail-html {
-  color-scheme: light;
-  width: 100%;
-  max-width: 760px;
-  margin-inline: auto;
-  overflow-x: auto;
-  border: 1px solid var(--color-stroke-soft-200);
-  border-radius: var(--radius-control);
-  background-color: var(--color-static-white);
-  color: var(--color-static-black);
-  padding: 12px 16px;
-  font-size: 13px;
-  line-height: 1.6;
-
-  & :where(p, div) {
-    margin-block: 0 8px;
-  }
-
-  & :where(h1, h2, h3, h4, h5, h6) {
-    margin-block: 16px 6px;
-    color: var(--color-static-black);
-    font-weight: 600;
-    line-height: 1.3;
-  }
-
-  & :where(h1) {
-    font-size: 1.5em;
-  }
-
-  & :where(h2) {
-    font-size: 1.32em;
-  }
-
-  & :where(h3, h4, h5, h6) {
-    font-size: 1.15em;
-  }
-
-  & :where(ul, ol) {
-    margin-block: 0 8px;
-    padding-inline-start: 20px;
-  }
-
-  & :where(ul) {
-    list-style: disc;
-  }
-
-  & :where(ol) {
-    list-style: decimal;
-  }
-
-  & :where(blockquote) {
-    margin-block: 8px;
-    border-inline-start: 2px solid var(--color-neutral-200);
-    padding-inline-start: 10px;
-    color: var(--color-gray-600);
-  }
-
-  & :where(pre) {
-    margin-block: 8px;
-    overflow-x: auto;
-    border-radius: var(--radius-control);
-    background: var(--color-neutral-100);
-    color: var(--color-static-black);
-    padding: 8px;
-    white-space: pre-wrap;
-  }
-
-  & :where(code) {
-    font-family: var(--font-mono);
-  }
-
-  & :where(table) {
-    width: max-content;
-    max-width: 100%;
-    margin: 8px auto;
-    border-collapse: collapse;
-    border-spacing: 0;
-  }
-
-  & :where(th, td) {
-    padding: 4px 8px;
-    vertical-align: top;
-  }
-
-  & :where(th) {
-    text-align: start;
-    font-weight: 600;
-  }
-}
-
-/* A truncated subject stays cut at rest and scrolls only while its message is
-   hovered or open, so a long list does not animate all at once. */
-.mail-subject-marquee {
-  overflow: hidden;
-  white-space: nowrap;
-
-  &[data-overflowing] {
-    mask-image: linear-gradient(
-      to right,
-      var(--color-static-black) calc(100% - 12px),
-      transparent
-    );
-  }
-
-  & > span {
-    display: inline-block;
-    min-width: 100%;
-    white-space: nowrap;
-  }
-}
-
-.mail-mail-item:hover .mail-subject-marquee[data-overflowing] > span,
-.mail-mail-item[data-active] .mail-subject-marquee[data-overflowing] > span {
-  animation: mail-subject-marquee 4.5s ease-in-out infinite alternate;
-}
-
-.mail-mail-item:hover .mail-subject-marquee[data-overflowing],
-.mail-mail-item[data-active] .mail-subject-marquee[data-overflowing] {
-  mask-image: none;
-}
-
-@keyframes mail-subject-marquee {
-  from {
-    transform: translateX(0);
-  }
-  to {
-    transform: translateX(calc(-1 * var(--mail-subject-overflow)));
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .mail-mail-item:hover .mail-subject-marquee[data-overflowing] > span,
-  .mail-mail-item[data-active] .mail-subject-marquee[data-overflowing] > span {
-    animation: none;
-  }
-}
-
 /* ===== Complex responsive grid layouts ===== */
 
 /* Drag ghost chip (created via JS in the profile row's onDragStart) */
@@ -676,6 +533,75 @@ header[data-compact="3"] [data-title-block] > :not([data-page-title]) {
   }
 }
 
+.assistant-composer-box:has(textarea:focus) {
+  outline: var(--focus-width) solid var(--focus-color, var(--focus));
+  outline-offset: -1px;
+}
+
+.assistant-composer-textarea {
+  padding: 4px 6px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.assistant-composer-textarea:focus-within {
+  outline: none;
+}
+.assistant-composer-textarea > textarea {
+  min-height: 44px;
+  max-height: 140px;
+  resize: none;
+  field-sizing: content;
+}
+
+@keyframes assistant-voice-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.assistant-voice-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--color-error-base);
+  flex-shrink: 0;
+  animation: assistant-voice-pulse 1.1s ease-in-out infinite;
+}
+
+[data-reduce-motion="true"] .assistant-voice-dot {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .assistant-voice-dot {
+    animation: none;
+  }
+}
+
+.assistant-voice-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+}
+
+.assistant-voice-bar {
+  width: 2px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--color-primary-base);
+  transform-origin: center;
+  transition: transform 80ms linear;
+}
+
 .assistant-prose {
   font-family: var(--font-sans);
   line-height: 1.55;
@@ -722,7 +648,10 @@ header[data-compact="3"] [data-title-block] > :not([data-page-title]) {
   padding: 0;
 }
 .assistant-prose table {
-  width: 100%;
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   margin: 0.55em 0;
   font-size: 12px;

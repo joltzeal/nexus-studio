@@ -4378,7 +4378,7 @@ pub async fn shardbrowser_extension_update_skip(
     Ok(())
 }
 
-fn set_auto_add_internal(
+pub(crate) fn set_auto_add_internal(
     service: &WindowService,
     connection_id: &str,
     id: &str,
@@ -4403,7 +4403,7 @@ fn set_auto_add_internal(
     })
 }
 
-fn set_folders_internal(
+pub(crate) fn set_folders_internal(
     service: &WindowService,
     connection_id: &str,
     id: &str,

@@ -17,6 +17,7 @@ import {
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
+  FIELD_CONTROL_CLASS,
   Skeleton,
 } from './controls'
 
@@ -82,9 +83,11 @@ export function ProductPicker({
             100 件。
           </DialogDescription>
         </DialogHeader>
-        <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+        <div className="flex min-w-0 items-center gap-2 text-help">
           <Input
             inputSize="xsmall"
+            className={FIELD_CONTROL_CLASS}
+            wrapperClassName="min-w-0 flex-1"
             aria-label="搜索商品库"
             placeholder="搜索商品名称或标题"
             value={query}

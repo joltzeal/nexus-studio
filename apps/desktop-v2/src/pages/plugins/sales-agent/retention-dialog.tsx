@@ -18,6 +18,7 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  FIELD_CONTROL_CLASS,
   Field,
   FieldLabel,
 } from './controls'
@@ -97,6 +98,7 @@ export function RetentionDialog({
             <FieldLabel htmlFor="agent-clean-days">保留最近天数</FieldLabel>
             <Input
               inputSize="xsmall"
+              className={FIELD_CONTROL_CLASS}
               id="agent-clean-days"
               type="number"
               min={1}
@@ -109,7 +111,7 @@ export function RetentionDialog({
               }}
             />
           </Field>
-          <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-help">
             <Button
               size="sm"
               variant="outline"

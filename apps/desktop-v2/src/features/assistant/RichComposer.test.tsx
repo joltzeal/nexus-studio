@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { assistantApi } from '../../raccoon/assistant/api'
 import {
   defaultAssistantSettings,
   useAssistant,
 } from '../../raccoon/assistant/store'
 import { RichComposer } from './RichComposer'
+import * as voiceRecorder from './voiceRecorder'
 
 let container: HTMLDivElement
 let root: Root
@@ -140,6 +142,7 @@ describe('RichComposer', () => {
       stagedImages: [
         {
           attachmentId: 'att-1',
+          kind: 'image',
           mimeType: 'image/png',
           previewUrl: 'data:image/png;base64,AAAA',
           name: 'screen.png',
@@ -164,5 +167,150 @@ describe('RichComposer', () => {
       contextChip!.click()
     })
     expect(useAssistant.getState().contextAttached).toBe(false)
+  })
+
+  it('does not submit on Enter during IME composition or immediately after WebKit compositionend', async () => {
+    const sendSpy = vi.fn(async () => {})
+    const originalSend = useAssistant.getState().sendMessage
+    useAssistant.setState({ sendMessage: sendSpy })
+
+    try {
+      await act(async () => {
+        root.render(<RichComposer configured={true} />)
+      })
+
+      const textarea = container.querySelector<HTMLTextAreaElement>('textarea')
+      expect(textarea).not.toBeNull()
+      expect(container.querySelector('.assistant-composer-box')).not.toBeNull()
+      expect(container.querySelector('.assistant-composer-textarea')).not.toBeNull()
+
+      await act(async () => {
+        setTextareaValue(textarea!, '你好')
+      })
+
+      // 1. Active composition (compositionstart -> Enter)
+      await act(async () => {
+        textarea!.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        textarea!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        )
+      })
+      expect(sendSpy).not.toHaveBeenCalled()
+
+      // 2. keyCode 229 (VK_PROCESSKEY) during IME confirmation
+      await act(async () => {
+        textarea!.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+        const ev = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          keyCode: 229,
+          bubbles: true,
+          cancelable: true,
+        })
+        textarea!.dispatchEvent(ev)
+      })
+      expect(sendSpy).not.toHaveBeenCalled()
+
+      // 3. WebKit / WKWebView bug 165004: compositionend immediately followed by Enter keydown (keyCode 13, isComposing false)
+      await act(async () => {
+        textarea!.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        textarea!.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+        const ev = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          keyCode: 13,
+          bubbles: true,
+          cancelable: true,
+        })
+        textarea!.dispatchEvent(ev)
+        expect(ev.defaultPrevented).toBe(true)
+      })
+      expect(sendSpy).not.toHaveBeenCalled()
+
+      // 4. Normal Enter well after compositionend submits the message
+      await new Promise((r) => setTimeout(r, 70))
+      await act(async () => {
+        textarea!.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Enter',
+            keyCode: 13,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+        await Promise.resolve()
+      })
+      expect(sendSpy).toHaveBeenCalledTimes(1)
+      expect(sendSpy).toHaveBeenCalledWith('你好')
+    } finally {
+      useAssistant.setState({ sendMessage: originalSend })
+    }
+  })
+
+  it('encodes mono PCM chunks into a valid 16kHz RIFF/WAVE base64 payload', () => {
+    const samples = new Float32Array(4800)
+    for (let i = 0; i < samples.length; i += 1) {
+      samples[i] = Math.sin((i / samples.length) * Math.PI * 8) * 0.5
+    }
+    const { dataBase64, byteSize } = voiceRecorder.encodeMonoWavBase64([samples], 48_000, 16_000)
+    const raw = Uint8Array.from(atob(dataBase64), (ch) => ch.charCodeAt(0))
+    expect(byteSize).toBe(raw.byteLength)
+    expect(String.fromCharCode(...raw.slice(0, 4))).toBe('RIFF')
+    expect(String.fromCharCode(...raw.slice(8, 12))).toBe('WAVE')
+    const view = new DataView(raw.buffer)
+    expect(view.getUint16(22, true)).toBe(1) // mono
+    expect(view.getUint32(24, true)).toBe(16_000) // downsampled to 16 kHz
+    expect(view.getUint16(34, true)).toBe(16) // 16-bit PCM
+  })
+
+  it('records voice input, transcribes via assistantApi, and inserts transcript into composer draft', async () => {
+    const stopSpy = vi.fn(async () => ({
+      mimeType: 'audio/wav' as const,
+      dataBase64: btoa('RIFFmockWAVE'),
+      durationMs: 1200,
+      byteSize: 12,
+    }))
+    const cancelSpy = vi.fn()
+    const startSpy = vi
+      .spyOn(voiceRecorder, 'startVoiceRecording')
+      .mockResolvedValue({ stop: stopSpy, cancel: cancelSpy })
+    const transcribeSpy = vi.spyOn(assistantApi, 'transcribeAudio').mockResolvedValue({
+      text: '帮我新建一个美国代理 Profile',
+      durationMs: 240,
+      modelId: 'whisper-1',
+      providerName: 'DeepSeek',
+    })
+
+    try {
+      await act(async () => {
+        root.render(<RichComposer configured={true} />)
+      })
+
+      const voiceBtn = container.querySelector<HTMLButtonElement>('[data-assistant-voice-btn]')
+      expect(voiceBtn).not.toBeNull()
+
+      await act(async () => {
+        voiceBtn!.click()
+        await Promise.resolve()
+      })
+      expect(startSpy).toHaveBeenCalledTimes(1)
+      expect(container.querySelector('[data-assistant-voice-bar]')).not.toBeNull()
+
+      await act(async () => {
+        voiceBtn!.click()
+        await Promise.resolve()
+      })
+      expect(stopSpy).toHaveBeenCalledTimes(1)
+      expect(transcribeSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mimeType: 'audio/wav',
+        }),
+      )
+
+      const textarea = container.querySelector<HTMLTextAreaElement>('textarea')
+      expect(textarea?.value).toBe('帮我新建一个美国代理 Profile')
+      expect(container.querySelector('[data-assistant-voice-bar]')).toBeNull()
+    } finally {
+      startSpy.mockRestore()
+      transcribeSpy.mockRestore()
+    }
   })
 })

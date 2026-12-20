@@ -1372,7 +1372,7 @@ function PoolChoices(props: Props & { session: string | null; backToMain: () => 
           leftIcon={<BackIcon className="size-3.5" />}
           onClick={stepBack}
         >
-          <span className="max-w-[200px] truncate font-medium text-text-strong-950">
+          <span className="block max-w-[200px] truncate font-medium text-text-strong-950">
             {headerTitle}
           </span>
         </Button>

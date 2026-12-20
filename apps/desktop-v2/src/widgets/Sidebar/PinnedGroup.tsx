@@ -1,4 +1,4 @@
-import { useId, useMemo, type ReactNode } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 import {
   IconButton,
   NavItem,
@@ -31,16 +31,22 @@ export function SidebarGroup({
   id,
   label,
   action,
+  count,
+  persist = true,
   compact,
   children,
 }: {
   id: GroupId
   label: string
   action?: ReactNode
+  count?: number
+  persist?: boolean
   compact: boolean
   children: ReactNode
 }) {
-  const collapsed = useSidebarPrefs((s) => !!s.collapsed[id])
+  const [localCollapsed, setLocalCollapsed] = useState(false)
+  const savedCollapsed = useSidebarPrefs((s) => !!s.collapsed[id])
+  const collapsed = persist ? savedCollapsed : localCollapsed
   const toggleGroup = useSidebarPrefs((s) => s.toggleGroup)
   const labelId = useId()
   const listId = useId()
@@ -73,7 +79,12 @@ export function SidebarGroup({
           labelId={labelId}
           open={!collapsed}
           controls={listId}
-          onToggle={() => toggleGroup(id)}
+          after={
+            count !== undefined && (
+              <span className="text-micro tabular-nums">{count}</span>
+            )
+          }
+          onToggle={() => (persist ? toggleGroup(id) : setLocalCollapsed(!collapsed))}
         />
         <span className="min-w-0 flex-1" />
         {action}

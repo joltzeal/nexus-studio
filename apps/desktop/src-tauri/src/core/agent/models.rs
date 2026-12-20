@@ -27,6 +27,9 @@ impl AgentStore {
         if job.preset == Preset::PostListing && scope.mode == AgentMode::Browser {
             return Err(denied("Post Listing browser execution cannot use models"));
         }
+        if job.settings["decision"]["apiKey"].as_str() == Some(super::settings::PATROL_NO_LLM_KEY) {
+            return Err(denied("Zero-LLM patrol jobs cannot acquire model permits"));
+        }
         super::controls::require_writes(&tx, &scope.job_id)?;
         let encoded_scope = canonical(&serde_json::to_value(scope).map_err(storage_error)?);
         let existing:Option<(String,String,String,String,i64)>=tx.query_row(
@@ -193,6 +196,9 @@ impl AgentStore {
         let job = read_job(&tx, &scope.job_id)?;
         if job.preset == Preset::PostListing && scope.mode == AgentMode::Browser {
             return Err(denied("Post Listing browser execution cannot use models"));
+        }
+        if job.settings["decision"]["apiKey"].as_str() == Some(super::settings::PATROL_NO_LLM_KEY) {
+            return Err(denied("Zero-LLM patrol jobs cannot acquire model permits"));
         }
         let row:Option<(String,String,String,Option<String>)>=tx.query_row(
             "SELECT scope_json,generation,kind,receipt_json FROM agent_model_requests WHERE request_id=?1",

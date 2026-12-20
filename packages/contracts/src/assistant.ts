@@ -12,6 +12,9 @@ import { z } from 'zod'
 export const ASSISTANT_SCHEMA_VERSION = 1
 export const ASSISTANT_MAX_ATTACHMENTS_PER_MESSAGE = 4
 export const ASSISTANT_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+export const ASSISTANT_MAX_AUDIO_BYTES = 10 * 1024 * 1024
+export const ASSISTANT_MAX_AUDIO_DURATION_SEC = 120
+export const ASSISTANT_DEFAULT_VOICE_MODEL = 'whisper-1'
 export const ASSISTANT_MAX_TOOL_OUTPUT_BYTES = 16 * 1024
 export const ASSISTANT_DEFAULT_MAX_STEPS = 25
 export const ASSISTANT_DEFAULT_COMPACTION_RATIO = 0.75
@@ -209,12 +212,33 @@ export const AssistantCustomPromptSchema = z
   .strict()
 export type AssistantCustomPrompt = z.infer<typeof AssistantCustomPromptSchema>
 
+export const AssistantWebSearchProviderSchema = z.enum([
+  'builtin',
+  'tavily',
+  'bocha',
+  'brave',
+  'exa',
+  'custom',
+])
+export type AssistantWebSearchProvider = z.infer<typeof AssistantWebSearchProviderSchema>
+
 export const AssistantSettingsSchema = z
   .object({
     primaryProviderId: NonEmptyIdSchema.nullable(),
     primaryModelId: NonEmptyIdSchema.nullable(),
     auxProviderId: NonEmptyIdSchema.nullable(),
     auxModelId: NonEmptyIdSchema.nullable(),
+    voiceProviderId: NonEmptyIdSchema.nullable().default(null),
+    voiceModelId: NonEmptyIdSchema.nullable().default(null),
+    voiceLanguage: z.string().trim().max(16).nullable().default(null),
+    voiceAutoSend: z.boolean().default(false),
+    webSearchProvider: AssistantWebSearchProviderSchema.default('builtin'),
+    hasWebSearchApiKey: z.boolean().default(false),
+    webSearchApiKeyMask: z.string().max(64).nullable().default(null),
+    webSearchBaseUrl: z.string().max(512).nullable().default(null),
+    webSearchProxyUrl: z.string().max(512).nullable().default(null),
+    hasWebSearchProxyAuth: z.boolean().default(false),
+    webFetchEnabled: z.boolean().default(true),
     approvalMode: AssistantApprovalModeSchema,
     showFloatingButton: z.boolean(),
     shortcut: z.string().trim().min(1).max(40),
@@ -229,8 +253,57 @@ export type AssistantSettings = z.infer<typeof AssistantSettingsSchema>
 
 export const AssistantSettingsSaveInputSchema = AssistantSettingsSchema.omit({
   updatedAt: true,
+  hasWebSearchApiKey: true,
+  webSearchApiKeyMask: true,
+  hasWebSearchProxyAuth: true,
 })
+  .extend({
+    webSearchProvider: AssistantWebSearchProviderSchema.optional(),
+    webSearchApiKey: z.string().max(4096).optional(),
+    clearWebSearchApiKey: z.boolean().optional(),
+    webSearchBaseUrl: AssistantBaseUrlSchema.nullable().optional(),
+    webSearchProxyUrl: AssistantProxyUrlSchema.nullable().optional(),
+    clearWebSearchProxyAuth: z.boolean().optional(),
+    webFetchEnabled: z.boolean().optional(),
+  })
+  .strict()
 export type AssistantSettingsSaveInput = z.infer<typeof AssistantSettingsSaveInputSchema>
+
+export const AssistantAudioMimeTypeSchema = z.enum([
+  'audio/wav',
+  'audio/webm',
+  'audio/mp4',
+  'audio/ogg',
+  'audio/mpeg',
+])
+export type AssistantAudioMimeType = z.infer<typeof AssistantAudioMimeTypeSchema>
+
+export const AssistantAudioTranscribeInputSchema = z
+  .object({
+    mimeType: AssistantAudioMimeTypeSchema,
+    dataBase64: z.string().min(1),
+    language: z.string().trim().max(16).nullable().optional(),
+    prompt: z.string().trim().max(500).nullable().optional(),
+    providerId: NonEmptyIdSchema.nullable().optional(),
+    modelId: NonEmptyIdSchema.nullable().optional(),
+  })
+  .strict()
+export type AssistantAudioTranscribeInput = z.infer<
+  typeof AssistantAudioTranscribeInputSchema
+>
+
+export const AssistantAudioTranscribeResultSchema = z
+  .object({
+    text: z.string().max(16_000),
+    language: z.string().max(32).nullable().optional(),
+    durationMs: z.number().int().nonnegative(),
+    modelId: z.string().max(160),
+    providerName: z.string().max(160),
+  })
+  .strict()
+export type AssistantAudioTranscribeResult = z.infer<
+  typeof AssistantAudioTranscribeResultSchema
+>
 
 export const AssistantStorageStatsSchema = z
   .object({
@@ -238,9 +311,13 @@ export const AssistantStorageStatsSchema = z
     dbBytes: z.number().int().nonnegative(),
     attachmentsDir: z.string(),
     attachmentsBytes: z.number().int().nonnegative(),
+    exportsDir: z.string().default(''),
+    exportsBytes: z.number().int().nonnegative().default(0),
     sessionCount: z.number().int().nonnegative(),
     messageCount: z.number().int().nonnegative(),
     auditLogCount: z.number().int().nonnegative(),
+    memoryCount: z.number().int().nonnegative().default(0),
+    scheduleCount: z.number().int().nonnegative().default(0),
   })
   .strict()
 export type AssistantStorageStats = z.infer<typeof AssistantStorageStatsSchema>
@@ -323,6 +400,35 @@ export const AssistantToolCallStateSchema = z.enum([
 ])
 export type AssistantToolCallState = z.infer<typeof AssistantToolCallStateSchema>
 
+export const AssistantImageMimeTypeSchema = z.enum([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+])
+export type AssistantImageMimeType = z.infer<typeof AssistantImageMimeTypeSchema>
+
+export const AssistantFileMimeTypeSchema = z.enum([
+  'text/csv',
+  'text/tab-separated-values',
+  'application/json',
+  'text/plain',
+  'text/markdown',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+])
+export type AssistantFileMimeType = z.infer<typeof AssistantFileMimeTypeSchema>
+
+export const AssistantAttachmentMimeTypeSchema = z.union([
+  AssistantImageMimeTypeSchema,
+  AssistantFileMimeTypeSchema,
+])
+export type AssistantAttachmentMimeType = z.infer<
+  typeof AssistantAttachmentMimeTypeSchema
+>
+
+export const AssistantAttachmentKindSchema = z.enum(['image', 'file'])
+export type AssistantAttachmentKind = z.infer<typeof AssistantAttachmentKindSchema>
+
 export const AssistantMessagePartSchema = z.discriminatedUnion('type', [
   z
     .object({
@@ -344,9 +450,19 @@ export const AssistantMessagePartSchema = z.discriminatedUnion('type', [
       type: z.literal('image_ref'),
       id: NonEmptyIdSchema,
       attachmentId: NonEmptyIdSchema,
-      mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+      mimeType: AssistantImageMimeTypeSchema,
       width: z.number().int().positive().nullable().optional(),
       height: z.number().int().positive().nullable().optional(),
+      name: z.string().max(240).nullable().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('file_ref'),
+      id: NonEmptyIdSchema,
+      attachmentId: NonEmptyIdSchema,
+      mimeType: AssistantFileMimeTypeSchema,
+      byteSize: z.number().int().nonnegative().optional(),
       name: z.string().max(240).nullable().optional(),
     })
     .strict(),
@@ -527,7 +643,8 @@ export const AssistantAttachmentMetaSchema = z
   .object({
     id: NonEmptyIdSchema,
     sessionId: NonEmptyIdSchema,
-    mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+    kind: AssistantAttachmentKindSchema.default('image'),
+    mimeType: AssistantAttachmentMimeTypeSchema,
     byteSize: z.number().int().nonnegative(),
     width: z.number().int().positive().nullable().optional(),
     height: z.number().int().positive().nullable().optional(),
@@ -548,7 +665,8 @@ export type AssistantAttachmentData = z.infer<typeof AssistantAttachmentDataSche
 export const AssistantAttachmentSaveInputSchema = z
   .object({
     sessionId: NonEmptyIdSchema,
-    mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+    kind: AssistantAttachmentKindSchema.optional(),
+    mimeType: AssistantAttachmentMimeTypeSchema,
     dataBase64: z.string().min(1),
     name: z.string().max(240).optional(),
     width: z.number().int().positive().optional(),
@@ -559,11 +677,302 @@ export type AssistantAttachmentSaveInput = z.infer<
   typeof AssistantAttachmentSaveInputSchema
 >
 
+export const AssistantPlanStepStatusSchema = z.enum([
+  'pending',
+  'in_progress',
+  'completed',
+  'failed',
+  'skipped',
+])
+export type AssistantPlanStepStatus = z.infer<typeof AssistantPlanStepStatusSchema>
+
+export const AssistantPlanStepSchema = z
+  .object({
+    id: NonEmptyIdSchema,
+    title: NonEmptyShortTextSchema,
+    status: AssistantPlanStepStatusSchema,
+    note: z.string().max(400).nullable().optional(),
+  })
+  .strict()
+export type AssistantPlanStep = z.infer<typeof AssistantPlanStepSchema>
+
+export const AssistantSubagentTaskProgressSchema = z
+  .object({
+    id: NonEmptyIdSchema,
+    title: NonEmptyShortTextSchema,
+    status: z.enum(['queued', 'running', 'completed', 'error', 'cancelled']),
+    summary: z.string().max(1000).optional(),
+    durationMs: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+export type AssistantSubagentTaskProgress = z.infer<
+  typeof AssistantSubagentTaskProgressSchema
+>
+
+export const AssistantMemoryCategorySchema = z.enum([
+  'preference',
+  'sourcing',
+  'ecommerce',
+  'workflow',
+  'general',
+])
+export type AssistantMemoryCategory = z.infer<typeof AssistantMemoryCategorySchema>
+
+export const AssistantMemoryRecordSchema = z
+  .object({
+    id: NonEmptyIdSchema,
+    title: NonEmptyShortTextSchema,
+    content: z.string().trim().min(1).max(4000),
+    category: AssistantMemoryCategorySchema,
+    tags: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
+    scopeConnectionId: NonEmptyIdSchema.nullable().default(null),
+    pinned: z.boolean().default(false),
+    source: z.enum(['user', 'assistant']).default('user'),
+    createdAt: TimestampMsSchema,
+    updatedAt: TimestampMsSchema,
+  })
+  .strict()
+export type AssistantMemoryRecord = z.infer<typeof AssistantMemoryRecordSchema>
+
+export const AssistantMemorySaveInputSchema = z
+  .object({
+    id: NonEmptyIdSchema.optional(),
+    title: NonEmptyShortTextSchema,
+    content: z.string().trim().min(1).max(4000),
+    category: AssistantMemoryCategorySchema.default('general'),
+    tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+    scopeConnectionId: NonEmptyIdSchema.nullable().optional(),
+    pinned: z.boolean().optional(),
+    source: z.enum(['user', 'assistant']).optional(),
+  })
+  .strict()
+export type AssistantMemorySaveInput = z.infer<typeof AssistantMemorySaveInputSchema>
+
+export const AssistantWebhookKindSchema = z.enum([
+  'feishu',
+  'wecom',
+  'dingtalk',
+  'telegram',
+  'slack',
+  'generic',
+])
+export type AssistantWebhookKind = z.infer<typeof AssistantWebhookKindSchema>
+
+export const AssistantWebhookViewSchema = z
+  .object({
+    id: NonEmptyIdSchema,
+    name: NonEmptyShortTextSchema,
+    kind: AssistantWebhookKindSchema,
+    hasUrl: z.boolean(),
+    urlMask: z.string().max(128).nullable(),
+    hasSecret: z.boolean(),
+    secretMask: z.string().max(64).nullable(),
+    chatId: z.string().max(128).nullable(),
+    enabled: z.boolean(),
+    createdAt: TimestampMsSchema,
+    updatedAt: TimestampMsSchema,
+  })
+  .strict()
+export type AssistantWebhookView = z.infer<typeof AssistantWebhookViewSchema>
+
+export const AssistantWebhookSaveInputSchema = z
+  .object({
+    id: NonEmptyIdSchema.optional(),
+    name: NonEmptyShortTextSchema,
+    kind: AssistantWebhookKindSchema,
+    url: AssistantBaseUrlSchema.optional(),
+    secret: z.string().max(1024).optional(),
+    clearSecret: z.boolean().optional(),
+    chatId: z.string().trim().max(128).nullable().optional(),
+    enabled: z.boolean().default(true),
+  })
+  .strict()
+export type AssistantWebhookSaveInput = z.infer<typeof AssistantWebhookSaveInputSchema>
+
+export const AssistantWebhookTestResultSchema = z
+  .object({
+    ok: z.boolean(),
+    statusCode: z.number().int().nonnegative().nullable().optional(),
+    latencyMs: z.number().int().nonnegative(),
+    message: z.string().max(1000),
+  })
+  .strict()
+export type AssistantWebhookTestResult = z.infer<typeof AssistantWebhookTestResultSchema>
+
+export const AssistantScheduleKindSchema = z.enum(['interval', 'daily', 'cron'])
+export type AssistantScheduleKind = z.infer<typeof AssistantScheduleKindSchema>
+
+export const AssistantScheduleNotifyConditionSchema = z.enum([
+  'always',
+  'on_error',
+  'never',
+])
+export type AssistantScheduleNotifyCondition = z.infer<
+  typeof AssistantScheduleNotifyConditionSchema
+>
+
+export const AssistantScheduleRecordSchema = z
+  .object({
+    id: NonEmptyIdSchema,
+    name: NonEmptyShortTextSchema,
+    prompt: z.string().trim().min(1).max(8000),
+    connectionId: NonEmptyIdSchema.nullable().default(null),
+    scheduleKind: AssistantScheduleKindSchema,
+    intervalMinutes: z.number().int().min(5).max(10_080).nullable().default(null),
+    dailyTime: z
+      .string()
+      .regex(/^\d{2}:\d{2}$/)
+      .nullable()
+      .default(null),
+    cronExpr: z.string().trim().max(120).nullable().default(null),
+    timezone: z.string().trim().max(64).nullable().default(null),
+    webhookId: NonEmptyIdSchema.nullable().default(null),
+    notifyCondition: AssistantScheduleNotifyConditionSchema.default('always'),
+    enabled: z.boolean(),
+    lastRunAt: TimestampMsSchema.nullable().default(null),
+    nextRunAt: TimestampMsSchema.nullable().default(null),
+    lastStatus: z.enum(['idle', 'running', 'completed', 'error']).default('idle'),
+    lastSummary: z.string().max(1000).nullable().default(null),
+    lastSessionId: NonEmptyIdSchema.nullable().default(null),
+    createdAt: TimestampMsSchema,
+    updatedAt: TimestampMsSchema,
+  })
+  .strict()
+export type AssistantScheduleRecord = z.infer<typeof AssistantScheduleRecordSchema>
+
+export const AssistantScheduleSaveInputSchema = z
+  .object({
+    id: NonEmptyIdSchema.optional(),
+    name: NonEmptyShortTextSchema,
+    prompt: z.string().trim().min(1).max(8000),
+    connectionId: NonEmptyIdSchema.nullable().optional(),
+    scheduleKind: AssistantScheduleKindSchema,
+    intervalMinutes: z.number().int().min(5).max(10_080).nullable().optional(),
+    dailyTime: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Daily time must be HH:MM (00:00-23:59)')
+      .nullable()
+      .optional(),
+    cronExpr: z.string().trim().max(120).nullable().optional(),
+    timezone: z.string().trim().max(64).nullable().optional(),
+    webhookId: NonEmptyIdSchema.nullable().optional(),
+    notifyCondition: AssistantScheduleNotifyConditionSchema.default('always'),
+    enabled: z.boolean().default(true),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.scheduleKind === 'interval' && !data.intervalMinutes) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['intervalMinutes'],
+        message: 'Interval schedule requires intervalMinutes (5-10080)',
+      })
+    }
+    if (data.scheduleKind === 'daily' && !data.dailyTime) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['dailyTime'],
+        message: 'Daily schedule requires dailyTime (HH:MM)',
+      })
+    }
+    if (data.scheduleKind === 'cron' && !data.cronExpr?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['cronExpr'],
+        message: 'Cron schedule requires a 5-field cronExpr',
+      })
+    }
+  })
+export type AssistantScheduleSaveInput = z.infer<typeof AssistantScheduleSaveInputSchema>
+
+export const AssistantScheduleRunRecordSchema = z
+  .object({
+    id: NonEmptyIdSchema,
+    scheduleId: NonEmptyIdSchema,
+    sessionId: NonEmptyIdSchema.nullable(),
+    status: z.enum(['running', 'completed', 'error']),
+    summary: z.string().max(4000).nullable(),
+    errorMessage: z.string().max(2000).nullable(),
+    notified: z.boolean().default(false),
+    startedAt: TimestampMsSchema,
+    finishedAt: TimestampMsSchema.nullable(),
+  })
+  .strict()
+export type AssistantScheduleRunRecord = z.infer<typeof AssistantScheduleRunRecordSchema>
+
+export const AssistantExportFormatSchema = z.enum(['markdown', 'csv', 'json', 'xlsx'])
+export type AssistantExportFormat = z.infer<typeof AssistantExportFormatSchema>
+
+export const AssistantExportFileItemSchema = z
+  .object({
+    fileName: z.string().trim().min(1).max(260),
+    relPath: z.string().trim().min(1).max(260),
+    format: z.enum(['markdown', 'csv', 'json', 'xlsx', 'other']),
+    byteSize: z.number().int().nonnegative(),
+    modifiedAt: TimestampMsSchema,
+  })
+  .strict()
+export type AssistantExportFileItem = z.infer<typeof AssistantExportFileItemSchema>
+
+export const AssistantExportPreviewSchema = z
+  .object({
+    fileName: z.string().trim().min(1).max(260),
+    relPath: z.string().trim().min(1).max(260),
+    format: z.enum(['markdown', 'csv', 'json', 'xlsx', 'other']),
+    kind: z.enum(['text', 'table']),
+    text: z.string().optional(),
+    columns: z.array(z.string()).optional(),
+    rows: z.array(z.record(z.string(), z.unknown())).optional(),
+    totalRows: z.number().int().nonnegative().optional(),
+    truncated: z.boolean().default(false),
+  })
+  .strict()
+export type AssistantExportPreview = z.infer<typeof AssistantExportPreviewSchema>
+
+export const AssistantAuditLogRecordSchema = z
+  .object({
+    id: NonEmptyIdSchema,
+    sessionId: NonEmptyIdSchema.nullable(),
+    runId: NonEmptyIdSchema.nullable(),
+    toolName: z.string().trim().min(1).max(160),
+    source: z.string().trim().min(1).max(64),
+    connectionId: NonEmptyIdSchema.nullable(),
+    operationId: NonEmptyIdSchema.nullable(),
+    approvalId: NonEmptyIdSchema.nullable(),
+    redactedArgs: z.unknown(),
+    outcome: z.string().trim().min(1).max(64),
+    durationMs: z.number().int().nonnegative(),
+    createdAt: TimestampMsSchema,
+  })
+  .strict()
+export type AssistantAuditLogRecord = z.infer<typeof AssistantAuditLogRecordSchema>
+
+export const AssistantAuditLogPageSchema = z
+  .object({
+    items: z.array(AssistantAuditLogRecordSchema),
+    total: z.number().int().nonnegative(),
+  })
+  .strict()
+export type AssistantAuditLogPage = z.infer<typeof AssistantAuditLogPageSchema>
+
+export const AssistantSessionLeaseItemSchema = z
+  .object({
+    leaseId: NonEmptyIdSchema,
+    profileId: NonEmptyIdSchema,
+    connectionId: NonEmptyIdSchema,
+    profileName: z.string().max(200),
+    ownerLabel: z.string().max(200),
+    idleSeconds: z.number().int().nonnegative(),
+  })
+  .strict()
+export type AssistantSessionLeaseItem = z.infer<typeof AssistantSessionLeaseItemSchema>
+
 export const AssistantSessionDetailSchema = z
   .object({
     session: AssistantSessionSummarySchema,
     messages: z.array(AssistantMessageRecordSchema),
     pendingApprovals: z.array(AssistantApprovalRecordSchema),
+    plan: z.array(AssistantPlanStepSchema).default([]),
   })
   .strict()
 export type AssistantSessionDetail = z.infer<typeof AssistantSessionDetailSchema>
@@ -811,6 +1220,22 @@ export const AssistantEventSchema = z.discriminatedUnion('type', [
       type: z.literal('ui_intent'),
       runId: NonEmptyIdSchema,
       intent: AssistantUiIntentSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('plan_updated'),
+      runId: NonEmptyIdSchema,
+      sessionId: NonEmptyIdSchema,
+      steps: z.array(AssistantPlanStepSchema).max(30),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('subagent_progress'),
+      runId: NonEmptyIdSchema,
+      toolCallId: NonEmptyIdSchema,
+      tasks: z.array(AssistantSubagentTaskProgressSchema).max(10),
     })
     .strict(),
   z

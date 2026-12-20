@@ -29,7 +29,7 @@ export function PreflightPanel({
   }, [onReady, ready])
   return (
     <section className="flex min-w-0 flex-col gap-3" aria-label="集中运行前检查">
-      <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-help">
         <strong>运行前检查</strong>
         <Badge variant={ready ? 'outline' : 'secondary'}>
           {ready ? '资料检查通过' : '尚未通过'}

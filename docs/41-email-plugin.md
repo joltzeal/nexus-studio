@@ -1,5 +1,26 @@
 # 邮箱插件
 
+## 2.0 多协议重构、三栏两级下钻收件箱与全新沙箱渲染器（2026-12-20）
+
+- **彻底推翻并重写邮件内容渲染引擎**：
+  - 删除旧 `MailBody.tsx`、`MailReader.tsx`、`MailReader.test.tsx`、`packages/plugin-contracts/src/mail-style.ts`、`graph-read-state.ts` 以及 `app.css` 中的 `.mail-html` / `.mail-subject-marquee`；
+  - 后端 `plugins/email/src/providers/content.ts` 移除 `sanitize-html` 暴力裁剪，完整保留 HTML 结构、超链接、图片、表格与样式（仅做 `<script>` / `on*` / `javascript:` / `<iframe/object/embed>` 传输层防御），HTML 上限提升至 `512 KiB`，并新增 `cid:` 内嵌图映射、附件元数据列表与中英文 OTP 验证码提取；
+  - 前端全新 `apps/desktop-v2/src/pages/plugins/email/MailHtmlFrame.tsx` 基于 `DOMPurify` 白名单 + `<iframe sandbox="allow-same-origin" scrolling="no">` 渲染（**零脚本可执行**）：彻底解决主窗口 `body { user-select: none }` 导致的无法选中/复制问题；拦截合法 `http(s)` 链接经 `openExternalUrl` 安全交由系统浏览器打开并在底部预览目标 URL（防钓鱼），`mailto:` 拉起站内撰写弹窗；默认拦截远程追踪图片并提供一键加载；支持「跟随主题 / 原色纸面」与「富文本 / 纯文本」切换；内部强制 `overflow-x: hidden` 与容器自适应，确保**最右侧阅读栏不出现横向滚动条**；
+  - `apps/desktop/src-tauri/tauri.v2.conf.json` 的 `csp` 与 `devCsp` 将 `frame-src 'none'` 调整为 `frame-src 'self' blob: data:` 以配合隔离沙箱帧（需随客户端发版生效）。
+- **多协议与多服务商后端（`studio.email` `2.0.0`）**：
+  - `nexus.plugin.ts` 版本升级至 `2.0.0`，`networkDomains` 新增 `accounts.google.com`、`oauth2.googleapis.com`、`gmail.googleapis.com`、`www.googleapis.com`；
+  - 新增 **Gmail REST API v1 + Google OAuth 2.0 PKCE 本机回环授权**（`providers/gmail.ts`、`providers/oauth-loopback.ts`），支持原生会话、标签/目录、增量列表、收发、归档/移动/星标/删除与附件下载；
+  - 升级 **Microsoft Graph**（`providers/graph.ts`、`providers/authorization.ts`）：授权 scope 升级为 `Mail.ReadWrite Mail.Send User.Read offline_access`（同时兼容旧 `Mail.Read` 令牌），新增完整目录、会话（`conversationId`）、星标、移动、删除、发信、附件与浏览器 PKCE 登录，保留设备代码授权与四段式导入；
+  - 新增 **通用 IMAP + SMTP**（`providers/generic-imap.ts`、`providers/smtp.ts`）：内置 Fastmail / iCloud / QQ / 163 / Yahoo / Gmail（应用密码）/ Outlook / 自定义预设与连接测试，零依赖 Node `net`/`tls` SMTP（SSL/STARTTLS、AUTH PLAIN/LOGIN/XOAUTH2、严格遵循 `NEXUS_NETWORK_PROXY` 不回退直连），并增加内网/回环 SSRF 主机校验；支持通用批量导入 `email.accounts.importGeneric`；
+  - 新增插件私有本地缓存 `store/mail-cache.ts`（按邮箱缓存目录与最近邮件摘要，支持会话聚合与快速搜索）；`store/private-store.ts` 自动无损补齐 1.x `email.json` 记录的新字段默认值；
+  - **100% 向后兼容**既有 21 个 RPC（含跨插件 `studio.vinted-accounts` / `studio.sales-agent` 调用的 `email.accounts.*` 与 `email.messages.*`），新增 `email.accounts.pin/test/importGeneric`、`email.oauth.*`、`email.folders.list`、`email.threads.list/get`、`email.messages.flag/move/delete/send`、`email.attachments.download`。
+- **双模式 UI（三栏两级下钻收件箱 + 保留千级邮箱池管理）**：
+  - `EmailPage` 顶部新增 `收件箱 / 邮箱管理` `SegmentControl`（默认进入 `收件箱`，支持记忆上次模式），新增 `AddMailboxDialog.tsx` 与 `ComposeDialog.tsx`；
+  - `MailInboxView.tsx` 左侧采用**宽列两级下钻**：默认第 1 级展示 **Avatar（带状态点）+ 完整邮箱地址**、统一收件箱入口及搜索/分组/协议/状态（全部/有未读/正常/异常/常用）/排序筛选；点击任意邮箱下钻至第 2 级显示该邮箱的系统文件夹（收件箱、垃圾邮件、星标、已发送、草稿、归档、回收站）与自定义文件夹，并提供 **`← 返回邮箱列表`** 与 **`↑/↓` 连续切换邮箱**（保留第 1 级筛选）；
+  - 中间列提供快捷筛选胶囊（全部/未读/含验证码/含附件/星标）、排序、批量操作条与统一模式下的所属邮箱标签；最右侧阅读栏工具栏自动换行、`overflow-x-hidden` 禁止横向滚动，提供折叠会话卡片、OTP 验证码一键复制、附件下载与内联回复/全部回复；
+  - 完整保留 `邮箱管理` 模式下的千级虚拟表格、高级筛选、自定义列、批量导入/导出/刷新/收信/删除/创建 Vinted 账号与关联账号池，`进入收件箱` 可直接下钻至对应邮箱。
+- **验证边界**：本地已完成 `@nexus/plugin-contracts`、`@nexus/plugin-sdk`、`@nexus/plugin-email`（`2.0.0` `dist` + 清单）编译，并通过后端 15 个测试文件（247/247）、前端适配器测试（22/22）、`MailHtmlFrame` 与 `EmailPage` JSDOM 测试（6/6）及修改文件 ESLint。真实 Google/Microsoft/IMAP 线上账号授权收发、对象存储插件包发布以及包含新 CSP 的桌面客户端打包验收尚未在当前轮次执行。
+
 ## 高密度表格重构、分片加载与错误分类更新（2026-12-04）
 
 - **容量与分片传输**：`studio.email`（`1.3.0`）单库容量上限提升至 `10,000` 个邮箱，只读查询走零拷贝内存视图投影；桌面端 `emailApi.listAllMailboxes` 按每页 `200` 条自动分片拉取（旧版插件自动回退每页 `50` 条），批量导入（最高 `10,000` 行 / `8 MiB`）、批量删除、批量导出与收信/刷新排队均在客户端自动切片提交，避免触发宿主单行 `1 MiB` RPC 上限。

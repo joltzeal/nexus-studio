@@ -2,33 +2,47 @@ import {
   EMAIL_CAPABILITY,
   EMAIL_METHODS,
   EMAIL_PLUGIN_ID,
+  type ConnectionTestResult,
   type EmailAuthorizationResult,
   type EmailSettings,
+  type ImapPresetId,
+  type MailAddress,
+  type MailAttachmentPayload,
   type MailboxInput,
   type MailboxPageSize,
   type MailboxQuery,
   type MailboxStatus,
   type MailboxView,
+  type MailFolderInfo,
   type MailMessageDetail,
   type MailMessagePage,
   type MailReadState,
+  type MailThreadDetail,
+  type MailThreadSummary,
   type MailTransport,
   type MailboxIdentity,
   type MailboxExportFile,
   type MailboxRemoveResult,
+  type OAuthLoopbackSession,
 } from './model.ts'
 import {
   EMAIL_RESPONSE_INVALID_CODE,
   integer,
   invalidEmailResponse,
   object,
+  parseAttachmentPayload,
   parseAuthorizationChallenge,
   parseAuthorizationResult,
+  parseConnectionTest,
+  parseFoldersList,
   parseMailbox,
   parseMailboxPage,
   parseMessageDetail,
   parseMessagePage,
+  parseOAuthSession,
   parseSettings,
+  parseThreadDetail,
+  parseThreadsPage,
   sanitizeMailbox,
   string,
   validateMailboxInput,
@@ -482,12 +496,14 @@ export function createEmailApi(rpc: Rpc) {
     listMessages: (input: {
       accountId: string
       expectedEmail?: string
-      folder: 'inbox' | 'junkemail'
+      folder: string
       cursor?: string
       readState?: MailReadState
+      query?: string
     }) => {
       if (
-        !['inbox', 'junkemail'].includes(input.folder) ||
+        !input.folder.trim() ||
+        input.folder.length > 512 ||
         (input.cursor !== undefined && input.cursor.length > 16_384) ||
         (input.readState !== undefined &&
           !['all', 'read', 'unread'].includes(input.readState))
@@ -503,7 +519,7 @@ export function createEmailApi(rpc: Rpc) {
     getMessage: (input: {
       accountId: string
       expectedEmail?: string
-      folder: 'inbox' | 'junkemail'
+      folder: string
       messageId: string
     }) =>
       call<MailMessageDetail>(
@@ -515,7 +531,7 @@ export function createEmailApi(rpc: Rpc) {
     setMessagesRead: (input: {
       accountId: string
       expectedEmail?: string
-      folder: 'inbox' | 'junkemail'
+      folder: string
       messageIds: string[]
       isRead: boolean
     }) => {
@@ -594,6 +610,189 @@ export function createEmailApi(rpc: Rpc) {
         if (row.cancelled !== true) throw invalidEmailResponse('取消授权未确认')
         return true
       }),
+    pinMailbox: (id: string, pinned: boolean) =>
+      call('email.accounts.pin', { id, pinned }, (value) =>
+        sanitizeMailbox(parseMailbox(value)),
+      ),
+    testConnection: (input: {
+      accountId?: string
+      email?: string
+      password?: string
+      imapHost?: string
+      imapPort?: number
+      imapSecure?: boolean
+      smtpHost?: string
+      smtpPort?: number
+      smtpSecure?: boolean
+    }) =>
+      call<ConnectionTestResult>(
+        'email.accounts.test',
+        input,
+        parseConnectionTest,
+        35_000,
+      ),
+    importGenericMailboxes: (input: {
+      text: string
+      preset: ImapPresetId
+      imapHost?: string
+      imapPort?: number
+      imapSecure?: boolean
+      smtpHost?: string
+      smtpPort?: number
+      smtpSecure?: boolean
+      group?: string
+      pinned?: boolean
+    }) =>
+      call('email.accounts.importGeneric', input, (value) => {
+        const row = object(value)
+        return {
+          total: integer(row.total, 0, 500),
+          inserted: integer(row.inserted),
+          skipped: integer(row.skipped),
+          errors: Array.isArray(row.errors)
+            ? row.errors.map((entry) => {
+                const item = object(entry)
+                return {
+                  row: integer(item.row, 1),
+                  message: string(item.message, 500),
+                }
+              })
+            : [],
+        }
+      }),
+    startOAuth: (input: {
+      provider: 'gmail' | 'microsoft'
+      accountId?: string
+      clientId?: string
+      clientSecret?: string
+      group?: string
+      pinned?: boolean
+    }) => call<OAuthLoopbackSession>('email.oauth.start', input, parseOAuthSession, 30_000),
+    pollOAuthStatus: (sessionId: string) =>
+      call<OAuthLoopbackSession>(
+        'email.oauth.status',
+        { sessionId },
+        parseOAuthSession,
+        15_000,
+      ),
+    cancelOAuth: (sessionId: string) =>
+      call('email.oauth.cancel', { sessionId }, () => true),
+    listFolders: (accountId: string, expectedEmail?: string) =>
+      call<MailFolderInfo[]>(
+        'email.folders.list',
+        { accountId, ...(expectedEmail ? { expectedEmail } : {}) },
+        parseFoldersList,
+        60_000,
+      ),
+    listThreads: (input: {
+      accountIds?: string[]
+      folder?: string
+      readState?: MailReadState
+      hasOtp?: boolean
+      hasAttachments?: boolean
+      starredOnly?: boolean
+      query?: string
+      sort?: 'newest' | 'oldest'
+      refresh?: boolean
+      limit?: number
+      offset?: number
+    }) =>
+      call<{
+        items: MailThreadSummary[]
+        total: number
+        unread: number
+        syncedAt: string
+      }>('email.threads.list', input, parseThreadsPage, 90_000),
+    getThread: (input: {
+      accountId: string
+      expectedEmail?: string
+      folder: string
+      threadId: string
+    }) => call<MailThreadDetail>('email.threads.get', input, parseThreadDetail, 90_000),
+    setMessagesStarred: (input: {
+      accountId: string
+      expectedEmail?: string
+      folder: string
+      messageIds: string[]
+      isStarred: boolean
+    }) =>
+      call('email.messages.flag', input, (value) => {
+        const row = object(value)
+        return {
+          updatedIds: Array.isArray(row.updatedIds)
+            ? row.updatedIds.map((id) => string(id, 2048, 1))
+            : [],
+          failures: Array.isArray(row.failures) ? row.failures : [],
+          isStarred: input.isStarred,
+        }
+      }),
+    moveMessages: (input: {
+      accountId: string
+      expectedEmail?: string
+      folder: string
+      targetFolder: string
+      messageIds: string[]
+    }) =>
+      call('email.messages.move', input, (value) => {
+        const row = object(value)
+        return {
+          updatedIds: Array.isArray(row.updatedIds)
+            ? row.updatedIds.map((id) => string(id, 2048, 1))
+            : [],
+          failures: Array.isArray(row.failures) ? row.failures : [],
+          targetFolder: input.targetFolder,
+        }
+      }),
+    deleteMessages: (input: {
+      accountId: string
+      expectedEmail?: string
+      folder: string
+      messageIds: string[]
+      permanent?: boolean
+    }) =>
+      call('email.messages.delete', input, (value) => {
+        const row = object(value)
+        return {
+          updatedIds: Array.isArray(row.updatedIds)
+            ? row.updatedIds.map((id) => string(id, 2048, 1))
+            : [],
+          failures: Array.isArray(row.failures) ? row.failures : [],
+        }
+      }),
+    sendMessage: (input: {
+      accountId: string
+      expectedEmail?: string
+      to: MailAddress[]
+      cc?: MailAddress[]
+      subject: string
+      text: string
+      html?: string
+      threadId?: string
+      inReplyTo?: string
+      references?: string[]
+    }) =>
+      call<{ messageId: string }>(
+        'email.messages.send',
+        input,
+        (value) => {
+          const row = object(value)
+          return { messageId: string(row.messageId, 512, 1) }
+        },
+        60_000,
+      ),
+    downloadAttachment: (input: {
+      accountId: string
+      expectedEmail?: string
+      folder: string
+      messageId: string
+      attachmentId: string
+    }) =>
+      call<MailAttachmentPayload>(
+        'email.attachments.download',
+        input,
+        parseAttachmentPayload,
+        90_000,
+      ),
     supports: (
       plugin: { methods: readonly string[] } | undefined,
       group: keyof typeof EMAIL_METHODS = 'base',
@@ -676,5 +875,22 @@ export function supportsEmailBase(
     plugin.capabilities.includes(EMAIL_CAPABILITY) &&
     plugin.granted.includes(EMAIL_CAPABILITY) &&
     EMAIL_METHODS.base.every((method) => plugin.methods.includes(method))
+  )
+}
+
+export function supportsEmailV2(
+  plugin:
+    | {
+        capabilities: readonly string[]
+        granted: readonly string[]
+        methods: readonly string[]
+        enabled: boolean
+        state: string
+      }
+    | undefined,
+) {
+  return (
+    supportsEmailBase(plugin) &&
+    EMAIL_METHODS.v2.every((method) => plugin!.methods.includes(method))
   )
 }

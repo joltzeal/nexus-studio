@@ -1,7 +1,8 @@
 const STAGES: Record<string, string> = {
   queued: '等待执行',
   starting: '准备执行Profile',
-  warmup_execute: '执行零暴露预热与 API 采集',
+  warmup_execute: '同步店铺数据',
+  warmup_browse: '店铺日常浏览',
   inspect: '检查账号状态',
   record_inspection: '保存账号检查结果',
   read_balance: '读取账号余额',
@@ -30,8 +31,9 @@ const STAGES: Record<string, string> = {
   confirm: '核对提交结果',
   sync: '同步发布记录',
   advance: '准备下一件商品',
-  halt: '等待处理',
+  halt: '等待复核',
   finished: '执行结束',
+  execution_failed: '执行异常中止',
   cancelled: '已取消',
   paused: '已暂停',
   retry_wait: '等待重试',
@@ -79,7 +81,7 @@ export function recoveryHint(state: string): string {
     case 'review_required':
       return '查看原文、候选文案和判断原因，再修订、跳过或确认继续。'
     case 'failed':
-      return '查看失败原因和Profile状态；确认没有未决提交后再恢复执行。'
+      return '已直接抛出异常并自动释放Profile；可点击「Agent 接管」排查代理/网络，或直接复检异常窗口。'
     default:
       return ''
   }

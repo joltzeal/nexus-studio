@@ -239,7 +239,7 @@ impl AgentStore {
                     super::content::project_product(&product)
                 })
                 .collect::<AgentResult<Vec<_>>>()?;
-            let resources = snapshot.resources()?;
+            let _resources = snapshot.resources()?;
             if snapshot.window_id != assignment.window_id
                 || snapshot.products.len() != assignment.product_ids.len()
                 || snapshot
@@ -247,8 +247,10 @@ impl AgentStore {
                     .iter()
                     .zip(&assignment.product_ids)
                     .any(|(product, id)| product["id"].as_str() != Some(id.as_str()))
-                || !accounts.insert(resources[1].clone())
-                || !identities.insert(resources[2].clone())
+                || !accounts.insert(snapshot.account_id()?.to_owned())
+                || snapshot
+                    .platform_user_id()
+                    .is_some_and(|uid| !identities.insert(uid.trim_start_matches('0').to_owned()))
             {
                 return Err(conflict(
                     "Each active batch job requires a distinct bound account",
@@ -877,6 +879,7 @@ impl AgentStore {
                 StepState::Continue
                     | StepState::Prepared
                     | StepState::ReviewRequired
+                    | StepState::Failed
                     | StepState::Skipped
             )
         {
@@ -1041,6 +1044,101 @@ impl AgentStore {
             Some(id),
             "job.interrupted",
             "Execution interrupted; retained resources require reconciliation",
+        )?;
+        tx.commit().map_err(storage_error)
+    }
+
+    pub fn fail_execution(
+        &self,
+        id: &str,
+        phase: &str,
+        code: &str,
+        message: &str,
+    ) -> AgentResult<()> {
+        let mut db = self.open()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let job = read_job(&tx, id)?;
+        tx.execute(
+            "UPDATE agent_actions SET state='unknown' WHERE job_id=?1 AND state='prepared'",
+            [id],
+        )
+        .map_err(storage_error)?;
+        let uncertain = uncertain_actions(&tx, id)?;
+        let state = if uncertain {
+            "result_unknown"
+        } else {
+            "failed"
+        };
+        let clean_msg: String = crate::core::plugin_host::process::scrub_url_credentials(message)
+            .trim()
+            .chars()
+            .take(1000)
+            .collect();
+        if matches!(job.preset, Preset::Warmup | Preset::InspectAccounts)
+            && super::report::read_job_receipt(&tx, id)?.is_none()
+        {
+            let lower = format!("{code} {clean_msg}").to_ascii_lowercase();
+            let failure_kind = if code == "PROXY_ERROR"
+                || lower.contains("proxy")
+                || lower.contains("err_proxy")
+                || lower.contains("err_tunnel")
+                || lower.contains("err_socks")
+                || lower.contains("代理")
+            {
+                "proxy_error"
+            } else if code == "TIMEOUT"
+                || lower.contains("timeout")
+                || lower.contains("timed out")
+                || lower.contains("超时")
+            {
+                "timeout"
+            } else if lower.contains("challenge")
+                || lower.contains("captcha")
+                || lower.contains("人机验证")
+            {
+                "challenge"
+            } else {
+                "unknown"
+            };
+            let observed_at = super::schema::timestamp(&tx, now_ms())?;
+            let mut receipt = json!({
+                "platform": "vinted",
+                "accountStatus": "unknown",
+                "failureKind": failure_kind,
+                "executionMode": "api_only",
+                "observedAt": observed_at,
+            });
+            if let Some(uid) = job.snapshot.account["platformUserId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                receipt["platformUserId"] = json!(uid);
+            }
+            let _ = super::report::merge_and_save_receipt(&tx, id, &receipt);
+        }
+        tx.execute(
+            "UPDATE agent_jobs SET state=?2,phase=?3,message=?4,plugin_generation=NULL,lease_until=0,
+             revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+            params![id, state, phase, &clean_msg],
+        )
+        .map_err(storage_error)?;
+        let event_msg = if clean_msg.is_empty() {
+            "Execution failed"
+        } else {
+            &clean_msg
+        };
+        event(
+            &tx,
+            &job.batch_id,
+            Some(id),
+            if uncertain {
+                "job.interrupted"
+            } else {
+                "job.failed"
+            },
+            event_msg,
         )?;
         tx.commit().map_err(storage_error)
     }

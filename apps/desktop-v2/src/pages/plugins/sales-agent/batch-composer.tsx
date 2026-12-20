@@ -25,6 +25,7 @@ import {
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
+  FIELD_CONTROL_CLASS,
   Field,
   FieldGroup,
   FieldLabel,
@@ -155,10 +156,12 @@ export function BatchComposer({
           ? target.account === null
           : target.account?.status === windowAccountFilter)),
   )
+  const isPatrolPreset =
+    draft.preset === 'warmup' || draft.preset === 'inspect_accounts'
   const dependencyError =
     accountsUnavailable ??
     (draft.preset === 'post_listing' ? productsUnavailable : null) ??
-    settingsUnavailable ??
+    (isPatrolPreset ? null : settingsUnavailable) ??
     targets.error ??
     (targets.loading ? '正在读取Profile与账号…' : null)
   const problems = draftProblems(draft, rows)
@@ -348,7 +351,7 @@ export function BatchComposer({
         ) : null}
         {selected && draft.preset === 'post_listing' ? (
           <>
-            <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-help">
               <span className="text-text-sub-600">
                 {products.length} 件商品 — 拖到此处或点击分配
               </span>
@@ -402,6 +405,7 @@ export function BatchComposer({
               </FieldLabel>
               <Input
                 inputSize="xsmall"
+                className={FIELD_CONTROL_CLASS}
                 id={`conversation-${target.id}`}
                 inputMode="numeric"
                 maxLength={32}
@@ -425,6 +429,7 @@ export function BatchComposer({
             <Field>
               <FieldLabel htmlFor={`message-${target.id}`}>英文消息</FieldLabel>
               <Textarea
+                className={FIELD_CONTROL_CLASS}
                 id={`message-${target.id}`}
                 value={draft.messages[target.id]?.text ?? ''}
                 maxLength={4000}
@@ -453,7 +458,7 @@ export function BatchComposer({
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div className="rounded-surface bg-bg-raised p-4 shadow-(--shadow-xs)">
+      <div className="tile p-4">
         <div className="flex flex-col gap-3">
           <WorkspaceLibrary
             draft={draft}
@@ -491,6 +496,7 @@ export function BatchComposer({
               <FieldLabel htmlFor="agent-concurrency">同时执行Profile数</FieldLabel>
               <Input
                 inputSize="xsmall"
+                className={FIELD_CONTROL_CLASS}
                 id="agent-concurrency"
                 type="number"
                 min={1}
@@ -508,6 +514,7 @@ export function BatchComposer({
             <Field className="col-span-full">
               <FieldLabel htmlFor="agent-instruction">任务指令（选填）</FieldLabel>
               <Textarea
+                className={FIELD_CONTROL_CLASS}
                 id="agent-instruction"
                 value={draft.instruction}
                 maxLength={4000}
@@ -535,7 +542,7 @@ export function BatchComposer({
           <AlertTitle>{uncertain ? '提交结果待核对' : '无法创建批次'}</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
           {uncertain ? (
-            <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 text-help">
               <Button variant="outline" disabled={busy} onClick={onRuns}>
                 检查运行记录
               </Button>
@@ -567,7 +574,7 @@ export function BatchComposer({
       >
         {draft.preset === 'post_listing' ? (
           <section
-            className="flex h-[480px] min-w-0 flex-col overflow-hidden rounded-surface bg-bg-raised shadow-(--shadow-xs)"
+            className="tile flex h-[480px] min-w-0 flex-col overflow-hidden"
             aria-label="本批次商品"
             onDragOver={(event) => {
               if (!locked) event.preventDefault()
@@ -599,6 +606,7 @@ export function BatchComposer({
             <div className="flex min-w-0 items-center gap-2 px-3 pb-2 text-help [&>*]:min-w-0 [&>*]:flex-1">
               <Input
                 inputSize="xsmall"
+                className={FIELD_CONTROL_CLASS}
                 aria-label="搜索本批次商品"
                 placeholder="搜索商品"
                 value={productQuery}
@@ -766,7 +774,7 @@ export function BatchComposer({
           </section>
         ) : null}
         <section
-          className="flex h-[480px] min-w-0 flex-col overflow-hidden rounded-surface bg-bg-raised shadow-(--shadow-xs)"
+          className="tile flex h-[480px] min-w-0 flex-col overflow-hidden"
           aria-label="执行Profile"
         >
           <div className="flex min-w-0 items-center justify-between gap-2 p-3">
@@ -785,6 +793,7 @@ export function BatchComposer({
           <div className="flex min-w-0 items-center gap-2 px-3 pb-2 text-help [&>*]:min-w-0 [&>*]:flex-1">
             <Input
               inputSize="xsmall"
+              className={FIELD_CONTROL_CLASS}
               aria-label="搜索执行Profile"
               placeholder="搜索Profile、账号或浏览器"
               value={windowQuery}
@@ -862,9 +871,6 @@ export function BatchComposer({
               <Empty>
                 <EmptyHeader>
                   <EmptyTitle>没有匹配Profile</EmptyTitle>
-                  <EmptyDescription>
-                    请调整筛选，或在Profile管理创建Profile并关联 Vinted 账号。
-                  </EmptyDescription>
                 </EmptyHeader>
               </Empty>
             ) : null}
@@ -883,10 +889,7 @@ export function BatchComposer({
           </AlertDescription>
         </Alert>
       ) : null}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-surface bg-bg-raised p-3 shadow-(--shadow-xs)">
-        <p className="m-0 text-help text-text-sub-600">
-          任务在后台执行。暂停停止后续派发；退出应用后重新打开须核对并恢复。
-        </p>
+      <div className="tile flex flex-wrap items-center justify-end gap-2 p-3">
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
@@ -905,7 +908,7 @@ export function BatchComposer({
               setConfirming(true)
             }}
           >
-            检查并创建批次
+            开始执行
           </Button>
         </div>
       </div>
@@ -962,9 +965,9 @@ export function BatchComposer({
                   ))}
                 </ul>
               </AlertDescription>
-              <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+              <div className="flex min-w-0 flex-wrap items-center gap-2 text-help">
                 <Button size="sm" variant="outline" onClick={onSettings}>
-                  打开模型与执行设置
+                  前往主项目 AI 设置
                 </Button>
                 <Button
                   size="sm"

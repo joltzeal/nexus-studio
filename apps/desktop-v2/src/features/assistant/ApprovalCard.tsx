@@ -99,7 +99,7 @@ export function ApprovalCard({ approval, busy = false, onDecide }: ApprovalCardP
   return (
     <div
       data-approval-card={approval.id}
-      className="my-2 rounded-control border border-stroke-soft-200 bg-bg-white-0 p-3 shadow-xs"
+      className="my-2 rounded-control border border-stroke-soft-200 bg-bg-weak-50 p-3 shadow-xs"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge size="small" color={riskMeta.color} variant="soft">

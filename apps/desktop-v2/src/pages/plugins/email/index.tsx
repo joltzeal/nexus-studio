@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react'
 import {
   Alert,
@@ -16,6 +17,7 @@ import {
   EmptyState,
   Input,
   Modal,
+  SegmentControl,
   Select,
   Textarea,
   Tooltip,
@@ -55,6 +57,7 @@ import { isNativeRaccoon } from '../../../raccoon/runtime'
 import {
   EMAIL_PLUGIN_ID,
   STATUS_LABELS,
+  TRANSPORT_LABELS,
   formatMailTime,
   type MailTransport,
   type MailboxIdentity,
@@ -63,17 +66,18 @@ import {
   type MailboxView,
 } from '../../../raccoon/plugins/email/model'
 import { readMailboxImportFile } from '../../../raccoon/plugins/email/bulk'
-import { emailApi, supportsEmailBase } from '../../../raccoon/plugins/email/api'
 import {
-  buildGraphReadDeltaMap,
-  mailboxUnreadFromDeltaMap,
+  emailApi,
+  supportsEmailBase,
+  supportsEmailV2,
+} from '../../../raccoon/plugins/email/api'
+import {
+  effectiveGraphUnreadCount,
+  getGraphReadStateVersion,
+  subscribeGraphReadState,
 } from '../../../raccoon/plugins/email/graph-read-state'
 import { markAllMailboxRead } from '../../../raccoon/plugins/email/mark-all-read'
-import {
-  supportsAccountBase,
-  supportsAccountOptional,
-} from '../../../raccoon/plugins/vinted-accounts/api'
-import { MailboxRelationDialog } from '../vinted-accounts/MailboxRelationDialog'
+import { MailboxRelationDialog } from './MailboxRelationDialog'
 import { PersistentHorizontalScrollbar } from '../virtual-cards/PersistentHorizontalScrollbar'
 import { PluginRowAction } from '../PluginRowAction'
 import { usePluginTask } from '../usePluginTask'
@@ -89,7 +93,9 @@ import { EmailColumnsMenu } from './EmailColumnsMenu'
 import { MailboxForm } from './MailboxForm'
 import { MailboxPeek } from './MailboxPeek'
 import { AuthorizationDialog } from './AuthorizationDialog'
-import { MailReader } from './MailReader'
+import { AddMailboxDialog } from './AddMailboxDialog'
+import { ComposeDialog } from './ComposeDialog'
+import { MailInboxView } from './MailInboxView'
 import { EmailSettings } from './EmailSettings'
 import { BulkAccountsDialog } from './BulkAccountsDialog'
 
@@ -356,11 +362,11 @@ const EMAIL_COLUMNS: readonly ListColumnDef<EmailColumnId, MailboxRowItem>[] = [
     min: 78,
     max: 140,
     grow: 12,
-    text: (row) => (row.mailbox.transport === 'graph' ? 'Graph' : 'IMAP'),
+    text: (row) => TRANSPORT_LABELS[row.mailbox.transport],
     compare: (a, b) => fastCompareStr(a.mailbox.transport, b.mailbox.transport),
     cell: (row) => (
       <span className="text-secondary text-text-sub-600">
-        {row.mailbox.transport === 'graph' ? 'Graph' : 'IMAP'}
+        {TRANSPORT_LABELS[row.mailbox.transport]}
       </span>
     ),
   },
@@ -456,15 +462,34 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     state.plugins.find((item) => item.id === EMAIL_PLUGIN_ID),
   )
   const compatible = supportsEmailBase(plugin) && isNativeRaccoon()
-  const accountPlugin = usePluginCatalog((state) =>
-    state.plugins.find((item) => item.id === 'studio.vinted-accounts'),
-  )
-  const canAssociate =
-    supportsAccountBase(accountPlugin) &&
-    supportsAccountOptional(accountPlugin, 'mailbox')
-  const canCreateAccounts =
-    canAssociate && supportsAccountOptional(accountPlugin, 'mailboxImport')
+  const supportsV2 = supportsEmailV2(plugin)
+  const canAssociate = isNativeRaccoon()
+  const canCreateAccounts = isNativeRaccoon()
   const canExport = emailApi.supports(plugin, 'export')
+
+  const [viewMode, setViewMode] = useState<'inbox' | 'manage'>(() => {
+    try {
+      const saved = localStorage.getItem('raccoon.email.mode.v2')
+      return saved === 'manage' ? 'manage' : 'inbox'
+    } catch {
+      return 'inbox'
+    }
+  })
+  const [focusMailboxId, setFocusMailboxId] = useState<string | null>(null)
+  const [addOpen, setAddOpen] = useState(false)
+  const [composeState, setComposeState] = useState<{
+    accountId?: string | undefined
+    initialTo?: string | undefined
+  } | null>(null)
+
+  const changeViewMode = useCallback((mode: 'inbox' | 'manage') => {
+    setViewMode(mode)
+    try {
+      localStorage.setItem('raccoon.email.mode.v2', mode)
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [])
 
   const [linking, setLinking] = useState<MailboxView | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -477,7 +502,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
   const [hasLoaded, setHasLoaded] = useState(false)
   const [loading, setLoading] = useState(false)
   const [mutating, setMutating] = useState(false)
-  const [marksTick, setMarksTick] = useState(0)
 
   const [keyword, setKeyword] = useState('')
   const deferredKeyword = useDeferredValue(keyword)
@@ -501,7 +525,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
   const [readingFile, setReadingFile] = useState(false)
   const [editing, setEditing] = useState<MailboxView | null | undefined>(undefined)
   const [deleting, setDeleting] = useState<MailboxIdentity[] | null>(null)
-  const [reader, setReader] = useState<MailboxView | null>(null)
   const [authorizing, setAuthorizing] = useState<MailboxView | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState('')
@@ -577,7 +600,8 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
         !mutating &&
         !editing &&
         !importOpen &&
-        !reader &&
+        !addOpen &&
+        !composeState &&
         !authorizing &&
         !deleting &&
         !linking &&
@@ -594,7 +618,8 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     mutating,
     editing,
     importOpen,
-    reader,
+    addOpen,
+    composeState,
     authorizing,
     deleting,
     linking,
@@ -603,21 +628,39 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     refresh,
   ])
 
-  const graphDeltaMap = useMemo(
-    () => buildGraphReadDeltaMap(),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [items, marksTick],
+  const openReader = useCallback(
+    (mailbox: MailboxView) => {
+      setFocusMailboxId(mailbox.id)
+      changeViewMode('inbox')
+    },
+    [changeViewMode],
   )
 
-  const openReader = useCallback((mailbox: MailboxView) => {
-    setReader(mailbox)
-  }, [])
+  const graphReadVersion = useSyncExternalStore(
+    subscribeGraphReadState,
+    getGraphReadStateVersion,
+  )
 
   const allRowItems = useMemo<MailboxRowItem[]>(
     () =>
       items.map((mailbox) => {
-        const inboxUnread = mailboxUnreadFromDeltaMap(mailbox, 'inbox', graphDeltaMap)
-        const junkUnread = mailboxUnreadFromDeltaMap(mailbox, 'junkemail', graphDeltaMap)
+        const isGraph = mailbox.transport === 'graph'
+        const inboxUnread = isGraph
+          ? effectiveGraphUnreadCount(
+              mailbox.id,
+              'inbox',
+              mailbox.reception.inbox?.unread,
+              mailbox.reception.inbox?.total,
+            )
+          : mailbox.reception.inbox?.unread
+        const junkUnread = isGraph
+          ? effectiveGraphUnreadCount(
+              mailbox.id,
+              'junkemail',
+              mailbox.reception.junkemail?.unread,
+              mailbox.reception.junkemail?.total,
+            )
+          : mailbox.reception.junkemail?.unread
         const hasChecked =
           mailbox.reception.inbox !== null || mailbox.reception.junkemail !== null
         const totalUnread = hasChecked ? (inboxUnread ?? 0) + (junkUnread ?? 0) : -1
@@ -642,7 +685,8 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
           onOpenReader: openReader,
         }
       }),
-    [items, graphDeltaMap, mutating, openReader],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- graphReadVersion triggers local Graph unread recalculation
+    [graphReadVersion, items, mutating, openReader],
   )
 
   const itemById = useMemo(
@@ -895,7 +939,6 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
     try {
       const result = await markAllMailboxRead(row, emailApi, () => task.current(token))
       if (!result) return
-      setMarksTick((n) => n + 1)
       lastSignatureRef.current = ''
       await refresh()
       if (!task.current(token)) return
@@ -927,7 +970,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
           label: '读取邮件',
           icon: <ReadMailIcon className="size-3.5" />,
           disabled: !m.enabled,
-          onSelect: () => setReader(m),
+          onSelect: () => openReader(m),
         },
         {
           label: '复制邮箱地址',
@@ -1235,16 +1278,14 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       <PageHeader
         title="邮箱管理"
         count={
-          !hasLoaded && loading
+          viewMode === 'inbox' || (!hasLoaded && loading) || emptyInventory
             ? undefined
-            : emptyInventory
-              ? undefined
-              : narrowed
-                ? { shown: filteredRowItems.length, total: items.length }
-                : items.length
+            : narrowed
+              ? { shown: filteredRowItems.length, total: items.length }
+              : items.length
         }
         filter={
-          emptyInventory
+          viewMode === 'inbox' || emptyInventory
             ? undefined
             : {
                 value: keyword,
@@ -1254,7 +1295,19 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
         }
         actions={
           <div className="flex flex-none items-center gap-2">
-            {!emptyInventory && (
+            <SegmentControl
+              fit
+              size="xsmall"
+              semantics="tabs"
+              aria-label="邮箱视图模式"
+              value={viewMode}
+              onChange={(value) => changeViewMode(value as 'inbox' | 'manage')}
+              items={[
+                { value: 'inbox', label: '收件箱' },
+                { value: 'manage', label: '邮箱管理' },
+              ]}
+            />
+            {viewMode === 'manage' && !emptyInventory && (
               <>
                 <FilterMenu
                   open={filterOpen}
@@ -1272,6 +1325,18 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
                   disabled={loading || mutating}
                 />
               </>
+            )}
+            {viewMode === 'inbox' && (
+              <Button
+                size="xsmall"
+                mode="stroke"
+                variant="neutral"
+                disabled={mutating}
+                leftIcon={<EditIcon className="size-3.5" />}
+                onClick={() => setComposeState({})}
+              >
+                写邮件
+              </Button>
             )}
             <Button
               size="xsmall"
@@ -1338,8 +1403,12 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
               disabled={mutating}
               leftIcon={<AddIcon className="size-3.5" />}
               onClick={() => {
-                setFormError(null)
-                setEditing(null)
+                if (supportsV2) {
+                  setAddOpen(true)
+                } else {
+                  setFormError(null)
+                  setEditing(null)
+                }
               }}
             >
               添加邮箱
@@ -1349,6 +1418,26 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
       />
 
       <PageBody scroll={false} className="relative">
+        {viewMode === 'inbox' ? (
+          <MailInboxView
+            mailboxes={items}
+            supportsV2={supportsV2}
+            focusMailboxId={focusMailboxId}
+            onClearFocus={() => setFocusMailboxId(null)}
+            onRefreshMailboxes={() => {
+              lastSignatureRef.current = ''
+              void refresh()
+            }}
+            onOpenManageForMailbox={(email) => {
+              setKeyword(email)
+              changeViewMode('manage')
+            }}
+            onOpenCompose={(accountId, initialTo) =>
+              setComposeState({ accountId, initialTo })
+            }
+            onAuthorize={setAuthorizing}
+          />
+        ) : (
         <div className="relative flex min-h-0 flex-1 gap-panel">
           <ListColumn>
             <FilterChips chips={filterChips} onClear={clearDimensionFilters} />
@@ -1490,7 +1579,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
                       label="读取邮件"
                       icon={<ReadMailIcon className="size-3.5" />}
                       disabled={!row.mailbox.enabled}
-                      onClick={() => setReader(row.mailbox)}
+                      onClick={() => openReader(row.mailbox)}
                     />
                     <PluginRowAction
                       label="收取新邮件"
@@ -1555,7 +1644,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
               setOpenedId(null)
               focusPluginRow(prev)
             }}
-            onRead={setReader}
+            onRead={openReader}
             onReceive={(row) => void queueSelected('receive', [row.id])}
             onRefreshToken={(row) => void queueSelected('refresh', [row.id])}
             onMarkAllRead={(row) => void markAllRead(row)}
@@ -1570,6 +1659,7 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
             }
           />
         </div>
+        )}
       </PageBody>
 
       {editing !== undefined && (
@@ -1718,13 +1808,26 @@ export function EmailPage({ onManage }: { onManage: () => void }) {
           }}
         />
       )}
-      {reader && (
-        <MailReader
-          mailbox={reader}
-          onClose={() => {
-            setReader(null)
-            setMarksTick((n) => n + 1)
+      {addOpen && (
+        <AddMailboxDialog
+          supportsV2={supportsV2}
+          onClose={() => setAddOpen(false)}
+          onSaved={() => {
+            setAddOpen(false)
             lastSignatureRef.current = ''
+            void refresh()
+          }}
+          onOpenOutlookImport={() => setImportOpen(true)}
+        />
+      )}
+      {composeState && (
+        <ComposeDialog
+          mailboxes={items}
+          defaultAccountId={composeState.accountId}
+          initialTo={composeState.initialTo}
+          onClose={() => setComposeState(null)}
+          onSent={() => {
+            setComposeState(null)
             void refresh({ silent: true })
           }}
         />

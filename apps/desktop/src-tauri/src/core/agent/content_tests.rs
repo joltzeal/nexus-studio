@@ -1048,7 +1048,16 @@ fn account_projection_excludes_financial_pii_and_accepts_known_identity_without_
         assert!(!projected.to_string().contains(forbidden));
     }
     account["platformUserId"] = Value::Null;
+    let (discovered, default_origin) = validate_account(&account).unwrap();
+    assert!(discovered["platformUserId"].is_null());
+    assert_eq!(default_origin, "https://www.vinted.com");
+    account["platformUserId"] = json!("0123");
     assert!(validate_account(&account).is_err());
+    account["platformUserId"] = Value::Null;
+    account["homepageUrl"] = json!("https://vinted.fr/member/42");
+    let (bare_host, fr_origin) = validate_account(&account).unwrap();
+    assert_eq!(fr_origin, "https://www.vinted.fr");
+    assert_eq!(bare_host["platformUserId"], "42");
 }
 
 #[test]

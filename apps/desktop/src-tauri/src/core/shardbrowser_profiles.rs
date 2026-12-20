@@ -27,6 +27,7 @@ use crate::core::shardbrowser_fingerprints::connection;
 use crate::core::window_service::WindowService;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -66,6 +67,278 @@ fn invalid() -> BrowserError {
 }
 fn crypt_error() -> BrowserError {
     BrowserError::new("cookie_crypto_failed", "无法解密或加密 Profile Cookie")
+}
+fn clear_storage_error() -> BrowserError {
+    BrowserError::new(
+        "storage_failed",
+        "无法清理 Profile 本地数据，请确认浏览器已完全关闭",
+    )
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClearLocalDataOptions {
+    #[serde(default)]
+    pub cookies: bool,
+    #[serde(default)]
+    pub cache: bool,
+    #[serde(default)]
+    pub site_data: bool,
+    #[serde(default)]
+    pub history: bool,
+}
+
+impl ClearLocalDataOptions {
+    pub fn validate(&self) -> BrowserResult<()> {
+        if !self.cookies && !self.cache && !self.site_data && !self.history {
+            return Err(BrowserError::new(
+                "invalid_config",
+                "请至少选择一项要清理的本地数据",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn selected_scopes(&self) -> Vec<String> {
+        let mut scopes = Vec::with_capacity(4);
+        if self.cookies {
+            scopes.push("cookies".into());
+        }
+        if self.cache {
+            scopes.push("cache".into());
+        }
+        if self.site_data {
+            scopes.push("siteData".into());
+        }
+        if self.history {
+            scopes.push("history".into());
+        }
+        scopes
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearLocalDataResult {
+    pub profile_id: String,
+    pub removed_entries: usize,
+    pub freed_bytes: u64,
+    pub cleared_scopes: Vec<String>,
+}
+
+const COOKIE_SQLITE_BASES: &[&str] = &[
+    "Default/Cookies",
+    "Default/Network/Cookies",
+    "Default/Network/Trust Tokens",
+    "Default/Network/Reporting and NEL",
+    "Default/Extension Cookies",
+];
+
+const COOKIE_PLAIN_FILES: &[&str] = &[
+    "Default/Network/TransportSecurity",
+    "Default/Network/Network Persistent State",
+    "Default/Network/SCT Auditing Pending Reports",
+];
+
+const CACHE_TARGETS: &[&str] = &[
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "ShaderCache",
+    "GraphiteDawnCache",
+    "GrShaderCache",
+    "GPUPersistentCache",
+    "Media Cache",
+    "Default/Cache",
+    "Default/Code Cache",
+    "Default/GPUCache",
+    "Default/DawnCache",
+    "Default/DawnGraphiteCache",
+    "Default/DawnWebGPUCache",
+    "Default/ShaderCache",
+    "Default/GraphiteDawnCache",
+    "Default/GrShaderCache",
+    "Default/GPUPersistentCache",
+    "Default/Media Cache",
+    "Default/Shared Dictionary",
+    "Default/Application Cache",
+    "Default/Service Worker/CacheStorage",
+    "Default/Service Worker/ScriptCache",
+];
+
+const SITE_DATA_DIRS: &[&str] = &[
+    "Default/Local Storage",
+    "Default/Session Storage",
+    "Default/IndexedDB",
+    "Default/WebStorage",
+    "Default/File System",
+    "Default/blob_storage",
+    "Default/Databases",
+    "Default/Service Worker/Database",
+    "Default/Service Worker/CacheStorage",
+    "Default/Service Worker/ScriptCache",
+    "Default/SessionData",
+];
+
+const SITE_DATA_SQLITE_BASES: &[&str] = &[
+    "Default/QuotaManager",
+    "Default/SharedStorage",
+    "Default/Shared Storage",
+    "Default/DIPS",
+    "Default/PrivateAggregation",
+    "Default/InterestGroups",
+    "Default/Topics",
+    "Default/BrowsingTopicsSiteData",
+];
+
+const HISTORY_SQLITE_BASES: &[&str] = &[
+    "Default/History",
+    "Default/Archived History",
+    "Default/Top Sites",
+    "Default/Shortcuts",
+    "Default/Favicons",
+    "Default/Network Action Predictor",
+];
+
+const HISTORY_PLAIN_TARGETS: &[&str] = &[
+    "Default/Visited Links",
+    "Default/Sessions",
+    "Default/Current Session",
+    "Default/Current Tabs",
+    "Default/Last Session",
+    "Default/Last Tabs",
+    "Default/DownloadMetadata",
+];
+
+fn insert_sqlite_targets(targets: &mut BTreeSet<String>, bases: &[&str]) {
+    for base in bases {
+        targets.insert((*base).to_owned());
+        for suffix in ["-wal", "-shm", "-journal"] {
+            targets.insert(format!("{base}{suffix}"));
+        }
+    }
+}
+
+fn dir_bytes_no_follow(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    total
+}
+
+/// Remove whitelisted Chromium local data entries inside a stopped Profile directory.
+/// Identity receipts (`create.json`, `profile.json`, `fingerprint.json`), `Local State`,
+/// bookmarks, preferences, extensions, and `Default/Storage` are never touched.
+pub(crate) fn clear_local_data(
+    root: &Path,
+    profile_id: &str,
+    options: &ClearLocalDataOptions,
+) -> BrowserResult<ClearLocalDataResult> {
+    options.validate()?;
+    let cleared_scopes = options.selected_scopes();
+    let root_meta = match std::fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ClearLocalDataResult {
+                profile_id: profile_id.to_owned(),
+                removed_entries: 0,
+                freed_bytes: 0,
+                cleared_scopes,
+            });
+        }
+        Err(_) => return Err(clear_storage_error()),
+    };
+    if !root_meta.is_dir() || root_meta.file_type().is_symlink() {
+        return Err(clear_storage_error());
+    }
+
+    let mut targets = BTreeSet::new();
+    if options.cookies {
+        insert_sqlite_targets(&mut targets, COOKIE_SQLITE_BASES);
+        for item in COOKIE_PLAIN_FILES {
+            targets.insert((*item).to_owned());
+        }
+    }
+    if options.cache {
+        for item in CACHE_TARGETS {
+            targets.insert((*item).to_owned());
+        }
+    }
+    if options.site_data {
+        for item in SITE_DATA_DIRS {
+            targets.insert((*item).to_owned());
+        }
+        insert_sqlite_targets(&mut targets, SITE_DATA_SQLITE_BASES);
+    }
+    if options.history {
+        insert_sqlite_targets(&mut targets, HISTORY_SQLITE_BASES);
+        for item in HISTORY_PLAIN_TARGETS {
+            targets.insert((*item).to_owned());
+        }
+    }
+
+    let mut removed_entries = 0usize;
+    let mut freed_bytes = 0u64;
+    for relative in targets {
+        let path = safe_path(root, &relative).map_err(|_| clear_storage_error())?;
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(clear_storage_error()),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(clear_storage_error());
+        }
+        if meta.is_file() {
+            let len = meta.len();
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    removed_entries += 1;
+                    freed_bytes = freed_bytes.saturating_add(len);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(clear_storage_error()),
+            }
+        } else if meta.is_dir() {
+            let bytes = dir_bytes_no_follow(&path);
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => {
+                    removed_entries += 1;
+                    freed_bytes = freed_bytes.saturating_add(bytes);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(clear_storage_error()),
+            }
+        }
+    }
+
+    Ok(ClearLocalDataResult {
+        profile_id: profile_id.to_owned(),
+        removed_entries,
+        freed_bytes,
+        cleared_scopes,
+    })
 }
 
 pub(crate) fn validate(cookies: &[Cookie]) -> BrowserResult<()> {
@@ -792,6 +1065,21 @@ pub async fn shardbrowser_cookies_export_to_file(
     .map_err(|_| BrowserError::new("task_interrupted", "Cookie 导出任务中断"))?
 }
 
+#[tauri::command]
+pub async fn shardbrowser_profile_clear_local_data(
+    state: State<'_, Arc<WindowService>>,
+    connection_id: String,
+    profile_id: String,
+    options: ClearLocalDataOptions,
+) -> BrowserResult<ClearLocalDataResult> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.clear_profile_local_data(&connection_id, &profile_id, &options)
+    })
+    .await
+    .map_err(|_| BrowserError::new("task_interrupted", "Profile 本地数据清理任务中断"))?
+}
+
 #[cfg(all(test, not(windows)))]
 mod cookie_crypt_tests {
     use super::*;
@@ -854,5 +1142,135 @@ mod cookie_crypt_tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod clear_local_data_tests {
+    use super::*;
+    use std::fs;
+
+    fn write_file(root: &Path, relative: &str, bytes: &[u8]) {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn rejects_empty_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = clear_local_data(dir.path(), "p1", &ClearLocalDataOptions::default())
+            .expect_err("empty options must fail");
+        assert_eq!(err.code, "invalid_config");
+    }
+
+    #[test]
+    fn clears_only_selected_scopes_and_preserves_managed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let preserved = [
+            "create.json",
+            "profile.json",
+            "fingerprint.json",
+            "Local State",
+            "Default/Bookmarks",
+            "Default/Preferences",
+            "Default/Secure Preferences",
+            "Default/Extensions/abc/manifest.json",
+            "Default/Local Extension Settings/abc/000001.log",
+            "Default/Storage/ext/abc/data",
+        ];
+        for rel in preserved {
+            write_file(root, rel, b"keep");
+        }
+        write_file(root, "Default/Cookies", b"12345");
+        write_file(root, "Default/Network/Cookies-wal", b"678");
+        write_file(root, "Default/Cache/entry", b"cache-bytes");
+        write_file(root, "Default/Service Worker/CacheStorage/h/i", b"sw-cache");
+        write_file(root, "Default/Service Worker/ScriptCache/s", b"sw-script");
+        write_file(root, "Default/Local Storage/leveldb/000003.log", b"ls");
+        write_file(root, "Default/History", b"hist");
+
+        let res = clear_local_data(
+            root,
+            "profile-a",
+            &ClearLocalDataOptions {
+                cookies: true,
+                cache: true,
+                site_data: false,
+                history: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(res.profile_id, "profile-a");
+        assert_eq!(res.cleared_scopes, vec!["cookies", "cache"]);
+        assert_eq!(res.removed_entries, 5);
+        assert_eq!(
+            res.freed_bytes,
+            (5 + 3 + b"cache-bytes".len() + b"sw-cache".len() + b"sw-script".len()) as u64
+        );
+        assert!(!root.join("Default/Cookies").exists());
+        assert!(!root.join("Default/Network/Cookies-wal").exists());
+        assert!(!root.join("Default/Cache").exists());
+        assert!(!root.join("Default/Service Worker/CacheStorage").exists());
+        assert!(
+            root.join("Default/Local Storage/leveldb/000003.log")
+                .exists()
+        );
+        assert!(root.join("Default/History").exists());
+        for rel in preserved {
+            assert!(root.join(rel).exists(), "must preserve {rel}");
+        }
+    }
+
+    #[test]
+    fn deduplicates_overlapping_cache_and_site_data_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_file(root, "Default/Service Worker/CacheStorage/a", b"1234");
+        write_file(root, "Default/Service Worker/ScriptCache/b", b"56");
+        write_file(root, "Default/IndexedDB/db/0001", b"789");
+
+        let opts = ClearLocalDataOptions {
+            cookies: false,
+            cache: true,
+            site_data: true,
+            history: false,
+        };
+        let first = clear_local_data(root, "profile-b", &opts).unwrap();
+        assert_eq!(first.removed_entries, 3);
+        assert_eq!(first.freed_bytes, 9);
+
+        let second = clear_local_data(root, "profile-b", &opts).unwrap();
+        assert_eq!(second.removed_entries, 0);
+        assert_eq!(second.freed_bytes, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_targets_without_removing_outside_file() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("outside-cookie");
+        fs::write(&secret, b"do-not-delete").unwrap();
+        fs::create_dir_all(root.path().join("Default")).unwrap();
+        symlink(&secret, root.path().join("Default/Cookies")).unwrap();
+
+        let err = clear_local_data(
+            root.path(),
+            "profile-c",
+            &ClearLocalDataOptions {
+                cookies: true,
+                cache: false,
+                site_data: false,
+                history: false,
+            },
+        )
+        .expect_err("symlink target must be rejected");
+        assert_eq!(err.code, "storage_failed");
+        assert!(secret.exists());
     }
 }

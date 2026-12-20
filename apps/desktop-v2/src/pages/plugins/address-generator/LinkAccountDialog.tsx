@@ -1,18 +1,19 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, DialogModal, Input } from '@proxyshard/shardx-ui-kit'
 import { toast } from '../../../shared/model/toast'
-import { accountsApi } from '../../../raccoon/plugins/vinted-accounts/api'
-import type { AccountAddressTarget } from '../../../raccoon/plugins/vinted-accounts/model'
+import {
+  listAccounts,
+  setAccountAddress,
+  type AgentAccountSummary,
+} from '../sales-agent/accounts-api'
 import { addressApi } from '../../../raccoon/plugins/address-generator/client'
-import { createAddressRelations } from '../../../raccoon/plugins/address-generator/relations'
 import {
   addressText,
   type Profile,
   type SavedProfile,
 } from '../../../raccoon/plugins/address-generator/model'
+import { useWorkspace } from '../../../raccoon/store'
 import { usePluginTask } from '../usePluginTask'
-
-const link = createAddressRelations(addressApi, accountsApi)
 
 export function LinkAccountDialog({
   profile,
@@ -23,27 +24,28 @@ export function LinkAccountDialog({
   onSaved: (profile: SavedProfile, durable: boolean) => void
   onClose: () => void
 }) {
+  const connectionId = useWorkspace().connectionId
   const [query, setQuery] = useState('')
-  const [total, setTotal] = useState(0)
-  const [items, setItems] = useState<AccountAddressTarget[]>([])
-  const [pending, setPending] = useState<AccountAddressTarget | null>(null)
+  const [items, setItems] = useState<AgentAccountSummary[]>([])
+  const [pending, setPending] = useState<AgentAccountSummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [durable, setDurable] = useState(true)
   const task = usePluginTask()
+
   useEffect(() => {
     let alive = true
+    if (!connectionId) {
+      setItems([])
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError(null)
-    void accountsApi
-      .addressTargetsAll(query)
+    void listAccounts(connectionId, { query: query.trim() || null })
       .then(
         (result) => {
-          if (!alive) return
-          setItems(result.items)
-          setTotal(result.total)
-          setDurable(result.storageDurable)
+          if (alive) setItems(result)
         },
         (cause) => {
           if (alive) setError(cause instanceof Error ? cause.message : '账号列表读取失败')
@@ -55,38 +57,31 @@ export function LinkAccountDialog({
     return () => {
       alive = false
     }
-  }, [query])
+  }, [connectionId, query])
+
   async function confirm() {
     if (!pending || !task.acquire()) return
     const token = task.begin()
     setBusy(true)
     setError(null)
-    let savedOnce = false
     try {
-      const result = await link(
-        profile,
-        pending,
-        (item, nextDurable) => {
-          savedOnce = true
-          onSaved(item, nextDurable)
-        },
-        () => task.current(token),
-      )
-      if (!task.current(token) || !result) return
-      if (!result.addressDurable || !result.accountDurable) {
-        toast.warn({
-          title: '已保存并关联账号地址',
-          detail: '至少一个插件使用内存存储，退出后关系或地址会丢失',
-        })
-      } else {
-        toast.ok('已保存并关联账号地址')
-      }
+      const saved = await addressApi.save(profile)
+      if (!task.current(token)) return
+      onSaved(saved.item, saved.storageDurable)
+      await setAccountAddress(pending.id, {
+        id: saved.item.id,
+        fullName: `${profile.firstName} ${profile.lastName}`.trim(),
+        address: addressText(profile),
+        city: profile.city,
+        state: profile.state,
+        postalCode: profile.postalCode,
+        country: profile.county,
+      })
+      if (!task.current(token)) return
+      toast.ok('已保存并关联账号地址')
       onClose()
     } catch (cause) {
       if (task.current(token)) {
-        if (savedOnce) {
-          toast.info('地址已保存；账号关联失败，可保留选择并重试')
-        }
         setError(cause instanceof Error ? cause.message : '关联失败，请核对后重试')
       }
     } finally {
@@ -94,85 +89,78 @@ export function LinkAccountDialog({
       if (task.current(token)) setBusy(false)
     }
   }
+
   return (
     <DialogModal
       open
-      title={pending ? '确认账号地址' : '关联 Vinted 账号'}
-      subtitle="只读取账号标识与地址，不读取密码"
-      size="lg"
-      confirmLabel="保存并关联"
-      isDisabled={!pending || loading}
-      isLoading={busy}
-      onConfirm={() => void confirm()}
-      onCancel={() => {
-        if (!busy) {
-          if (pending) setPending(null)
-          else onClose()
-        }
-      }}
+      title={pending ? '确认账号地址' : '关联账号'}
       onOpenChange={(open) => {
         if (!open && !busy) onClose()
       }}
     >
-      <div className="flex flex-col gap-4 py-inset">
-        {error && (
-          <Alert status="error" variant="lighter">
-            {error}
-          </Alert>
-        )}
-        {!durable && (
-          <Alert status="warning" variant="lighter">
-            账号池使用内存存储，关联在退出后失效
-          </Alert>
-        )}
-        {pending ? (
-          <>
-            <p className="m-0 text-body text-text-strong-950">{pending.account}</p>
-            {pending.address && (
-              <div>
-                <p className="m-0 mb-2 text-secondary text-text-soft-400">
-                  当前地址（确认后替换）
-                </p>
-                <p className="m-0 whitespace-pre-line text-secondary text-text-sub-600">
-                  {addressText(pending.address)}
-                </p>
-              </div>
-            )}
-            <div>
-              <p className="m-0 mb-2 text-secondary text-text-soft-400">将要关联的地址</p>
-              <p className="m-0 whitespace-pre-line text-body text-text-strong-950">
-                {addressText(profile)}
-              </p>
+      <div className="flex flex-col gap-3">
+        {error ? <Alert status="error" variant="lighter">{error}</Alert> : null}
+        {!connectionId ? (
+          <div className="text-help text-text-sub-600">请先选择 Workspace。</div>
+        ) : pending ? (
+          <div className="flex flex-col gap-2">
+            <div className="text-ui text-text-strong-950">
+              账号：{pending.account}
             </div>
-          </>
+            <div className="text-help text-text-sub-600">
+              地址：{addressText(profile)}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                size="xsmall"
+                mode="stroke"
+                variant="neutral"
+                disabled={busy}
+                onClick={() => setPending(null)}
+              >
+                返回
+              </Button>
+              <Button
+                size="xsmall"
+                isLoading={busy}
+                disabled={busy}
+                onClick={() => void confirm()}
+              >
+                确认关联
+              </Button>
+            </div>
+          </div>
         ) : (
           <>
             <Input
               inputSize="xsmall"
-              label="搜索账号"
+              aria-label="搜索账号"
+              placeholder="搜索账号"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
-            <div className="max-h-[320px] overflow-y-auto">
+            <div className="flex max-h-[260px] flex-col gap-1 overflow-y-auto">
               {loading ? (
-                <p role="status">正在读取账号…</p>
+                <div className="py-4 text-center text-help text-text-sub-600">
+                  加载中…
+                </div>
               ) : items.length === 0 ? (
-                <p className="text-secondary text-text-soft-400">没有匹配的账号</p>
+                <div className="py-4 text-center text-help text-text-sub-600">
+                  暂无账号
+                </div>
               ) : (
                 items.map((item) => (
                   <div
                     key={item.id}
-                    className="row-line flex items-center justify-between gap-3 py-3"
+                    className="flex items-center justify-between gap-2 rounded-control border border-stroke-soft-200 px-3 py-2"
                   >
-                    <div className="min-w-0">
-                      <p className="m-0 truncate text-body text-text-strong-950">
+                    <div className="flex min-w-0 flex-col">
+                      <span className="truncate text-ui font-medium text-text-strong-950">
                         {item.account}
-                      </p>
-                      <p className="m-0 truncate text-help text-text-soft-400">
-                        {item.address
-                          ? `${item.address.houseNumber} ${item.address.street} / ${item.address.city}`
-                          : '未关联地址'}
-                      </p>
+                      </span>
+                      <span className="truncate text-micro text-text-soft-400">
+                        {item.platformId} / {item.siteCode}
+                      </span>
                     </div>
                     <Button
                       size="xsmall"
@@ -186,13 +174,6 @@ export function LinkAccountDialog({
                 ))
               )}
             </div>
-            {!loading && total > 0 && (
-              <div className="flex items-center justify-end">
-                <span className="text-secondary tabular-nums text-text-soft-400">
-                  共 {total} 个账号
-                </span>
-              </div>
-            )}
           </>
         )}
       </div>

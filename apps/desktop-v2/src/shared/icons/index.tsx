@@ -115,6 +115,7 @@ import {
   FileUploadIcon,
   Image01Icon,
   ImageAdd01Icon,
+  Mic01Icon,
 } from '@hugeicons/core-free-icons'
 import type { ComponentProps } from 'react'
 
@@ -268,6 +269,7 @@ export const AccountPoolPluginIcon = make(UserAccountIcon, 'plugin-account-pool'
 export const VirtualCardPluginIcon = make(CreditCardIcon, 'plugin-virtual-cards')
 export const RegenerateIcon = make(MagicWand01Icon)
 export const AssistantIcon = make(SparklesIcon, 'assistant')
+export const MicIcon = make(Mic01Icon, 'mic')
 export const FolderMinusIconApp = make(FolderMinusIcon)
 export const FolderAddIconApp = make(FolderAddIcon, 'folder-add')
 export const ChevronRightIcon = make(ArrowRight01Icon)

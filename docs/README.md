@@ -11,7 +11,8 @@ Raccoon 是面向 macOS / Windows 的多浏览器环境与电商插件工作台�
 一个 **Workspace** 对应一个已配置的浏览器接入实例（`connectionId`），界面统一使用 **Profile** 与 **Folder**，不再使用 `0.1` 的“窗口 / 跨连接全局分组”。
 `ProviderRegistry` 当前接入 6 类浏览器提供方：默认优先接入 **AdsPower** 与 **比特浏览器**（本机 loopback Local API）；
 「设置 → 实验室」可显式启用受管内核接入 **ShardBrowser**、**CloakBrowser**、**AliasMode**（Chromium / Firefox）与 **Camoufox**（受管 C++ 反检测 Firefox 内核；与 AliasMode Firefox 一样不提供 Chromium CDP 自动化能力，当前已完成源码接入，待 Rust 编译与真机验收），见[浏览器接入](05-browser-integration.md)。
-工作台侧栏保持 ShardX UI Kit 原版结构与交互：搜索（命令面板 `Mod+K`）、全部配置（Profiles）、全局代理库（Proxies）、内部自动化（Automation）、ShardBrowser 专属的指纹（Fingerprints）、受管 Chromium Workspace（ShardBrowser / CloakBrowser / AliasMode，AliasMode 仅作用于 Chromium Profile）共用的扩展（Extensions）与按 Workspace 隔离的书签（Bookmarks）、当前连接下的 Folder 与自定义视图、可折叠插件组（插件中心与已安装插件的懒加载专用页）、回收站、设置与底部 Workspace 切换器。
+工作台侧栏沿用 ShardX UI Kit 的命令搜索（`Mod+K`）、全部配置、全局代理库、内部自动化和插件中心入口。ShardBrowser 专属指纹入口、受管 Chromium Workspace 的扩展与书签入口按接入能力显示。
+中部的「全部」汇集置顶 Profile、当前连接的文件夹与视图、可见插件。「文件夹」和「插件」可分别打开完整列表并筛选。底部固定 AI 助手、回收站、设置与 Workspace 切换器。
 Workspace 状态通过 `browser_workspace_poll` 周期同步并监听 `raccoon://workspace-changed` 原生推送；`v2/raccoon.sqlite`（schema 4，WAL 模式）由 Rust 唯一持有，正常启动拒绝读取 `0.1` 旧库且不删除旧用户数据。
 `WindowStore` 在顶层维护跨 Provider 的 `color`、`pinned`、`tag_ids` 及受管 Chromium 的 `extension_ids`，ShardBrowser Workspace 另支持可选 `ProfileVault`（`profile_secrets` + `profile_secret_refs`）密码密封；
 插件保有各自私有业务存储，关联始终使用 Raccoon Profile UUID，`PluginHost` 在跨 Workspace 范围内拦截仍被 Profile 引用的代理池删除请求。
@@ -80,6 +81,7 @@ Workspace 状态通过 `browser_workspace_poll` 周期同步并监听 `raccoon:/
 | [58 · 同步与协作服务端](58-sync-server.md)                          | 自托管零证书 TLS 1.3 双空间同步服务端、多工作区/插件通用存储与 CAS        |
 | [59 · 脚本任务中心](59-script-tasks.md)                             | 插件中心独立脚本任务 Tab、受控 CDP 独占租约、跨插件取数与脱敏运行台       |
 | [60 · 通用工作台 AI 助手](60-workbench-ai-assistant.md)             | 独立 SQLite、受管 Node AI Worker、三级审批、浏览器网页直控与外部 MCP 挂载 |
+| [61 · Vinted API 协议规范](61-vinted-api-protocol.md)               | US 站实测域名、Session Cookie/JWT 生命周期、直连协议与待抓包未知项        |
 
 ## 多浏览器重构
 
@@ -125,6 +127,8 @@ Workspace 状态通过 `browser_workspace_poll` 周期同步并监听 `raccoon:/
   `plugins-page.tsx` 对齐 ShardBrowser 设计语言的迁移规则。
 - [插件自主声明导航图标方案](superpowers/specs/2026-11-19-plugin-navigation-icons-design.md)：
   插件内部维护静态路径，宿主统一校验和侧栏渲染；当前为待确认方案，尚未更改图标契约。
+- [插件侧栏暴露项与快捷操作规范](superpowers/specs/2026-12-20-plugin-sidebar-quick-items-design.md)：
+  定义 `ui.sidebarPanel` 声明式契约（`toggle` / `metric` / `action` / `link` 四类受控原语）、13 个第一方插件暴露项规划与按需轮询/权限边界；公共契约、Rust 清单校验源码、通用渲染器与 3 个标杆适配已落地源码，Rust 编译与实机验收待完成。
 
 ## Vinted 业务工具重构方案
 

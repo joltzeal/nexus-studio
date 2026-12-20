@@ -26,7 +26,13 @@ import {
 } from './api'
 import { emptyAgentDraft } from './assignment'
 import { PluginPropertyRow } from '../PluginControls'
-import { BatchReportSection, receiptLine } from './batch-detail'
+import {
+  BatchReportSection,
+  buildAgentTakeoverPrompt,
+  buildBatchReportCsv,
+  receiptLine,
+} from './batch-detail'
+import { formatMinuteOfDay, parseTimeInput } from './schedules-panel'
 import { ItemReview } from './job-items'
 import { RetentionDialog } from './retention-dialog'
 import { ids, now, product } from './test-data'
@@ -534,6 +540,219 @@ describe('batch execution report and job receipts', () => {
     expect(summary).toContain('未读消息 2')
     expect(summary).toContain('浏览 4 件')
     expect(summary).toContain('已同步账号池')
+  })
+
+  it('renders circuit breaker alert, newly blocked accounts, deltas, unread highlights and builds PII-free CSV', () => {
+    const onRetry = vi.fn()
+    const report = AgentBatchReportSchema.parse({
+      totalWindows: 2,
+      completedWindows: 1,
+      blockedWindows: 1,
+      loginRequiredWindows: 0,
+      attentionWindows: 1,
+      runningWindows: 0,
+      queuedWindows: 0,
+      challengeWindows: 1,
+      proxyErrorWindows: 0,
+      schemaDriftWindows: 0,
+      pendingShipmentTotal: 3,
+      circuitBreakerTripped: true,
+      circuitBreakerReason: '累计高风险异常 2 次达到熔断阈值 2',
+      newlyBlockedAccounts: [
+        {
+          jobId: ids.job,
+          windowId: ids.window,
+          windowName: 'US-01',
+          accountId: ids.account,
+          account: 'fresh_ban',
+          accountStatus: 'blocked',
+          failureKind: 'blocked',
+          newlyBlocked: true,
+          walletStatus: 'observed',
+          available: { amount: '50.00', currency: 'USD' },
+          pending: { amount: '10.00', currency: 'USD' },
+          availableDelta: { amount: '15.00', currency: 'USD' },
+          bankAccountCount: 1,
+          unreadMessages: 4,
+          pendingShipmentOrders: 3,
+          synced: true,
+        },
+      ],
+      blockedAccounts: [],
+      unreadHighlights: [
+        {
+          jobId: ids.job,
+          windowId: ids.window,
+          windowName: 'US-01',
+          accountId: ids.account,
+          account: 'fresh_ban',
+          accountStatus: 'blocked',
+          walletStatus: 'observed',
+          available: { amount: '50.00', currency: 'USD' },
+          pending: { amount: '10.00', currency: 'USD' },
+          bankAccountCount: 1,
+          unreadMessages: 4,
+          pendingShipmentOrders: 3,
+          synced: true,
+        },
+      ],
+      balances: [
+        {
+          jobId: ids.job,
+          windowId: ids.window,
+          windowName: 'US-01',
+          accountId: ids.account,
+          account: 'fresh_ban',
+          accountStatus: 'blocked',
+          failureKind: 'challenge',
+          newlyBlocked: true,
+          walletStatus: 'observed',
+          available: { amount: '50.00', currency: 'USD' },
+          pending: { amount: '10.00', currency: 'USD' },
+          availableDelta: { amount: '15.00', currency: 'USD' },
+          bankAccountCount: 1,
+          unreadMessages: 4,
+          pendingShipmentOrders: 3,
+          synced: true,
+        },
+      ],
+      currencyTotals: [
+        {
+          currency: 'USD',
+          availableTotal: '50.00',
+          pendingTotal: '10.00',
+          availableAccounts: 1,
+          pendingAccounts: 1,
+        },
+      ],
+      currencyDeltas: [
+        { currency: 'USD', availableDelta: '15.00', pendingDelta: '0.00' },
+      ],
+      unreadMessagesTotal: 4,
+      syncedCount: 1,
+    })
+
+    view = () =>
+      BatchReportSection({
+        report,
+        batchId: ids.batch,
+        canRetryAttention: true,
+        onRetryAttention: onRetry,
+      })
+    const tree = render()
+    const out = text(tree)
+    expect(out).toContain('累计高风险异常 2 次达到熔断阈值 2')
+    expect(out).toContain('今日新增封禁（1）')
+    expect(out).toContain('有未读消息的窗口（1）')
+    expect(out).toContain('导出 CSV 汇报')
+    expect(out).toContain('复检异常窗口')
+    click('复检异常窗口')
+    expect(onRetry).toHaveBeenCalledOnce()
+
+    const csv = buildBatchReportCsv(report)
+    expect(csv.startsWith('\uFEFF')).toBe(true)
+    expect(csv).toContain('窗口名,账号,账号状态,今日新增封禁')
+    expect(csv).toContain('US-01,fresh_ban,blocked,是,challenge,observed,50.00 USD,+15.00 USD,10.00 USD,1,4,3,是')
+
+    expect(formatMinuteOfDay(540)).toBe('09:00')
+    expect(formatMinuteOfDay(690)).toBe('11:30')
+    expect(parseTimeInput('09:45', 0)).toBe(585)
+    expect(parseTimeInput('25:99', 540)).toBe(540)
+  })
+
+  it('surfaces timeout and proxy failure rows in receipt lines and batch reports even without wallet reads', () => {
+    const timeoutReceipt = AgentJobReceiptSchema.parse({
+      platform: 'vinted',
+      accountStatus: 'unknown',
+      failureKind: 'timeout',
+      executionMode: 'api_only',
+      observedAt: now,
+    })
+    expect(receiptLine(timeoutReceipt)).toContain('异常 执行超时')
+
+    const failedReport = AgentBatchReportSchema.parse({
+      totalWindows: 1,
+      completedWindows: 0,
+      blockedWindows: 0,
+      loginRequiredWindows: 0,
+      attentionWindows: 1,
+      runningWindows: 0,
+      queuedWindows: 0,
+      challengeWindows: 0,
+      proxyErrorWindows: 0,
+      schemaDriftWindows: 0,
+      pendingShipmentTotal: 0,
+      circuitBreakerTripped: false,
+      circuitBreakerReason: null,
+      newlyBlockedAccounts: [],
+      blockedAccounts: [],
+      unreadHighlights: [],
+      balances: [
+        {
+          jobId: ids.job,
+          windowId: ids.window,
+          windowName: 'US-02',
+          accountId: ids.account,
+          account: 'slow_shop',
+          accountStatus: 'unknown',
+          failureKind: 'timeout',
+          walletStatus: 'skipped',
+          available: null,
+          pending: null,
+          bankAccountCount: null,
+          unreadMessages: null,
+          synced: false,
+        },
+      ],
+      currencyTotals: [],
+      currencyDeltas: [],
+      unreadMessagesTotal: 0,
+      syncedCount: 0,
+    })
+    view = () => BatchReportSection({ report: failedReport, batchId: ids.batch })
+    const tree = render()
+    const out = text(tree)
+    const riskRow = components(tree, PluginPropertyRow).find(
+      (row) => row.props.id === 'report-risks',
+    )
+    expect(riskRow?.props.value).toContain('执行超时 1')
+    expect(out).toContain('US-02')
+    expect(out).toContain('执行超时')
+    expect(out).toContain('余额未读取')
+
+    const prompt = buildAgentTakeoverPrompt(
+      {
+        id: ids.batch,
+        preset: 'warmup',
+        instruction: '',
+        state: 'needs_attention',
+        concurrency: 3,
+        total: 1,
+        completed: 0,
+        attention: 1,
+        createdAt: now,
+        updatedAt: now,
+      },
+      [],
+      {
+        id: ids.job,
+        windowId: ids.window,
+        windowName: 'US-02',
+        accountId: ids.account,
+        account: 'slow_shop',
+        state: 'failed',
+        phase: 'warmup_execute',
+        message: '代理或网络异常：ERR_PROXY_CONNECTION_FAILED',
+        productCount: 0,
+        takeover: 'none',
+        receipt: timeoutReceipt,
+        createdAt: now,
+        updatedAt: now,
+      },
+    )
+    expect(prompt).toContain(ids.batch)
+    expect(prompt).toContain('ERR_PROXY_CONNECTION_FAILED')
+    expect(prompt).toContain('US-02')
   })
 })
 

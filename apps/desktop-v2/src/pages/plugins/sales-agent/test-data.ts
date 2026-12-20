@@ -1,9 +1,7 @@
 import {
   AGENT_METHODS,
-  AgentSettingsSchema,
   type AgentBatchView,
   type AgentJobView,
-  type AgentSettings,
 } from '@nexus/plugin-sdk/agent'
 import { PRODUCT_METHODS, ProductSchema } from '@nexus/plugin-contracts/products'
 import type { PluginView } from '../../../raccoon/plugins/types'
@@ -124,23 +122,6 @@ export const job: AgentJobView = {
   createdAt: now,
   updatedAt: now,
 }
-export const settings: AgentSettings = AgentSettingsSchema.parse({
-  decision: {
-    baseUrl: 'https://decision.example.invalid',
-    apiKey: 'fixture-decision-key',
-    model: 'fixture-decision',
-    protocol: 'typesafe',
-  },
-  generation: {
-    baseUrl: 'https://generation.example.invalid/v1',
-    apiKey: 'fixture-generation-key',
-    model: 'fixture-vision',
-  },
-  requestTimeoutMs: 60_000,
-  maxStepsPerItem: 30,
-  maxCopyRewrites: 2,
-  reviewThreshold: 0.8,
-})
 export function agentPlugin(overrides: Partial<PluginView> = {}): PluginView {
   return {
     id: 'studio.sales-agent',
@@ -157,10 +138,10 @@ export function agentPlugin(overrides: Partial<PluginView> = {}): PluginView {
     methods: [...AGENT_METHODS],
     status: { pid: 100 },
     lastError: null,
-    storageDurable: true,
+    storageDurable: false,
     secretSlots: [],
     permissions: {
-      storage: 'private',
+      storage: 'none',
       networkDomains: [],
       wantsBrowserAccess: true,
       secrets: [],
@@ -170,12 +151,20 @@ export function agentPlugin(overrides: Partial<PluginView> = {}): PluginView {
 }
 
 export function agentDependencyPlugins(): PluginView[] {
+  const privatePermissions = {
+    storage: 'private' as const,
+    networkDomains: [],
+    wantsBrowserAccess: false,
+    secrets: [],
+  }
   return [
     agentPlugin({
       id: 'studio.products',
       capabilities: ['product.catalog'],
       granted: ['product.catalog'],
       methods: [...PRODUCT_METHODS],
+      storageDurable: true,
+      permissions: privatePermissions,
     }),
     agentPlugin({
       id: 'studio.vinted-accounts',
@@ -187,6 +176,8 @@ export function agentDependencyPlugins(): PluginView[] {
         'vinted.accounts.observations.record',
         'vinted.accounts.observations.reserve',
       ],
+      storageDurable: true,
+      permissions: privatePermissions,
     }),
   ]
 }

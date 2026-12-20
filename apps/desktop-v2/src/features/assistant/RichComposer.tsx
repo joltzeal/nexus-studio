@@ -25,20 +25,26 @@ import {
 import {
   ASSISTANT_MAX_ATTACHMENT_BYTES,
   ASSISTANT_MAX_ATTACHMENTS_PER_MESSAGE,
+  ASSISTANT_MAX_AUDIO_DURATION_SEC,
+  type AssistantAttachmentKind,
+  type AssistantAttachmentMimeType,
   type AssistantEntityMention,
   type AssistantEntityMentionKind,
   type AssistantReasoningEffort,
 } from '@nexus/contracts/assistant'
 import {
   CloseIcon,
+  FileGlyphIcon,
   FolderIcon,
   GlobeIcon,
   ImageUploadIcon,
+  MicIcon,
   NavAutomationIcon,
   NavBrowsersIcon,
   NavExtensionsIcon,
   NavProxiesIcon,
   PlayIcon,
+  SpinnerIcon,
   StopIcon,
   TagIcon,
 } from '../../shared/icons'
@@ -49,6 +55,11 @@ import { useWorkspace } from '../../raccoon/store'
 import { useProfileUi } from '../../entities/profile/lib/useProfileUi'
 import { assistantApi } from '../../raccoon/assistant/api'
 import { useAssistant } from '../../raccoon/assistant/store'
+import {
+  startVoiceRecording,
+  VoiceRecorderError,
+  type VoiceRecordingSession,
+} from './voiceRecorder'
 
 interface SlashCommandItem {
   id: string
@@ -60,6 +71,59 @@ interface SlashCommandItem {
 }
 
 const ACCEPTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+const ACCEPTED_FILE_TYPES = new Set([
+  'text/csv',
+  'text/tab-separated-values',
+  'application/json',
+  'text/plain',
+  'text/markdown',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+])
+const FILE_EXT_MIME_MAP: Record<string, AssistantAttachmentMimeType> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
+  json: 'application/json',
+  jsonl: 'application/json',
+  md: 'text/markdown',
+  markdown: 'text/markdown',
+  txt: 'text/plain',
+  pdf: 'application/pdf',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+}
+const COMPOSER_FILE_ACCEPT =
+  'image/png,image/jpeg,image/webp,.csv,.tsv,.xlsx,.json,.md,.txt,.pdf'
+
+function resolveAttachmentMeta(
+  file: File,
+): { kind: AssistantAttachmentKind; mimeType: AssistantAttachmentMimeType } | null {
+  const rawType = file.type.toLowerCase().trim()
+  if (ACCEPTED_IMAGE_TYPES.has(rawType)) {
+    return { kind: 'image', mimeType: rawType as AssistantAttachmentMimeType }
+  }
+  if (ACCEPTED_FILE_TYPES.has(rawType)) {
+    return { kind: 'file', mimeType: rawType as AssistantAttachmentMimeType }
+  }
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+  const mapped = FILE_EXT_MIME_MAP[ext]
+  if (!mapped) return null
+  return {
+    kind: ACCEPTED_IMAGE_TYPES.has(mapped) ? 'image' : 'file',
+    mimeType: mapped,
+  }
+}
+const VOICE_BAR_WEIGHTS = [0.55, 0.85, 1.0, 0.8, 0.5] as const
+
+function formatVoiceDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000))
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
 
 function reasoningLabel(
   t: ReturnType<typeof useT>,
@@ -169,11 +233,25 @@ export function RichComposer({ configured }: { configured: boolean }) {
   const [mentionResults, setMentionResults] = useState<AssistantEntityMention[]>([])
   const [mentionLoading, setMentionLoading] = useState(false)
   const [dragging, setDragging] = useState(false)
+  const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
+  const [voiceElapsedMs, setVoiceElapsedMs] = useState(0)
+  const [voiceLevel, setVoiceLevel] = useState(0)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const voiceSessionRef = useRef<VoiceRecordingSession | null>(null)
+  const stopVoiceRef = useRef<() => Promise<void>>(async () => {})
+  const composingRef = useRef(false)
+  const lastCompositionEndAtRef = useRef<number | null>(null)
   const modelMenu = useContextMenu()
   const reasoningMenu = useContextMenu()
+
+  useEffect(() => {
+    return () => {
+      voiceSessionRef.current?.cancel()
+      voiceSessionRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     if (!pendingPromptText || !configured || !nativeAvailable || isRunning) return
@@ -193,6 +271,18 @@ export function RichComposer({ configured }: { configured: boolean }) {
   const activeProviderId = selectedProviderOverride ?? settings.primaryProviderId
   const activeModelId = selectedModelOverride ?? settings.primaryModelId
   const activeEffort = reasoningOverride ?? settings.reasoningEffort
+
+  const voiceProvider = useMemo(() => {
+    const enabled = providers.filter((p) => p.enabled)
+    const isSttCompatible = (driver: string) =>
+      driver === 'openai' || driver === 'openai_compatible'
+    if (settings.voiceProviderId) {
+      const explicit = enabled.find((p) => p.id === settings.voiceProviderId)
+      return explicit && isSttCompatible(explicit.driver) ? explicit : null
+    }
+    const primary = enabled.find((p) => p.id === settings.primaryProviderId)
+    return primary && isSttCompatible(primary.driver) ? primary : null
+  }, [providers, settings.voiceProviderId, settings.primaryProviderId])
 
   const activeModel = useMemo(() => {
     const provider = providers.find((p) => p.id === activeProviderId)
@@ -397,7 +487,8 @@ export function RichComposer({ configured }: { configured: boolean }) {
         return
       }
       for (const file of files.slice(0, remaining)) {
-        if (!ACCEPTED_IMAGE_TYPES.has(file.type)) {
+        const resolved = resolveAttachmentMeta(file)
+        if (!resolved) {
           toast.err(t('assistant.imageUnsupportedType'))
           continue
         }
@@ -408,7 +499,8 @@ export function RichComposer({ configured }: { configured: boolean }) {
         try {
           const base64 = await readFileAsBase64(file)
           await attachImageFile({
-            mimeType: file.type as 'image/png' | 'image/jpeg' | 'image/webp',
+            kind: resolved.kind,
+            mimeType: resolved.mimeType,
             dataBase64: base64,
             ...(file.name ? { name: file.name } : {}),
           })
@@ -424,9 +516,9 @@ export function RichComposer({ configured }: { configured: boolean }) {
     const items = Array.from(event.clipboardData?.items ?? [])
     const files: File[] = []
     for (const item of items) {
-      if (item.kind === 'file' && ACCEPTED_IMAGE_TYPES.has(item.type)) {
+      if (item.kind === 'file') {
         const file = item.getAsFile()
-        if (file) files.push(file)
+        if (file && resolveAttachmentMeta(file)) files.push(file)
       }
     }
     if (files.length > 0) {
@@ -448,18 +540,145 @@ export function RichComposer({ configured }: { configured: boolean }) {
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     setDragging(false)
-    const files = Array.from(event.dataTransfer?.files ?? []).filter((f) =>
-      ACCEPTED_IMAGE_TYPES.has(f.type),
+    const files = Array.from(event.dataTransfer?.files ?? []).filter(
+      (f) => resolveAttachmentMeta(f) !== null,
     )
     if (files.length === 0) return
     event.preventDefault()
     void handleImageFiles(files)
   }
 
+  const handleStopAndTranscribeVoice = useCallback(async () => {
+    const session = voiceSessionRef.current
+    if (!session) return
+    voiceSessionRef.current = null
+    setVoiceLevel(0)
+    setVoiceState('transcribing')
+    try {
+      const recorded = await session.stop()
+      const res = await assistantApi.transcribeAudio({
+        mimeType: recorded.mimeType,
+        dataBase64: recorded.dataBase64,
+        ...(settings.voiceLanguage ? { language: settings.voiceLanguage } : {}),
+      })
+      const transcript = res.text.trim()
+      if (!transcript) {
+        toast.info(t('assistant.voiceEmptyResult'))
+        return
+      }
+      if (
+        settings.voiceAutoSend &&
+        configured &&
+        !isRunning &&
+        draft.trim().length === 0 &&
+        stagedImages.length === 0
+      ) {
+        await sendMessage(transcript)
+      } else {
+        setDraft((prev) => {
+          if (!prev.trim()) return transcript
+          const sep = /\s$/.test(prev) ? '' : ' '
+          return `${prev}${sep}${transcript}`
+        })
+        textareaRef.current?.focus()
+      }
+    } catch (error) {
+      if (error instanceof VoiceRecorderError && error.code === 'empty_recording') {
+        toast.info(t('assistant.voiceTooShort'))
+      } else {
+        toast.fail({ title: t('assistant.voiceTranscribeFailed'), detail: error })
+      }
+    } finally {
+      setVoiceState('idle')
+      setVoiceElapsedMs(0)
+      setVoiceLevel(0)
+    }
+  }, [
+    configured,
+    draft,
+    isRunning,
+    sendMessage,
+    settings.voiceAutoSend,
+    settings.voiceLanguage,
+    stagedImages.length,
+    t,
+  ])
+
+  useEffect(() => {
+    stopVoiceRef.current = handleStopAndTranscribeVoice
+  }, [handleStopAndTranscribeVoice])
+
+  const handleCancelVoice = useCallback(() => {
+    voiceSessionRef.current?.cancel()
+    voiceSessionRef.current = null
+    setVoiceState('idle')
+    setVoiceElapsedMs(0)
+    setVoiceLevel(0)
+  }, [])
+
+  const handleStartVoice = useCallback(async () => {
+    if (!nativeAvailable) {
+      toast.info(t('assistant.voicePreviewOnlyNotice'))
+      return
+    }
+    if (voiceState === 'recording') {
+      await handleStopAndTranscribeVoice()
+      return
+    }
+    if (voiceState === 'transcribing') return
+    if (!voiceProvider) {
+      toast.info(t('assistant.voiceNotConfiguredNotice'))
+      return
+    }
+    setVoiceElapsedMs(0)
+    setVoiceLevel(0)
+    try {
+      const session = await startVoiceRecording({
+        maxDurationSec: ASSISTANT_MAX_AUDIO_DURATION_SEC,
+        onLevel: (level) => setVoiceLevel(level),
+        onElapsedMs: (ms) => setVoiceElapsedMs(ms),
+        onMaxDurationReached: () => {
+          void stopVoiceRef.current()
+        },
+      })
+      voiceSessionRef.current = session
+      setVoiceState('recording')
+    } catch (error) {
+      if (error instanceof VoiceRecorderError) {
+        if (error.code === 'permission_denied') {
+          toast.err(t('assistant.voicePermissionDenied'))
+          return
+        }
+        if (error.code === 'no_microphone') {
+          toast.err(t('assistant.voiceNoMicrophone'))
+          return
+        }
+        if (error.code === 'unsupported') {
+          toast.err(t('assistant.voiceUnsupported'))
+          return
+        }
+      }
+      toast.fail({ title: t('assistant.voiceRecordFailed'), detail: error })
+    }
+  }, [nativeAvailable, voiceState, voiceProvider, handleStopAndTranscribeVoice, t])
+
+  useEffect(() => {
+    if (voiceState !== 'recording') return
+    const onEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        handleCancelVoice()
+      }
+    }
+    window.addEventListener('keydown', onEscape)
+    return () => window.removeEventListener('keydown', onEscape)
+  }, [voiceState, handleCancelVoice])
+
   const canSend =
     nativeAvailable &&
     configured &&
     !isRunning &&
+    voiceState === 'idle' &&
     (draft.trim().length > 0 || stagedImages.length > 0)
 
   const handleSubmit = async () => {
@@ -472,6 +691,26 @@ export function RichComposer({ configured }: { configured: boolean }) {
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    const activeIme =
+      composingRef.current ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229 ||
+      event.nativeEvent.keyCode === 229
+    if (activeIme) {
+      return
+    }
+    // WebKit / macOS WKWebView dispatches `compositionend` before the confirming
+    // `Enter` keydown (WebKit bug 165004), resetting `isComposing` early.
+    const justFinishedComposition =
+      lastCompositionEndAtRef.current !== null &&
+      Math.abs(event.timeStamp - lastCompositionEndAtRef.current) < 50
+    if (justFinishedComposition) {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault()
+      }
+      return
+    }
+
     if (popoverMode === 'slash' && slashCommands.length > 0) {
       if (event.key === 'ArrowDown') {
         event.preventDefault()
@@ -524,18 +763,16 @@ export function RichComposer({ configured }: { configured: boolean }) {
       }
     }
 
-    if (
-      event.key === 'Enter' &&
-      !event.shiftKey &&
-      !event.nativeEvent.isComposing
-    ) {
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       void handleSubmit()
     }
   }
 
   const showVisionWarning =
-    stagedImages.length > 0 && activeModel !== null && !activeModel.vision
+    stagedImages.some((att) => att.kind === 'image') &&
+    activeModel !== null &&
+    !activeModel.vision
 
   return (
     <div
@@ -543,7 +780,7 @@ export function RichComposer({ configured }: { configured: boolean }) {
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className="relative shrink-0 border-t border-stroke-soft-200 bg-bg-white-0 p-2.5"
+      className="relative shrink-0 border-t border-stroke-soft-200 bg-transparent p-2.5"
     >
       {popoverMode !== 'none' && (
         <div
@@ -553,7 +790,7 @@ export function RichComposer({ configured }: { configured: boolean }) {
               ? t('assistant.slashMenuLabel')
               : t('assistant.mentionMenuLabel')
           }
-          className="absolute right-2.5 bottom-full left-2.5 z-(--layer-overlay) mb-1.5 max-h-[220px] overflow-y-auto rounded-control border border-stroke-soft-200 bg-bg-white-0 p-1 shadow-lg"
+          className="white-surface absolute right-2.5 bottom-full left-2.5 z-(--layer-overlay) mb-1.5 max-h-[220px] overflow-y-auto rounded-surface bg-bg-popover p-1 shadow-(--shadow-float)"
         >
           {popoverMode === 'slash' ? (
             slashCommands.length === 0 ? (
@@ -567,18 +804,20 @@ export function RichComposer({ configured }: { configured: boolean }) {
                   size="3xsmall"
                   mode="ghost"
                   variant="neutral"
+                  contentAlign="start"
+                  static
                   className={cn(
-                    'flex h-auto w-full items-start justify-between gap-2 px-2 py-1.5 text-left',
+                    'h-auto w-full py-1.5',
                     idx === activeIndex && 'bg-bg-active',
                   )}
                   onClick={() => applySlashCommand(item)}
                 >
-                  <span className="flex min-w-0 flex-col">
-                    <span className="flex items-center gap-1.5">
-                      <span className="mono text-secondary font-medium text-primary-text">
+                  <span className="flex w-full min-w-0 flex-col">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="mono shrink-0 text-secondary font-medium text-primary-text">
                         /{item.command}
                       </span>
-                      <span className="truncate text-secondary text-text-strong-950">
+                      <span className="min-w-0 truncate text-secondary text-text-strong-950">
                         {item.title}
                       </span>
                     </span>
@@ -608,19 +847,23 @@ export function RichComposer({ configured }: { configured: boolean }) {
                 size="3xsmall"
                 mode="ghost"
                 variant="neutral"
+                contentAlign="start"
+                static
                 leftIcon={mentionKindIcon(item.kind)}
                 className={cn(
-                  'flex h-auto w-full items-center justify-between gap-2 px-2 py-1.5 text-left',
+                  'h-auto w-full py-1.5',
                   idx === activeIndex && 'bg-bg-active',
                 )}
                 onClick={() => applyMention(item)}
               >
-                <span className="min-w-0 flex-1 truncate text-secondary text-text-strong-950">
-                  {item.label}
+                <span className="flex w-full min-w-0 items-center justify-between gap-2">
+                  <span className="min-w-0 flex-1 truncate text-secondary text-text-strong-950">
+                    {item.label}
+                  </span>
+                  <Badge size="small" color="gray" variant="soft" className="shrink-0">
+                    {mentionKindLabel(t, item.kind)}
+                  </Badge>
                 </span>
-                <Badge size="small" color="gray" variant="soft">
-                  {mentionKindLabel(t, item.kind)}
-                </Badge>
               </Button>
             ))
           )}
@@ -660,24 +903,36 @@ export function RichComposer({ configured }: { configured: boolean }) {
               @{mention.label}
             </Tag>
           ))}
-          {stagedImages.map((img) => (
-            <div
-              key={img.attachmentId}
-              className="relative flex items-center gap-1 rounded-control border border-stroke-soft-200 bg-bg-weak-50 p-1"
-            >
-              <img
-                src={img.previewUrl}
-                alt={img.name ?? t('assistant.attachedImageAlt')}
-                className="size-[36px] rounded-chip object-cover"
-              />
-              <IconButton
-                size="3xsmall"
-                label={t('assistant.removeImage')}
-                icon={<CloseIcon className="size-3.5" />}
-                onClick={() => removeStagedImage(img.attachmentId)}
-              />
-            </div>
-          ))}
+          {stagedImages.map((att) =>
+            att.kind === 'image' && att.previewUrl ? (
+              <div
+                key={att.attachmentId}
+                className="relative flex items-center gap-1 rounded-control border border-stroke-soft-200 bg-bg-weak-50 p-1"
+              >
+                <img
+                  src={att.previewUrl}
+                  alt={att.name ?? t('assistant.attachedImageAlt')}
+                  className="size-[36px] rounded-chip object-cover"
+                />
+                <IconButton
+                  size="3xsmall"
+                  label={t('assistant.removeImage')}
+                  icon={<CloseIcon className="size-3.5" />}
+                  onClick={() => removeStagedImage(att.attachmentId)}
+                />
+              </div>
+            ) : (
+              <Tag
+                key={att.attachmentId}
+                variant="stroke"
+                leftIcon={<FileGlyphIcon className="size-3.5" />}
+                removeLabel={t('assistant.removeImage')}
+                onRemove={() => removeStagedImage(att.attachmentId)}
+              >
+                {att.name ?? t('assistant.attachedFileFallback')}
+              </Tag>
+            ),
+          )}
         </div>
       )}
 
@@ -689,7 +944,7 @@ export function RichComposer({ configured }: { configured: boolean }) {
 
       <div
         className={cn(
-          'flex flex-col gap-2 rounded-control border p-2',
+          'assistant-composer-box flex flex-col gap-2 rounded-control border p-2',
           dragging
             ? 'border-primary-base bg-primary-tint'
             : 'border-stroke-soft-200 bg-bg-weak-50',
@@ -705,6 +960,13 @@ export function RichComposer({ configured }: { configured: boolean }) {
             setDraft(next)
             updateTriggersFromText(next)
           }}
+          onCompositionStart={() => {
+            composingRef.current = true
+          }}
+          onCompositionEnd={(event) => {
+            composingRef.current = false
+            lastCompositionEndAtRef.current = event.timeStamp
+          }}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
           placeholder={
@@ -714,14 +976,14 @@ export function RichComposer({ configured }: { configured: boolean }) {
                 ? t('assistant.unconfiguredPlaceholder')
                 : t('assistant.composerPlaceholder')
           }
-          className="!min-h-[44px] !max-h-[140px] !border-0 !bg-transparent !p-0 !shadow-none"
+          className="assistant-composer-textarea"
         />
 
         <Input
           ref={fileInputRef}
           wrapperClassName="sr-only"
           type="file"
-          accept="image/png,image/jpeg,image/webp"
+          accept={COMPOSER_FILE_ACCEPT}
           multiple
           tabIndex={-1}
           aria-label={t('assistant.attachImage')}
@@ -731,6 +993,65 @@ export function RichComposer({ configured }: { configured: boolean }) {
             if (files.length > 0) void handleImageFiles(files)
           }}
         />
+
+        {voiceState !== 'idle' && (
+          <div
+            data-assistant-voice-bar=""
+            role="status"
+            aria-live="polite"
+            className="flex items-center justify-between gap-2 rounded-control border border-stroke-soft-200 bg-bg-weak-50 px-2.5 py-1.5"
+          >
+            {voiceState === 'recording' ? (
+              <>
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="assistant-voice-dot" aria-hidden="true" />
+                  <span className="assistant-voice-bars" aria-hidden="true">
+                    {VOICE_BAR_WEIGHTS.map((weight, idx) => (
+                      <span
+                        key={idx}
+                        className="assistant-voice-bar"
+                        style={{
+                          transform: `scaleY(${Math.max(0.22, Math.min(1, 0.22 + voiceLevel * weight))})`,
+                        }}
+                      />
+                    ))}
+                  </span>
+                  <span className="mono text-secondary text-text-strong-950">
+                    {formatVoiceDuration(voiceElapsedMs)}
+                  </span>
+                  <span className="truncate text-secondary text-text-sub-600">
+                    {t('assistant.voiceRecordingHint')}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Tooltip content={t('assistant.voiceCancel')} side="top">
+                    <IconButton
+                      size="3xsmall"
+                      label={t('assistant.voiceCancel')}
+                      icon={<CloseIcon className="size-3.5" />}
+                      onClick={handleCancelVoice}
+                    />
+                  </Tooltip>
+                  <Button
+                    size="3xsmall"
+                    variant="error"
+                    mode="lighter"
+                    className="whitespace-nowrap"
+                    leftIcon={<StopIcon className="size-3.5" />}
+                    onClick={() => void handleStopAndTranscribeVoice()}
+                  >
+                    {t('assistant.voiceStopAndTranscribe')}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <div className="flex items-center gap-2 text-secondary text-text-sub-600">
+                <SpinnerIcon className="size-3.5 animate-spin text-primary-text" />
+                <span>{t('assistant.voiceTranscribing')}</span>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1">
@@ -771,19 +1092,21 @@ export function RichComposer({ configured }: { configured: boolean }) {
               size="3xsmall"
               mode="ghost"
               variant="neutral"
-              className="max-w-[140px]"
+              contentAlign="start"
+              className="min-w-0 max-w-[140px] shrink"
               onClick={(e) =>
                 modelMenu.openFrom(e.currentTarget, modelMenuItems, {
                   heading: t('assistant.modelMenuHeading'),
                 })
               }
             >
-              <span className="truncate">{activeModelLabel}</span>
+              {activeModelLabel}
             </Button>
             <Button
               size="3xsmall"
               mode="ghost"
               variant="neutral"
+              className="shrink-0 whitespace-nowrap"
               onClick={(e) =>
                 reasoningMenu.openFrom(e.currentTarget, reasoningItems, {
                   heading: t('assistant.reasoningHeading'),
@@ -795,11 +1118,48 @@ export function RichComposer({ configured }: { configured: boolean }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {!isRunning && (
+              <Tooltip
+                content={
+                  voiceState === 'recording'
+                    ? t('assistant.voiceStopAndTranscribe')
+                    : voiceProvider
+                      ? t('assistant.voiceStart')
+                      : t('assistant.voiceConfigureTooltip')
+                }
+                side="top"
+              >
+                <IconButton
+                  size="3xsmall"
+                  data-assistant-voice-btn=""
+                  disabled={!nativeAvailable || voiceState === 'transcribing'}
+                  label={
+                    voiceState === 'recording'
+                      ? t('assistant.voiceStopAndTranscribe')
+                      : t('assistant.voiceStart')
+                  }
+                  icon={
+                    voiceState === 'transcribing' ? (
+                      <SpinnerIcon className="size-3.5 animate-spin text-primary-text" />
+                    ) : (
+                      <MicIcon
+                        className={cn(
+                          'size-3.5',
+                          voiceState === 'recording' && 'text-error-text',
+                        )}
+                      />
+                    )
+                  }
+                  onClick={() => void handleStartVoice()}
+                />
+              </Tooltip>
+            )}
             {isRunning ? (
               <Button
                 size="3xsmall"
                 variant="error"
                 mode="lighter"
+                className="whitespace-nowrap"
                 leftIcon={<StopIcon className="size-3.5" />}
                 onClick={() => void cancelActiveRun()}
               >
@@ -808,6 +1168,7 @@ export function RichComposer({ configured }: { configured: boolean }) {
             ) : (
               <Button
                 size="3xsmall"
+                className="whitespace-nowrap"
                 disabled={!canSend}
                 leftIcon={<PlayIcon className="size-3.5" />}
                 onClick={() => void handleSubmit()}

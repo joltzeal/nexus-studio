@@ -5,7 +5,6 @@ import {
   AgentBatchPageSchema,
   AgentBatchViewSchema,
   AgentEventPageSchema,
-  AgentSettingsSchema,
   SALES_AGENT_CAPABILITY,
   SALES_AGENT_PLUGIN_ID,
   type AgentBatchCreate,
@@ -13,13 +12,11 @@ import {
   type AgentBatchPage,
   type AgentBatchView,
   type AgentEventPage,
-  type AgentSettings,
 } from '@nexus/plugin-sdk/agent'
 import { listBindings, getProduct, listBrowserWindows } from './dependencies'
 import type { BindingView } from './dependencies'
 import type { Product } from '@nexus/plugin-contracts/products'
 import type { PluginView } from '../../../raccoon/plugins/types'
-import { callPlugin } from '../../../raccoon/plugins/call'
 import {
   activeWorkspaceConnectionId,
   agentNative as native,
@@ -32,13 +29,6 @@ import {
 } from './native-boundary'
 
 export type AgentControl = 'pause' | 'resume' | 'cancel' | 'reconcile' | 'takeover'
-export type ModelKind = 'decision' | 'generation'
-export interface AgentModelTest {
-  ok: true
-  kind: ModelKind
-  model: string
-  checks: { judgement?: true; vision?: true; english?: true }
-}
 
 export interface AgentTarget {
   id: string
@@ -62,7 +52,6 @@ export function agentUnavailable(plugin: PluginView | null): string | null {
     return 'Ecom Agent 插件缺少 sales.agent 授权。'
   if (!AGENT_METHODS.every((method) => plugin.methods.includes(method)))
     return 'Ecom Agent 插件需要更新，当前方法不完整。'
-  if (!plugin.storageDurable) return 'Ecom Agent 需要插件持久存储，请检查插件中心。'
   return null
 }
 
@@ -183,71 +172,13 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function settingsReply(value: unknown): AgentSettings | null {
-  if (!record(value) || !('settings' in value))
-    throw new Error('模型配置返回的数据格式无效。')
-  return valid(AgentSettingsSchema.nullable(), value.settings)
-}
-
-async function agentCall(method: string, payload: unknown): Promise<unknown> {
-  requireHost()
-  return callPlugin(
-    SALES_AGENT_PLUGIN_ID,
-    SALES_AGENT_CAPABILITY,
-    method,
-    payload,
-    (value) => value,
-    120_000,
-  )
-}
-
-export async function getAgentSettings(): Promise<AgentSettings | null> {
-  return settingsReply(await agentCall('salesAgent.settings.get', {}))
-}
-
-export async function saveAgentSettings(settings: AgentSettings): Promise<AgentSettings> {
-  requireHost()
-  const input = AgentSettingsSchema.safeParse(settings)
-  if (!input.success) throw new Error('请检查模型地址、密钥、模型名和执行限制。')
-  const saved = settingsReply(
-    await agentCall('salesAgent.settings.save', { settings: input.data }),
-  )
-  if (saved === null || JSON.stringify(saved) !== JSON.stringify(input.data))
-    throw new Error('模型配置保存结果未确认，请重新读取后核对。')
-  return saved
-}
-
-export async function testAgentModel(kind: ModelKind): Promise<AgentModelTest> {
-  if (kind !== 'decision' && kind !== 'generation') throw new Error('模型类型无效。')
-  const result = await agentCall('salesAgent.models.test', { kind })
-  if (
-    !record(result) ||
-    result.ok !== true ||
-    result.kind !== kind ||
-    typeof result.model !== 'string' ||
-    !result.model.trim() ||
-    result.model.length > 200 ||
-    !record(result.checks) ||
-    (kind === 'decision'
-      ? result.checks.judgement !== true
-      : result.checks.vision !== true || result.checks.english !== true)
-  )
-    throw new Error('模型测试结果无效，不能确认连接成功。')
-  return {
-    ok: true,
-    kind,
-    model: result.model,
-    checks: kind === 'decision' ? { judgement: true } : { vision: true, english: true },
-  }
-}
-
 /** Read the credential-free account bindings, never the full account/password list. */
 export async function listAgentTargets(connectionId: string): Promise<AgentTarget[]> {
   requireHost()
   agentConnectionId(connectionId)
   const [windows, bindings] = await Promise.all([
     listBrowserWindows(connectionId),
-    listBindings(),
+    listBindings(connectionId),
   ])
   const byWindow = new Map<string, BindingView>()
   if (!record(bindings) || !Array.isArray(bindings.items))
@@ -282,9 +213,9 @@ export async function listAgentTargets(connectionId: string): Promise<AgentTarge
       account?.status === 'blocked'
         ? '账号已封禁（blocked），禁止创建任务。'
         : !binding
-          ? '未关联 Vinted 账号，请先在Profile管理关联。'
+          ? '未关联账号，请先绑定浏览器环境。'
           : !account
-            ? '账号资料不可见，请核对绑定；不会自动解除关系。'
+            ? '账号资料不可见，请核对绑定关系。'
             : window.state === 'unknown' || window.state === 'missing'
               ? 'Profile状态未知或环境不可见，请先在Profile管理核对。'
               : window.state === 'starting' || window.state === 'stopping'
@@ -328,6 +259,7 @@ export {
   cleanAgentRetention,
   controlAgentItem,
   controlAgentJob,
+  deleteAgentSchedule,
   deleteAgentWorkspace,
   getAgentUsage,
   getAgentWorkspace,
@@ -335,9 +267,13 @@ export {
   listAgentItems,
   listAgentModelRequests,
   listAgentRelated,
+  listAgentSchedules,
   listAgentWorkspaces,
   previewAgentArtifact,
   previewAgentRetention,
+  retryAgentAttentionBatch,
+  runAgentScheduleNow,
+  saveAgentSchedule,
   saveAgentWorkspace,
   type AgentJobControl,
 } from './completion-api'

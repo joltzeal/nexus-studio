@@ -5,6 +5,6 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Raccoon gives a browser profile access to the camera when a site inside that profile asks for it.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Raccoon gives a browser profile access to the microphone when a site inside that profile asks for it.</string>
+	<string>Raccoon uses the microphone for AI Assistant voice input and when a browser profile site asks for microphone access.</string>
 </dict>
 </plist>

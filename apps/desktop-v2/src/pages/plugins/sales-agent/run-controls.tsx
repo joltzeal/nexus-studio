@@ -20,7 +20,6 @@ import {
   PauseIcon,
   PlayIcon,
   CloseIcon,
-  ComputerIcon,
   RefreshIcon,
   SyncIcon,
 } from '../../../shared/icons'
@@ -29,16 +28,14 @@ const LABELS = {
   pause: '暂停',
   resume: '继续执行',
   cancel: '取消任务',
-  takeover: '人工接管',
   reconcile: '核对结果',
   sync: '同步记录',
 } as const
-type Action = AgentControl | 'sync'
+type Action = Exclude<AgentControl, 'takeover'> | 'sync'
 const ACTION_ICONS = {
   pause: PauseIcon,
   resume: PlayIcon,
   cancel: CloseIcon,
-  takeover: ComputerIcon,
   reconcile: RefreshIcon,
   sync: SyncIcon,
 }
@@ -57,7 +54,7 @@ export function RunControls({
   onChanged: () => void
 }) {
   const [busy, setBusy] = useState<Action | null>(null)
-  const [confirm, setConfirm] = useState<'cancel' | 'takeover' | null>(null)
+  const [confirm, setConfirm] = useState<'cancel' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const active = useRef(false)
@@ -76,8 +73,8 @@ export function RunControls({
     }
   }, [])
   const actions: Action[] = job
-    ? ['pause', 'resume', 'takeover', 'cancel']
-    : ['pause', 'resume', 'reconcile', 'sync', 'takeover', 'cancel']
+    ? ['pause', 'resume', 'cancel']
+    : ['pause', 'resume', 'reconcile', 'sync', 'cancel']
 
   function reason(action: Action) {
     if (job)
@@ -100,13 +97,11 @@ export function RunControls({
       else if (batch)
         await controlAgentBatch(batch.id, action === 'sync' ? 'reconcile' : action)
       const notice =
-        action === 'takeover'
-          ? '已请求接管。请等待Profile显示“已隔离，可人工操作”，再开始人工操作。'
-          : action === 'sync'
-            ? '已请求同步已有结果，请查看更新后的记录。'
-            : action === 'reconcile'
-              ? '已请求核对已有结果，不会重新提交。'
-              : '操作已确认。'
+        action === 'sync'
+          ? '已请求同步已有结果，请查看更新后的记录。'
+          : action === 'reconcile'
+            ? '已请求核对已有结果，不会重新提交。'
+            : '操作已确认。'
       settlement.current = () => {
         setConfirm(null)
         setNotice(notice)
@@ -131,7 +126,7 @@ export function RunControls({
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex min-w-0 items-center gap-2 overflow-x-auto text-help [&>*]:shrink-0">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-help">
         {actions.map((action) => {
           const ActionIcon = ACTION_ICONS[action]
           return (
@@ -151,7 +146,7 @@ export function RunControls({
                 (action === 'sync' ? '补写已确认的发布或账号记录' : LABELS[action])
               }
               onClick={() => {
-                if (action === 'cancel' || action === 'takeover') setConfirm(action)
+                if (action === 'cancel') setConfirm(action)
                 else void control(action)
               }}
             >
@@ -194,13 +189,9 @@ export function RunControls({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {confirm === 'takeover' ? '请求人工接管？' : '取消此任务？'}
-            </AlertDialogTitle>
+            <AlertDialogTitle>取消此任务？</AlertDialogTitle>
             <AlertDialogDescription>
-              {confirm === 'takeover'
-                ? '先停止后续派发并隔离执行Profile。隔离未确认前不能人工操作；已提交或结果不明的动作仍须核对。'
-                : '停止后续派发，保留已完成事实。已提交的刊登或消息无法撤回，未知结果仍须核对。'}
+              停止后续派发，保留已完成事实。已提交的刊登或消息无法撤回，未知结果仍须核对。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -212,7 +203,7 @@ export function RunControls({
                 if (confirm) void control(confirm)
               }}
             >
-              {busy ? '处理中…' : confirm === 'takeover' ? '确认请求接管' : '确认取消'}
+              {busy ? '处理中…' : '确认取消'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -20,7 +20,7 @@ let nextIntentId = 0
 export function detailNavigationPage(kind: DetailNavigation['kind']): string {
   return {
     product: 'plugin:studio.products',
-    account: 'plugin:studio.vinted-accounts',
+    account: 'plugin:studio.sales-agent',
     window: 'profiles',
     agent: 'plugin:studio.sales-agent',
   }[kind]

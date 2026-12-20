@@ -89,29 +89,6 @@ const ORDER_PAGE_LIMIT = 200
 const SIM8_FIELD_RING = 'ring-1 ring-inset ring-stroke-soft-200'
 const SIM8_SELECT_RING =
   '[&_[role=combobox]]:ring-1 [&_[role=combobox]]:ring-inset [&_[role=combobox]]:ring-stroke-soft-200'
-const ACCOUNT_CAPABILITY = 'account.pool'
-const ACCOUNT_METHODS = ['vinted.accounts.list', 'vinted.accounts.save']
-
-function accountCapability(
-  plugin:
-    | {
-        capabilities: string[]
-        granted: string[]
-        methods: string[]
-        enabled: boolean
-        state: string
-      }
-    | undefined,
-) {
-  return (
-    !!plugin &&
-    plugin.enabled &&
-    plugin.state === 'running' &&
-    plugin.capabilities.includes(ACCOUNT_CAPABILITY) &&
-    plugin.granted.includes(ACCOUNT_CAPABILITY) &&
-    ACCOUNT_METHODS.every((method) => plugin.methods.includes(method))
-  )
-}
 
 const accountBridge = createNativeSim8AccountBridge()
 
@@ -123,15 +100,12 @@ export function Sim8Page({ onManage }: { onManage: () => void }) {
   const plugin = usePluginCatalog((state) =>
     state.plugins.find((entry) => entry.id === SIM8_PLUGIN_ID),
   )
-  const accountPlugin = usePluginCatalog((state) =>
-    state.plugins.find((entry) => entry.id === 'studio.vinted-accounts'),
-  )
   const compatible = supportsSim8Page(plugin)
   const hasOrders = sim8OptionalGroup(plugin, 'orders')
   const hasRenewals = sim8OptionalGroup(plugin, 'renewals')
   const hasFilter = sim8OptionalGroup(plugin, 'filtering')
   const hasExpiry = sim8OptionalGroup(plugin, 'expiry')
-  const canLink = accountCapability(accountPlugin)
+  const canLink = isNativeRaccoon()
   const [tab, setTab] = useState<Tab>('records')
   const [config, setConfig] = useState<Sim8Config | null>(null)
   const [records, setRecords] = useState<RecordList | null>(null)

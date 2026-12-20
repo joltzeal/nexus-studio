@@ -13,6 +13,7 @@ import {
   Badge as KitBadge,
   Button as KitButton,
   IconButton,
+  Label as KitLabel,
   Modal,
   SegmentControl,
   Select,
@@ -25,6 +26,13 @@ import {
 import { toast as appToast } from '../../../shared/model/toast'
 
 export const toast = { success: appToast.ok, error: appToast.err }
+
+export const FIELD_CONTROL_CLASS =
+  'border border-stroke-soft-200 hover:border-stroke-sub-300'
+export const SELECT_CONTROL_CLASS =
+  '[&>[role=combobox]]:border [&>[role=combobox]]:border-stroke-soft-200 [&>[role=combobox]:not([aria-disabled=true])]:hover:border-stroke-sub-300'
+export const OUTLINE_BUTTON_CLASS =
+  'border border-stroke-soft-200 not-aria-disabled:hover:border-stroke-sub-300'
 
 export function Button({
   variant,
@@ -42,6 +50,10 @@ export function Button({
     return (
       <IconButton
         {...props}
+        className={cn(
+          variant !== 'ghost' && variant !== 'destructive' && OUTLINE_BUTTON_CLASS,
+          props.className,
+        )}
         label={label}
         icon={children}
         size="3xsmall"
@@ -58,6 +70,7 @@ export function Button({
   const control = (
     <KitButton
       {...props}
+      className={cn(variant === 'outline' && OUTLINE_BUTTON_CLASS, props.className)}
       leftIcon={props.leftIcon ?? leadingIcon}
       size="xsmall"
       onlyIcon={size === 'icon'}
@@ -77,7 +90,7 @@ export function Button({
   )
   return hint ? (
     <Tooltip content={hint}>
-      <span className="inline-flex">{control}</span>
+      <span className="inline-flex shrink-0">{control}</span>
     </Tooltip>
   ) : (
     control
@@ -122,6 +135,7 @@ export function Badge({
   const badge = (
     <KitBadge
       {...props}
+      className={cn('shrink-0', props.className)}
       shape="chip"
       size="small"
       variant={variant === 'outline' ? 'stroke' : 'soft'}
@@ -149,13 +163,20 @@ export function Switch({
 export function LabeledSelect({
   ariaLabel,
   onValueChange,
+  className,
   ...props
 }: Omit<ComponentProps<typeof Select>, 'onChange'> & {
   ariaLabel: string
   onValueChange: (value: string) => void
 }) {
   return (
-    <Select {...props} size="xsmall" aria-label={ariaLabel} onChange={onValueChange} />
+    <Select
+      {...props}
+      size="xsmall"
+      aria-label={ariaLabel}
+      className={cn(SELECT_CONTROL_CLASS, className)}
+      onChange={onValueChange}
+    />
   )
 }
 
@@ -178,22 +199,27 @@ export function Field({
 export function FieldGroup({ className, ...props }: ComponentProps<'div'>) {
   return <div {...props} className={cn('flex min-w-0 flex-col gap-3', className)} />
 }
-export function FieldLabel({ className, ...props }: ComponentProps<'label'>) {
-  return <label {...props} className={cn('text-ui font-medium', className)} />
+export function FieldLabel({ className, htmlFor, ...props }: ComponentProps<'label'>) {
+  return <KitLabel htmlFor={htmlFor} className={className} {...props} />
 }
 export function FieldSet({ className, ...props }: ComponentProps<'fieldset'>) {
   return (
     <fieldset
       {...props}
       className={cn(
-        'min-w-0 rounded-control border border-stroke-soft-200 p-3',
+        'min-w-0 space-y-3 rounded-control border border-stroke-soft-200 p-3',
         className,
       )}
     />
   )
 }
 export function FieldLegend({ className, ...props }: ComponentProps<'legend'>) {
-  return <legend {...props} className={cn('px-1 text-ui font-semibold', className)} />
+  return (
+    <legend
+      {...props}
+      className={cn('px-1 text-ui font-semibold text-text-strong-950', className)}
+    />
+  )
 }
 export function FieldDescription({ className, ...props }: ComponentProps<'p'>) {
   return <p {...props} className={cn('text-help text-text-sub-600', className)} />

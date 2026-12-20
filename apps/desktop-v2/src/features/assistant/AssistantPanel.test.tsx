@@ -214,4 +214,23 @@ describe('AssistantPanel timeline & modes', () => {
     expect(textarea?.disabled).toBe(true)
     expect(container.textContent).toMatch(/preview|预览/i)
   })
+
+  it('keeps narrow header session switcher title and icon in separate non-wrapping slots', async () => {
+    useAssistant.setState({ wideMode: false })
+    await act(async () => {
+      root.render(<AssistantPanel />)
+    })
+
+    const header = container.querySelector('header')
+    expect(header).not.toBeNull()
+    const sessionBtn = Array.from(header!.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('工作台排查会话'),
+    )
+    expect(sessionBtn).toBeDefined()
+    const directSpans = Array.from(sessionBtn!.children).filter((el) => el.tagName === 'SPAN')
+    expect(directSpans).toHaveLength(2)
+    expect(directSpans[0]?.className).toContain('truncate')
+    expect(directSpans[0]?.querySelector('svg')).toBeNull()
+    expect(directSpans[1]?.querySelector('svg')).not.toBeNull()
+  })
 })

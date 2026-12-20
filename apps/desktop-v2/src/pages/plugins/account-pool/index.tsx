@@ -324,7 +324,7 @@ function AccountLinkedProfilesCell({
             }
           }}
         >
-          <span className="max-w-[120px] truncate">{primary.profileName}</span>
+          <span className="block max-w-[120px] truncate">{primary.profileName}</span>
         </Button>
       </Tooltip>
       {items.length > 1 && (

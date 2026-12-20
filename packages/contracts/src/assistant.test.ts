@@ -3,13 +3,21 @@ import {
   ASSISTANT_DEFAULT_COMPACTION_RATIO,
   ASSISTANT_DEFAULT_MAX_STEPS,
   ASSISTANT_DEFAULT_SHORTCUT,
+  AssistantAttachmentSaveInputSchema,
+  AssistantAuditLogPageSchema,
   AssistantEventSchema,
+  AssistantExportFileItemSchema,
+  AssistantExportPreviewSchema,
   AssistantMcpServerSaveInputSchema,
+  AssistantMemorySaveInputSchema,
   AssistantMessagePartSchema,
   AssistantProviderSaveInputSchema,
   AssistantRelativePathSchema,
   AssistantRunStartInputSchema,
+  AssistantScheduleSaveInputSchema,
+  AssistantSessionLeaseItemSchema,
   AssistantSettingsSchema,
+  AssistantWebhookSaveInputSchema,
   buildMcpNamespacedToolName,
   maskSecretValue,
   parseMcpNamespacedToolName,
@@ -181,5 +189,132 @@ describe('@nexus/contracts/assistant', () => {
     })
     expect(mcpSave.clearHeaders).toBe(true)
     expect(mcpSave.clearEnv).toBe(true)
+  })
+
+  it('validates P0-P2 schemas: file attachments, plan/subagent events, memories, webhooks, and schedules', () => {
+    const csvAttachment = AssistantAttachmentSaveInputSchema.parse({
+      sessionId: 'sess-1',
+      kind: 'file',
+      mimeType: 'text/csv',
+      dataBase64: 'YSxiCjEsMg==',
+      name: 'products.csv',
+    })
+    expect(csvAttachment.kind).toBe('file')
+
+    const filePart = AssistantMessagePartSchema.parse({
+      type: 'file_ref',
+      id: 'file-1',
+      attachmentId: 'att-csv',
+      mimeType: 'text/csv',
+      byteSize: 128,
+      name: 'products.csv',
+    })
+    expect(filePart.type).toBe('file_ref')
+
+    const planEvent = AssistantEventSchema.parse({
+      type: 'plan_updated',
+      runId: 'run-1',
+      sessionId: 'sess-1',
+      steps: [{ id: 's1', title: 'Search market trends', status: 'in_progress' }],
+    })
+    expect(planEvent.type).toBe('plan_updated')
+
+    const subagentEvent = AssistantEventSchema.parse({
+      type: 'subagent_progress',
+      runId: 'run-1',
+      toolCallId: 'tc-1',
+      tasks: [{ id: 't1', title: 'Check competitor A', status: 'running' }],
+    })
+    expect(subagentEvent.type).toBe('subagent_progress')
+
+    const mem = AssistantMemorySaveInputSchema.parse({
+      title: 'US Amazon rules',
+      content: 'Target price $25-$60, margin >= 35%',
+      category: 'ecommerce',
+      tags: ['us', 'amazon'],
+      pinned: true,
+    })
+    expect(mem.category).toBe('ecommerce')
+
+    const hook = AssistantWebhookSaveInputSchema.parse({
+      name: 'Feishu Ops',
+      kind: 'feishu',
+      url: 'https://open.feishu.cn/open-apis/bot/v2/hook/abc',
+      enabled: true,
+    })
+    expect(hook.kind).toBe('feishu')
+
+    const sched = AssistantScheduleSaveInputSchema.parse({
+      name: 'Daily Proxy Check',
+      prompt: 'Check proxy health and alert on failures',
+      scheduleKind: 'daily',
+      dailyTime: '09:00',
+      notifyCondition: 'on_error',
+      enabled: true,
+    })
+    expect(sched.dailyTime).toBe('09:00')
+
+    expect(() =>
+      AssistantScheduleSaveInputSchema.parse({
+        name: 'Broken Cron',
+        prompt: 'Run check',
+        scheduleKind: 'cron',
+        enabled: true,
+      }),
+    ).toThrow(/cronExpr/)
+  })
+
+  it('validates Agent page schemas: export items, previews, audit log pages, and session leases', () => {
+    const fileItem = AssistantExportFileItemSchema.parse({
+      fileName: 'margin-report.xlsx',
+      relPath: '1797500000000-margin-report.xlsx',
+      format: 'xlsx',
+      byteSize: 4096,
+      modifiedAt: 1_797_500_000_000,
+    })
+    expect(fileItem.format).toBe('xlsx')
+
+    const tablePreview = AssistantExportPreviewSchema.parse({
+      fileName: 'margin-report.xlsx',
+      relPath: '1797500000000-margin-report.xlsx',
+      format: 'xlsx',
+      kind: 'table',
+      columns: ['sku', 'margin'],
+      rows: [{ sku: 'A-1', margin: 0.42 }],
+      totalRows: 120,
+      truncated: true,
+    })
+    expect(tablePreview.kind).toBe('table')
+
+    const auditPage = AssistantAuditLogPageSchema.parse({
+      items: [
+        {
+          id: 'aud-1',
+          sessionId: 'sess-1',
+          runId: 'run-1',
+          toolName: 'web_search',
+          source: 'builtin',
+          connectionId: null,
+          operationId: null,
+          approvalId: null,
+          redactedArgs: { query: 'amazon niche' },
+          outcome: 'ok',
+          durationMs: 420,
+          createdAt: 1_797_500_000_000,
+        },
+      ],
+      total: 1,
+    })
+    expect(auditPage.total).toBe(1)
+
+    const lease = AssistantSessionLeaseItemSchema.parse({
+      leaseId: 'lease-1',
+      profileId: 'prof-1',
+      connectionId: 'builtin-shardbrowser',
+      profileName: 'US Amazon #01',
+      ownerLabel: 'AI 助手',
+      idleSeconds: 18,
+    })
+    expect(lease.profileName).toBe('US Amazon #01')
   })
 })

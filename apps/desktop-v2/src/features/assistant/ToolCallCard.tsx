@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Badge, IconButton, Button, cn } from '@proxyshard/shardx-ui-kit'
 import type {
   AssistantMessagePart,
+  AssistantSubagentTaskProgress,
   AssistantToolCallState,
   AssistantToolSource,
   AssistantUiIntent,
@@ -12,11 +13,15 @@ import {
   CheckCircleIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
   ExternalLinkIcon,
+  FileGlyphIcon,
+  FolderIcon,
   SpinnerIcon,
   StopIcon,
 } from '../../shared/icons'
 import { useT } from '../../shared/i18n'
+import { toast } from '../../shared/model/toast'
 import { assistantApi } from '../../raccoon/assistant/api'
 import { executeUiIntent, useAssistant } from '../../raccoon/assistant/store'
 
@@ -132,6 +137,10 @@ export function ToolCallCard({
   className?: string
 }) {
   const t = useT()
+  const liveSubagentTasks = useAssistant(
+    (s) => s.subagentTasksByToolCall[part.toolCallId],
+  )
+  const nativeAvailable = useAssistant((s) => s.nativeAvailable)
   const [expanded, setExpanded] = useState(false)
   const sourceMeta = sourceBadgeMeta(t, part.source)
   const stateMeta = stateBadgeMeta(t, part.state)
@@ -154,6 +163,32 @@ export function ToolCallCard({
         }
       : null
 
+  const exportArtifact =
+    part.toolName === 'export_artifact' &&
+    part.detail &&
+    typeof part.detail === 'object' &&
+    (part.detail as { exportArtifact?: unknown }).exportArtifact &&
+    typeof (part.detail as { exportArtifact: unknown }).exportArtifact === 'object'
+      ? ((part.detail as { exportArtifact: Record<string, unknown> }).exportArtifact as {
+          fileName?: string
+          relPath?: string
+          format?: string
+          byteSize?: number
+        })
+      : null
+
+  const subagentTasks: AssistantSubagentTaskProgress[] = (() => {
+    if (part.toolName !== 'spawn_subagents') return []
+    if (liveSubagentTasks && liveSubagentTasks.length > 0) return liveSubagentTasks
+    if (part.detail && typeof part.detail === 'object') {
+      const persisted = (part.detail as { subagentTasks?: unknown }).subagentTasks
+      if (Array.isArray(persisted)) {
+        return persisted as AssistantSubagentTaskProgress[]
+      }
+    }
+    return []
+  })()
+
   return (
     <div
       data-tool-call-card={part.toolCallId}
@@ -165,13 +200,13 @@ export function ToolCallCard({
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <StateIcon state={part.state} />
-          <span className="mono truncate text-secondary font-medium text-text-strong-950">
+          <span className="mono min-w-0 truncate text-secondary font-medium text-text-strong-950">
             {part.toolName}
           </span>
-          <Badge size="small" color={sourceMeta.color} variant="soft">
+          <Badge size="small" color={sourceMeta.color} variant="soft" className="shrink-0">
             {sourceMeta.label}
           </Badge>
-          <Badge size="small" color={stateMeta.color} variant="soft">
+          <Badge size="small" color={stateMeta.color} variant="soft" className="shrink-0">
             {stateMeta.label}
           </Badge>
         </div>
@@ -215,6 +250,90 @@ export function ToolCallCard({
           attachmentId={screenshotAttachment.attachmentId}
           mimeType={screenshotAttachment.mimeType}
         />
+      )}
+
+      {exportArtifact?.relPath && nativeAvailable && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-stroke-soft-200 bg-bg-white-0 px-2.5 py-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <FileGlyphIcon className="size-3.5 shrink-0 text-primary-text" />
+            <span className="min-w-0 truncate text-secondary font-medium text-text-strong-950">
+              {exportArtifact.fileName ?? exportArtifact.relPath}
+            </span>
+            {exportArtifact.format && (
+              <Badge size="small" color="gray" variant="soft">
+                {exportArtifact.format.toUpperCase()}
+              </Badge>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              size="3xsmall"
+              mode="stroke"
+              variant="neutral"
+              leftIcon={<ExternalLinkIcon className="size-3.5" />}
+              onClick={() => {
+                void assistantApi.openExport(exportArtifact.relPath!).catch((error) => {
+                  toast.fail({ title: t('assistant.exportOpenFailed'), detail: error })
+                })
+              }}
+            >
+              {t('assistant.exportOpen')}
+            </Button>
+            <Button
+              size="3xsmall"
+              mode="ghost"
+              variant="neutral"
+              leftIcon={<FolderIcon className="size-3.5" />}
+              onClick={() => {
+                void assistantApi.revealExport(exportArtifact.relPath!).catch((error) => {
+                  toast.fail({ title: t('assistant.exportRevealFailed'), detail: error })
+                })
+              }}
+            >
+              {t('assistant.exportReveal')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {subagentTasks.length > 0 && (
+        <div className="mt-2 flex flex-col gap-1 border-t border-stroke-soft-200 pt-1.5">
+          {subagentTasks.map((task) => (
+            <div
+              key={task.id}
+              className="flex items-start justify-between gap-2 rounded-control border border-stroke-soft-200 bg-bg-white-0 px-2 py-1"
+            >
+              <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                {task.status === 'completed' ? (
+                  <CheckCircleIcon className="mt-0.5 size-3.5 shrink-0 text-success-text" />
+                ) : task.status === 'running' ? (
+                  <SpinnerIcon className="mt-0.5 size-3.5 shrink-0 animate-spin text-primary-text" />
+                ) : task.status === 'error' ? (
+                  <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0 text-error-text" />
+                ) : task.status === 'cancelled' ? (
+                  <StopIcon className="mt-0.5 size-3.5 shrink-0 text-text-soft-400" />
+                ) : (
+                  <ClockIcon className="mt-0.5 size-3.5 shrink-0 text-text-soft-400" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-secondary font-medium text-text-strong-950">
+                    {task.title}
+                  </div>
+                  {task.summary && (
+                    <div className="line-clamp-2 text-micro text-text-sub-600">
+                      {task.summary}
+                    </div>
+                  )}
+                </div>
+              </div>
+              {typeof task.durationMs === 'number' && (
+                <span data-numeric="" className="mono shrink-0 text-micro text-text-soft-400">
+                  {t('assistant.toolDurationMs', { ms: String(task.durationMs) })}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
       )}
 
       {expanded && hasPayload && (

@@ -65,22 +65,10 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
   const plugin = usePluginCatalog((state) =>
     state.plugins.find((item) => item.id === ADDRESS_PLUGIN_ID),
   )
-  const accounts = usePluginCatalog((state) =>
-    state.plugins.find((item) => item.id === 'studio.vinted-accounts'),
-  )
   const compatible = isNativeRaccoon() && supportsAddressPage(plugin)
   const canReadConfig = supportsAddressFeature(plugin, 'config')
   const canSave = supportsAddressFeature(plugin, 'saved')
-  const canLink =
-    canSave &&
-    !!accounts &&
-    accounts.enabled &&
-    accounts.state === 'running' &&
-    accounts.capabilities.includes('account.pool') &&
-    accounts.granted.includes('account.pool') &&
-    ['vinted.accounts.address.targets', 'vinted.accounts.address.set'].every((method) =>
-      accounts.methods.includes(method),
-    )
+  const canLink = canSave
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [pluginMapsKey, setPluginMapsKey] = useState<string | null>(null)
   const [durable, setDurable] = useState(true)
@@ -409,7 +397,7 @@ export function AddressGeneratorPage({ onManage }: { onManage: () => void }) {
                           onPick={setPicked}
                         />
                         <aside
-                          className="flex min-h-0 shrink-0 flex-col gap-4 rounded-panel bg-bg-raised p-4 shadow-(--shadow-xs) lg:w-[340px]"
+                          className="tile flex min-h-0 shrink-0 flex-col gap-4 p-4 lg:w-[340px]"
                           aria-label="选点资料"
                         >
                           <div className="flex shrink-0 items-center justify-between gap-3">

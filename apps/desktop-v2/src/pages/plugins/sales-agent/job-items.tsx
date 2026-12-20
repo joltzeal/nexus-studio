@@ -17,6 +17,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  FIELD_CONTROL_CLASS,
   Field,
   FieldGroup,
   FieldLabel,
@@ -89,7 +90,7 @@ export function JobItems({
         <div className="flex shrink-0 items-center gap-1.5">
           <Button
             size="sm"
-            variant={attentionOnly ? 'secondary' : 'outline'}
+            variant={attentionOnly ? undefined : 'outline'}
             onClick={() => setAttentionOnly((value) => !value)}
           >
             {attentionOnly ? '显示全部商品' : '只看待处理'}
@@ -123,7 +124,7 @@ export function JobItems({
           {result.data.items.map((item) => (
             <div
               key={item.productId}
-              className="flex min-w-0 flex-col gap-1.5 rounded-control bg-bg-weak-50 p-2.5 text-help"
+              className="flex min-w-0 flex-col gap-1.5 rounded-control border border-stroke-soft-200 bg-bg-weak-50 p-2.5 text-help"
             >
               <div className="flex min-w-0 items-start justify-between gap-2">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -361,6 +362,7 @@ export function ItemReview({
                 <FieldLabel htmlFor="agent-review-title">候选英文标题</FieldLabel>
                 <Input
                   inputSize="xsmall"
+                  className={FIELD_CONTROL_CLASS}
                   id="agent-review-title"
                   value={title}
                   maxLength={500}
@@ -371,6 +373,7 @@ export function ItemReview({
               <Field>
                 <FieldLabel htmlFor="agent-review-description">候选英文描述</FieldLabel>
                 <Textarea
+                  className={FIELD_CONTROL_CLASS}
                   id="agent-review-description"
                   value={description}
                   maxLength={6000}
@@ -382,6 +385,7 @@ export function ItemReview({
                 <FieldLabel htmlFor="agent-review-price">修订价格（选填）</FieldLabel>
                 <Input
                   inputSize="xsmall"
+                  className={FIELD_CONTROL_CLASS}
                   id="agent-review-price"
                   type="number"
                   min={0.01}
@@ -426,6 +430,7 @@ export function ItemReview({
                     </FieldLabel>
                     <Input
                       inputSize="xsmall"
+                      className={FIELD_CONTROL_CLASS}
                       id={`agent-review-${key}`}
                       maxLength={key === 'category' ? 200 : 120}
                       value={fields[key]}

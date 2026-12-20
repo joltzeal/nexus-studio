@@ -1,11 +1,12 @@
 import { BrowserWindowSchema } from '@nexus/contracts/browser'
-import { accountsApi } from '../../../raccoon/plugins/vinted-accounts/api'
+import {
+  listAccountBindings,
+  type AgentAccountBinding,
+} from './accounts-api'
 import { productApi } from '../../../raccoon/plugins/products/api'
 
-export type BindingView = Awaited<
-  ReturnType<typeof accountsApi.bindings>
->['items'][number]
-export const listBindings = accountsApi.bindings
+export type BindingView = AgentAccountBinding
+export const listBindings = listAccountBindings
 export const listProducts = productApi.list
 export const getProduct = productApi.get
 

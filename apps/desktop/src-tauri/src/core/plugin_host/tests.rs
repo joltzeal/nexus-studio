@@ -2243,7 +2243,6 @@ fn workspace_account_plugin_installs_and_binds_a_window() {
     )
     .unwrap();
 
-    host.seed_test_license("studio.vinted-accounts");
     let installed = host.install(&plugins.join("vinted-accounts")).unwrap();
     assert_eq!(installed.id, "studio.vinted-accounts");
     assert_eq!(

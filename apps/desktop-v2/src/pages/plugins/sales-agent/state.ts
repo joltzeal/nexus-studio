@@ -8,10 +8,10 @@ import type {
 import type { AgentControl } from './api'
 
 export const PRESET_LABELS = {
-  post_listing: 'Post Listing / 商品上架',
-  inspect_accounts: 'Account Check / 账号检查',
-  warmup: 'Warmup / 零暴露预热与巡检',
-  message: 'Message / 指定会话消息',
+  post_listing: '发布商品',
+  inspect_accounts: '账号检查',
+  warmup: '日常养号',
+  message: '回复消息',
 }
 
 export const JOB_LABELS: Record<AgentJobView['state'], string> = {
@@ -21,10 +21,10 @@ export const JOB_LABELS: Record<AgentJobView['state'], string> = {
   completed: '已完成',
   blocked: '账号封禁 — 已阻断',
   login_required: 'Profile已掉登 — 等待登录',
-  review_required: '等待人工检查',
+  review_required: '待复核',
   result_unknown: '结果不明 — 待核对',
   sync_pending: '结果已确认 — 记录待同步',
-  failed: '失败',
+  failed: '执行失败',
   cancelled: '已取消',
   skipped: '已跳过',
 }
